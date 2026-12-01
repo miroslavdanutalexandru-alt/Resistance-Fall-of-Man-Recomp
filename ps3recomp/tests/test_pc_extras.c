@@ -26,8 +26,8 @@ static int aim_sim(unsigned frame_ms, unsigned hold_ms, int ignore, unsigned rez
         if (t >= 100 + hold_ms) released = 1;
         if (t % 4 == 0) {
             const int o = pcx_aim_hold(&a, held, fov < 81.5, fov, t, frames, 0);
-            if (o && !out) (*clicks)++;
-            out = o || held;
+            if (o && !out && !held) (*clicks)++;
+            out = o;
         }
         if (t % frame_ms == 0) {
             frames++;
@@ -138,8 +138,8 @@ int main(void)
           CHECK(aim_sim(fms[k], 600 + 11 * j, 1, 0, &clicks) == 0 && clicks == 2);   /* first click ignored */
       }
       CHECK(aim_sim(33, 600, 0, 1500, &clicks) == 0 && clicks == 2);        /* zoomed again by itself */
-      CHECK(aim_sim(33, 600, 0, 3500, &clicks) == 1);                       /* not long after the release */
-      CHECK(aim_sim(33, 600, 5, 0, &clicks) == 1 && clicks == PCX_AIM_TRIES); /* gives up */
+      CHECK(aim_sim(33, 600, 0, 3500, &clicks) == 0 && clicks == 2);        /* long after the release too */
+      CHECK(aim_sim(33, 600, PCX_AIM_TRIES, 0, &clicks) == 0 && clicks == PCX_AIM_TRIES + 1);   /* keeps trying */
     }
     { /* zoom hold: let go while the game zooms out on its own (sprint): no click; a menu sends none */
       PcxAimHold a; unsigned long long t; unsigned long f = 0; double fov = 65.0; int o = 0;
@@ -150,9 +150,34 @@ int main(void)
       memset(&a, 0, sizeof a);
       pcx_aim_hold(&a, 1, 1, 65.0, 0, 0, 0);
       for (t = 4, o = 0; t < 1000; t += 4) o |= pcx_aim_hold(&a, 0, 1, 65.0, t, (unsigned long)(t / 16), 1);
-      CHECK(o == 0 && a.armed == 1);
+      CHECK(o == 0);
       for (o = 0; t < 1200; t += 4) o |= pcx_aim_hold(&a, 0, 1, 65.0, t, (unsigned long)(t / 16), 0);
-      CHECK(o == 1); }   /* out of the menu: the click */
+      CHECK(o == 1);     /* out of the menu: the click */
+      memset(&a, 0, sizeof a);   /* a long pause menu, the game zoomed when it closes */
+      pcx_aim_hold(&a, 1, 1, 65.0, 0, 0, 0);
+      for (t = 4, o = 0; t < 20000; t += 4) o |= pcx_aim_hold(&a, 0, 1, 65.0, t, 10, 1);
+      CHECK(o == 0);
+      for (o = 0; t < 20200; t += 4) o |= pcx_aim_hold(&a, 0, 1, 65.0, t, (unsigned long)(t / 16), 0);
+      CHECK(o == 1);
+      memset(&a, 0, sizeof a);   /* never held (its release went unseen): the game zoomed -> clicked */
+      for (t = 0, o = 0; t < 200; t += 4) o |= pcx_aim_hold(&a, 0, 1, 65.0, 1000 + t, (unsigned long)(t / 16), 0);
+      CHECK(o == 1); }
+    { /* zoom hold: pressed again during the click */
+      PcxAimHold a; unsigned long long t; int o, lo = 0, ups = 0;
+      memset(&a, 0, sizeof a);   /* the game had frames of the click: the press is held back, then reaches it */
+      pcx_aim_hold(&a, 1, 1, 65.0, 0, 0, 0);
+      for (t = 4; t < 200 && !a.pulse; t += 4) pcx_aim_hold(&a, 0, 1, 65.0, t, (unsigned long)(t / 16), 0);
+      CHECK(a.pulse == 1);
+      t += 20;
+      CHECK(pcx_aim_hold(&a, 1, 1, 65.0, t, (unsigned long)(t / 16), 0) == 0);
+      for (o = 0; t < 400; t += 4) { o = pcx_aim_hold(&a, 1, 1, 65.0, t, (unsigned long)(t / 16), 0); if (!o && lo) ups++; lo = o; }
+      CHECK(o == 1 && ups == 0);
+      memset(&a, 0, sizeof a);   /* the game had no frame of it: the click is dropped, the press hidden */
+      pcx_aim_hold(&a, 1, 1, 65.0, 0, 0, 0);
+      for (t = 4; t < 200 && !a.pulse; t += 4) pcx_aim_hold(&a, 0, 1, 65.0, t, (unsigned long)(t / 16), 0);
+      CHECK(a.pulse == 1);
+      { const unsigned long f = a.f0; for (o = 0; t < 400; t += 4) o |= pcx_aim_hold(&a, 1, 1, 65.0, t, f, 0); }
+      CHECK(o == 0); }
     { /* hold: quick press + release (bounce) ends with the game standing */
       PcxBtnConv c; unsigned long long t; int downs = 0, last = 0;
       memset(&c, 0, sizeof c);
