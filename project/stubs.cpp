@@ -460,6 +460,8 @@ extern "C" void rfom_fps_pacing_set(double fps)
  * +0x3F07 == 1, set by rfom_mouselook_pre) the game keeps its own 1/30 step,
  * i.e. the original 30 fps; full rate returns with control. RFOM_SCRIPT30=0 off. */
 static volatile int g_rfom_scripted;
+/* rsx_d3d12_backend.c pacing_apply: the fixed-refresh step-down ignores these 30 fps frames */
+extern "C" int rfom_pacing_hold(void) { return g_rfom_scripted; }
 extern "C" volatile unsigned long long g_rfom_play_ms;
 extern "C" double rfom_dt_min(uint32_t bits)
 {
