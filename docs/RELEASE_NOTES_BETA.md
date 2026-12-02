@@ -8,6 +8,12 @@ A native PC port of *Resistance: Fall of Man* (PS3) built by static recompilatio
 
 This is a **beta**. The campaign has been played up to Cheddar Gorge. Later levels haven't been tested. Please report what you find (see *Reporting problems*).
 
+## Unreleased (after 0.3.2-beta)
+
+### Engine fixes from upstream ps3recomp
+- **Fewer rare hangs and crashes at level changes and loading.** Several fixes from upstream ps3recomp: thread-safe PowerPC atomics (#758, #522), a thread join that waits for the thread to really end (#623), and event queues that are only used once fully created and are destroyed safely while other threads still wait on them (#804, #794; `PS3_EVQ_DESTROY_LEGACY=1` = old). *Not yet tested in game.*
+- **Shorter stalls.** A thread waiting for the SPU memory line lock sleeps after about 1 ms instead of spinning (#666; `SPU_LOCKLINE_SLEEP=0` = old), and a SPURS task whose wake-up was missed waits at most 2 ms instead of 1 s (#894; `PS3RECOMP_SPU_SIGNAL_POLL_MS=1000` = old). Import calls and indirect calls look their targets up through small per-thread caches (#634). *Not yet tested in game.*
+
 ## 0.3.2-beta (2026-11-28)
 
 An update on top of 0.3.1: real surround sound, a choice of ambient occlusion, game files on another drive, steadier ultrawide menus, Frame Generation at twice the real frame rate with less ghosting, and fixes for zoom on Hold and fixed-refresh pacing. Online play on a community server is in the launcher as an experiment (off by default). Run Setup over your install (or use *Update now* in the launcher); your settings, saves and game copy are kept. **This update changes the generated game code, so Setup / *Update now* regenerates the PowerPC code once: expect 10 to 25 minutes before the build itself starts.** Tested in game for this release: Frame Generation at twice the real frame rate, the Frame Generation real camera and zoom on Hold (#37). Items marked *Not yet tested* are new and have not been played with yet; please report how they work.
