@@ -23,7 +23,9 @@
  * the window after one (pds_thread). Auto mode switches to fixed-refresh pacing after 3 FIXED windows in
  * a row and back after 2 VRR windows in a row; any other verdict between breaks the run (pds_decide), so a
  * VRR user near the refresh rate (SATURATED) is not switched by stray FIXED windows. At most
- * PDS_MAX_SWITCHES changes per run.
+ * PDS_MAX_SWITCHES changes per run. Until the first run decides, auto presents with vsync every refresh
+ * (pds_provisional; tearing on a fixed refresh otherwise, issue #43): VRR still shows through it, the
+ * screen follows frames below its refresh rate with vsync on too. If the measuring can't run, it stays so.
  *
  * Pacing on a fixed refresh (pds_make_plan): the shown frame rate becomes refresh / k for the smallest
  * k at which the rendered rate (shown / frame-generation multiplier) is at most the game's limit
@@ -114,13 +116,16 @@ static inline int pds_window_verdict(const float* iv, int n, double win_ms, doub
 
 /* Hysteresis: to fixed-refresh pacing after PDS_RUN_TO_FIXED FIXED windows in a row, back after
  * PDS_RUN_TO_VRR VRR windows in a row; any other verdict (SATURATED, IDLE, UNKNOWN: not foreground...)
- * breaks the run. At most PDS_MAX_SWITCHES changes. Returns 1 when ->fixed changed. */
-typedef struct { int mode, fixed, last, streak, switches; } pds_decider;
+ * breaks the run. At most PDS_MAX_SWITCHES changes. Auto mode starts provisional: not fixed-refresh paced
+ * yet, but presented with vsync (no tearing on a fixed refresh while it measures, issue #43) until the
+ * first run decides either way. Returns 1 when ->fixed or ->provisional changed. */
+typedef struct { int mode, fixed, last, streak, switches, provisional; } pds_decider;
 static inline void pds_decider_init(pds_decider* d, int mode)
 {
     memset(d, 0, sizeof *d);
     d->mode = mode;
     d->fixed = mode == PDS_MODE_FIXED;
+    d->provisional = mode == PDS_MODE_AUTO;
 }
 static inline int pds_decide(pds_decider* d, int verdict)
 {
@@ -130,7 +135,13 @@ static inline int pds_decide(pds_decider* d, int verdict)
     d->last = verdict;
     if (!counts) return 0;
     const int want = verdict == PDS_V_FIXED;
-    if (d->streak >= (want ? PDS_RUN_TO_FIXED : PDS_RUN_TO_VRR) && want != d->fixed && d->switches < PDS_MAX_SWITCHES) {
+    if (d->streak < (want ? PDS_RUN_TO_FIXED : PDS_RUN_TO_VRR)) return 0;
+    if (d->provisional) {
+        d->provisional = 0; d->streak = 0;
+        if (want != d->fixed) { d->fixed = want; d->switches++; }
+        return 1;
+    }
+    if (want != d->fixed && d->switches < PDS_MAX_SWITCHES) {
         d->fixed = want; d->switches++; d->streak = 0;
         return 1;
     }
@@ -430,6 +441,7 @@ static struct {
     volatile LONG started;
     volatile LONG presents;        /* frames shown (pds_note_presents) */
     volatile LONG fixed;           /* fixed-refresh pacing on */
+    volatile LONG provisional;     /* auto, not decided yet: present with vsync (pds_provisional) */
     volatile LONG verdict;         /* last window's verdict */
     volatile LONG gen;             /* bumped when fixed / hz change */
     volatile double hz_nominal;    /* the display mode's refresh rate (QueryDisplayConfig, exact) */
@@ -482,7 +494,8 @@ static DWORD WINAPI pds_thread(LPVOID unused)
     const pds_kmt_wait_fn kwait = gdi ? (pds_kmt_wait_fn)(void*)GetProcAddress(gdi, "D3DKMTWaitForVerticalBlankEvent") : NULL;
     const pds_kmt_close_fn kclose = gdi ? (pds_kmt_close_fn)(void*)GetProcAddress(gdi, "D3DKMTCloseAdapter") : NULL;
     if (!kopen || !kwait || !kclose) {
-        fprintf(stderr, "[display] VRR detection unavailable (no D3DKMT vblank calls); %s=fixed paces for a fixed refresh\n", g_pds.env);
+        fprintf(stderr, "[display] VRR detection unavailable (no D3DKMT vblank calls); %s=auto stays on vsync, "
+                        "%s=fixed paces for a fixed refresh, %s=vrr presents for VRR\n", g_pds.env, g_pds.env, g_pds.env);
         return 0;
     }
     static float iv[PDS_MAX_IV];
@@ -503,7 +516,8 @@ static DWORD WINAPI pds_thread(LPVOID unused)
             lstrcpynW(ad.DeviceName, mi.szDevice, 32);
             const LONG st = kopen(&ad);
             if (st != 0) {
-                if (++ofails >= 5) { fprintf(stderr, "[display] VRR detection unavailable (D3DKMTOpenAdapterFromGdiDisplayName 0x%lX)\n", (unsigned long)st); return 0; }
+                if (++ofails >= 5) { fprintf(stderr, "[display] VRR detection unavailable (D3DKMTOpenAdapterFromGdiDisplayName 0x%lX)%s\n", (unsigned long)st,
+                                             g_pds.provisional ? "; auto stays on vsync" : ""); return 0; }
                 Sleep(1000); continue;
             }
             have = 1; mon = m; ofails = 0;
@@ -517,7 +531,8 @@ static DWORD WINAPI pds_thread(LPVOID unused)
         const LONG st = kwait(&w);
         LARGE_INTEGER t; QueryPerformanceCounter(&t);
         if (st != 0) {
-            if (++wfails >= 50) { fprintf(stderr, "[display] VRR detection stopped (D3DKMTWaitForVerticalBlankEvent 0x%lX)\n", (unsigned long)st); return 0; }
+            if (++wfails >= 50) { fprintf(stderr, "[display] VRR detection stopped (D3DKMTWaitForVerticalBlankEvent 0x%lX)%s\n", (unsigned long)st,
+                                          g_pds.provisional ? "; auto stays on vsync" : ""); return 0; }
             pds_kmt_close_t c; c.hAdapter = ad.hAdapter; kclose(&c);
             Sleep(20); have = 0; continue;   /* reopen (display reconfigured) */
         }
@@ -566,11 +581,16 @@ static DWORD WINAPI pds_thread(LPVOID unused)
                         n, near1, per, med, phz);
             }
             if (pds_decide(&g_pds.dec, v)) {
+                const int was_prov = g_pds.provisional != 0;
                 InterlockedExchange(&g_pds.fixed, g_pds.dec.fixed);
+                InterlockedExchange(&g_pds.provisional, g_pds.dec.provisional);
                 InterlockedIncrement(&g_pds.gen);
-                fprintf(stderr, "[display] fixed-refresh pacing %s (%s=auto: %s%s%s)\n", g_pds.dec.fixed ? "ON" : "OFF", g_pds.env,
-                        g_pds.dec.fixed ? "VRR is not following the frames; if G-Sync / FreeSync does work here, set " : "VRR follows the frames again",
-                        g_pds.dec.fixed ? g_pds.env : "", g_pds.dec.fixed ? "=vrr" : "");
+                if (was_prov && !g_pds.dec.fixed)
+                    fprintf(stderr, "[display] VRR presents from now on (%s=auto: VRR follows the frames)\n", g_pds.env);
+                else
+                    fprintf(stderr, "[display] fixed-refresh pacing %s (%s=auto: %s%s%s)\n", g_pds.dec.fixed ? "ON" : "OFF", g_pds.env,
+                            g_pds.dec.fixed ? "VRR is not following the frames; if G-Sync / FreeSync does work here, set " : "VRR follows the frames again",
+                            g_pds.dec.fixed ? g_pds.env : "", g_pds.dec.fixed ? "=vrr" : "");
             }
         }
         warm = away; away = 0; n = 0; w0 = t.QuadPart; p0 = p1;   /* the window after one away doesn't count either */
@@ -590,8 +610,9 @@ static void pds_start(const char* env, pds_hwnd_fn hwnd)
     { LARGE_INTEGER qf; QueryPerformanceFrequency(&qf); g_pds.qms = 1000.0 / (double)qf.QuadPart; }
     pds_decider_init(&g_pds.dec, g_pds.mode);
     g_pds.fixed = g_pds.dec.fixed;
+    g_pds.provisional = g_pds.dec.provisional;
     fprintf(stderr, "[display] display sync: %s (%s=%s)%s\n", pds_mode_name(g_pds.mode), env, e && *e ? e : "",
-            g_pds.mode == PDS_MODE_AUTO ? " -- VRR presents until the measurement says VRR is not working"
+            g_pds.mode == PDS_MODE_AUTO ? " -- vsync (every refresh) until the measurement says whether VRR works"
             : g_pds.mode == PDS_MODE_FIXED ? " -- paced for a fixed refresh rate" : "");
     if (g_pds.mode == PDS_MODE_OFF) return;
     HANDLE th = CreateThread(NULL, 0, pds_thread, NULL, 0, NULL);
@@ -601,6 +622,8 @@ static void pds_start(const char* env, pds_hwnd_fn hwnd)
 /* Every present of the game (n = frames that present shows: 1, or the frame-generation multiplier). */
 static inline void pds_note_presents(int n) { InterlockedExchangeAdd(&g_pds.presents, n); }
 static inline int pds_fixed(void) { return g_pds.fixed != 0; }
+/* Auto mode before the measurement decided: present with vsync (interval 1), not tearing. */
+static inline int pds_provisional(void) { return g_pds.provisional != 0; }
 static inline int pds_mode(void) { return g_pds.mode; }
 static inline LONG pds_gen(void) { return g_pds.gen; }
 /* The refresh rate to pace for: measured on a fixed refresh, else the mode's (0 = unknown yet). */

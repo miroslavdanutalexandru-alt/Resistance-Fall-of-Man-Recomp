@@ -2777,7 +2777,8 @@ static void present_draw_frame(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D
  * auto (default): a background thread measures whether the screen's refresh follows the presents (VRR /
  * G-Sync / FreeSync working) and logs "[display] VRR effective: yes/no"; when it is not, the presents
  * here switch to fixed-refresh pacing. fixed = always; vrr = never (the old behaviour, the measurement is
- * still logged); off = vrr without the measurement. Fixed-refresh pacing:
+ * still logged); off = vrr without the measurement. Until auto has decided (about 6 s of gameplay), it
+ * presents with vsync every refresh (pds_provisional), not tearing. Fixed-refresh pacing:
  *  - gameplay: the frame limiter (RFOM_FPS, project/stubs.cpp rfom_fps_pacing_set) is set to refresh / k
  *    (/ the frame-generation multiplier) and the present to vsync, sync interval k (1 with frame
  *    generation, or when k > 4, the DXGI maximum: the limiter then holds k, phase-locked), so every frame
@@ -2835,6 +2836,7 @@ static void pacing_apply(int movie, int* vs)
             pds_adapt_reset(&s_pace_ad);
             fprintf(stderr, "[display] fixed-refresh pacing off: frame limit back to RFOM_FPS, presents as set (RSX_VSYNC)%c", 10);
         }
+        if (pds_provisional() && *vs == 0) *vs = 1;   /* auto, not measured yet: vsync, no tearing (issue #43) */
         return;
     }
     if (movie) return;   /* the movie path in present_blit; the limiter keeps the gameplay plan */

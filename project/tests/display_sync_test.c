@@ -237,12 +237,24 @@ int main(void)
       int sw = 0;
       for (int i = 0; i < 200; i++) sw += pds_decide(&d, i % 5 == 0 || i % 7 == 0 ? PDS_V_FIXED : i % 11 == 0 ? PDS_V_UNKNOWN : PDS_V_SATURATED);
       for (int i = 0; i < 50; i++) sw += pds_decide(&d, i % 3 == 2 ? PDS_V_SATURATED : PDS_V_FIXED);   /* 2 in a row at most */
-      CHECK(sw == 0 && !d.fixed); }
+      CHECK(sw == 0 && !d.fixed && d.provisional); }   /* never decided: stays on vsync */
     { pds_decider d; pds_decider_init(&d, PDS_MODE_FIXED);
       CHECK(d.fixed);
       CHECK(!pds_decide(&d, PDS_V_VRR) && !pds_decide(&d, PDS_V_VRR) && d.fixed); }
     { pds_decider d; pds_decider_init(&d, PDS_MODE_VRR);
-      CHECK(!pds_decide(&d, PDS_V_FIXED) && !pds_decide(&d, PDS_V_FIXED) && !d.fixed); }
+      CHECK(!d.provisional && !pds_decide(&d, PDS_V_FIXED) && !pds_decide(&d, PDS_V_FIXED) && !d.fixed); }
+    /* auto starts provisional (vsync, issue #43) until a run decides; FIXED / VRR modes never are */
+    { pds_decider d; pds_decider_init(&d, PDS_MODE_AUTO);
+      CHECK(d.provisional && !d.fixed);
+      CHECK(!pds_decide(&d, PDS_V_SATURATED) && !pds_decide(&d, PDS_V_VRR) && d.provisional);
+      CHECK(pds_decide(&d, PDS_V_VRR) && !d.provisional && !d.fixed && d.switches == 0);   /* VRR works: tearing presents */
+      CHECK(!pds_decide(&d, PDS_V_VRR) && !pds_decide(&d, PDS_V_VRR));
+      CHECK(!pds_decide(&d, PDS_V_FIXED) && !pds_decide(&d, PDS_V_FIXED));
+      CHECK(pds_decide(&d, PDS_V_FIXED) && d.fixed && !d.provisional && d.switches == 1); }
+    { pds_decider d; pds_decider_init(&d, PDS_MODE_AUTO);
+      CHECK(!pds_decide(&d, PDS_V_FIXED) && !pds_decide(&d, PDS_V_FIXED) && d.provisional);
+      CHECK(pds_decide(&d, PDS_V_FIXED) && d.fixed && !d.provisional); }
+    { pds_decider d; pds_decider_init(&d, PDS_MODE_FIXED); CHECK(!d.provisional); }
 
     CHECK(pds_parse_mode(NULL) == PDS_MODE_AUTO && pds_parse_mode("") == PDS_MODE_AUTO && pds_parse_mode("Auto") == PDS_MODE_AUTO);
     CHECK(pds_parse_mode("VRR") == PDS_MODE_VRR && pds_parse_mode("gsync") == PDS_MODE_VRR && pds_parse_mode("freesync") == PDS_MODE_VRR);
