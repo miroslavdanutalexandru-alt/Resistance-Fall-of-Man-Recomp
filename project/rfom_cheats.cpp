@@ -11,7 +11,8 @@
  *   Infinite ammo      the fire functions func_00339A40 (primary, weapon r31, clip
  *                      int16 at weapon+0x3BC) and func_00339B84 (alt fire, weapon r3,
  *                      weapon+0x3C0) subtract the shot's cost; the hooks keep the old
- *                      count when the weapon's owner (weapon+0x24) is a local hero.
+ *                      count when the weapon's owner (weapon+0x24) belongs to a local
+ *                      hero: the owner's handle at +0xD8 is the hero's at +0x8.
  *   Infinite grenades  the inventory add func_002A6EB8 (player r3, item type r4,
  *                      delta r5; count byte at player+0x679+type): a -1 for a local
  *                      hero (a thrown grenade) becomes 0.
@@ -131,13 +132,29 @@ extern "C" void rfom_cheat_hurt(uint32_t obj, double old)
         if (n++ < 5) fprintf(stderr, "[cheat] god mode: hero 0x%08X kept %.1f (hit to %.1f)\n", obj, old, (double)cur);
     }
 }
+/* The weapon's owner (weapon+0x24) is not the hero object itself: it holds the hero's
+ * 64-bit handle at +0xD8, which func_00293ED4 resolves (func_0014CCB0: the object found
+ * is the one whose +0x8 equals that handle). So the owner is local when a local hero's
+ * +0x8 matches its +0xD8. Returns the hero, 0 = not a local hero's weapon. */
+static uint32_t weapon_hero(uint32_t owner)
+{
+    if (!owner) return 0;
+    if (is_local(owner)) return owner;
+    const uint64_t h = vm_read64(owner + 0xD8);
+    if (!h) return 0;
+    const ULONGLONG now = GetTickCount64();
+    for (auto& l : s_local)
+        if (l.ea && now - l.at < 5000 && vm_read64(l.ea + 0x8) == h) return l.ea;
+    return 0;
+}
 /* hooks in func_00339A40 (0x00339B00) / func_00339B84 (0x00339BF0): 1 = keep the clip */
 extern "C" int rfom_cheat_ammo(uint32_t weapon)
 {
     if (!g_rfom_cheat_ammo || !weapon) return 0;
-    if (!is_local(vm_read32(weapon + 0x24))) return 0;
+    const uint32_t owner = vm_read32(weapon + 0x24), hero = weapon_hero(owner);
+    if (!hero) return 0;
     static int n = 0;
-    if (!n++) fprintf(stderr, "[cheat] infinite ammo: weapon 0x%08X (hero 0x%08X)\n", weapon, vm_read32(weapon + 0x24));
+    if (!n++) fprintf(stderr, "[cheat] infinite ammo: weapon 0x%08X (owner 0x%08X, hero 0x%08X)\n", weapon, owner, hero);
     return 1;
 }
 /* hook in func_002A6EB8 before the add (0x002A6EF8): 1 = drop this -1 */
