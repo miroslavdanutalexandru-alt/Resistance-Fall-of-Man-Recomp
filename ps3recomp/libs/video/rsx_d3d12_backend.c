@@ -493,6 +493,8 @@ typedef struct {
     float zmin, zmax;   /* CLIP_MIN/MAX viewport depth range (0..1 = default) */
     u16   sc_x, sc_y, sc_w, sc_h;   /* guest scissor */
     u16   wo_x, wo_y;               /* SET_WINDOW_OFFSET (RSX_WINDOW_OFFSET) */
+    u16   hb_n;         /* RSX_HUD_FIX edges: vertex count hb_x0/hb_x1 were taken for, 0 = none (hud_bbox_record) */
+    float hb_x0, hb_x1; /* ...the draw's ndc x extent in its viewport */
 } D3D12DrawRecord;
 int fsr_mode(void);
 static void fsr_record(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi);
@@ -2493,19 +2495,32 @@ static float present_aspect_mul(void)
     return m;
 }
 
-/* RFOM_HUD_169=1 (experimental, default off): while the present pass stretches the 16:9 guest frame to an
- * ultrawide aspect, draws the HUD classifier (fg_hud_is, rsx_dlssg_hud.inc) takes for HUD -- display-buffer
- * alpha / additive sprites and text after the frame's 3D scene (a depth-writing draw) -- get a viewport squeezed
- * by the same ratio around the centre, so after the stretch the HUD sits undistorted in a centred 16:9 area.
- * Limits: world-anchored markers move off their targets, and a full-screen alpha overlay (fade, damage tint)
- * that the classifier takes for HUD covers only the centre. Off = the draw loop is unchanged. */
-static int s_hud169 = -1, s_hud169_scene;
+/* RSX_HUD_FIX (old name RFOM_HUD_169; default on, 0 = the HUD stretched with the picture): while the present pass
+ * stretches the 16:9 guest frame to an ultrawide aspect, draws the HUD classifier (fg_hud_is, rsx_dlssg_hud.inc)
+ * takes for HUD -- display-buffer alpha / additive sprites and text after the frame's 3D scene (a depth-writing
+ * draw) -- get a viewport squeezed by the same ratio around the centre, so after the stretch the HUD sits
+ * undistorted in a centred 16:9 area. Off = the draw loop is unchanged.
+ * RFOM_HUD_EDGES (default 1, 0 = every HUD draw squeezed, the old experimental RSX_HUD_FIX=1): a HUD draw of at
+ * most 12 vertices whose screen extent reaches the left or right edge of the frame (a fade, damage / blood tint,
+ * the scope's black surround, a letterbox bar) keeps reaching that edge -- the side that touches it stays where
+ * it was, the other side moves with the HUD -- so full-screen overlays cover the whole ultrawide screen (stretched
+ * like the picture) instead of only the centre. The extent comes from running the draw's vertex program on the
+ * CPU at record time (rsx_vp_cpu.h, hud_bbox_record); a draw it can't evaluate is squeezed as before.
+ * World-anchored markers still move off their targets. */
+static int s_hud169 = -1, s_hud169_scene, s_hud_edges = -1;
+static float s_hud169_m = 1.0f;   /* this guest frame's present stretch while RSX_HUD_FIX is on, else 1 */
 static int hud169_on(void)
 {
     if (s_hud169 < 0) { const char* e = getenv("RSX_HUD_FIX"); if (!e || !*e) e = getenv("RFOM_HUD_169");   /* old name */
-                        s_hud169 = e && *e == '1';
-        if (s_hud169) fprintf(stderr, "[display] RSX_HUD_FIX=1: HUD kept in a centred 16:9 area on ultrawide (experimental)%c", 10); }
+                        s_hud169 = !(e && *e == '0');
+        if (e && *e) fprintf(stderr, "[display] RSX_HUD_FIX=%s: HUD %s on ultrawide%c", e,
+                             s_hud169 ? "kept in a centred 16:9 area" : "stretched with the picture", 10); }
     return s_hud169;
+}
+static int hud_edges_on(void)
+{
+    if (s_hud_edges < 0) { const char* e = getenv("RFOM_HUD_EDGES"); s_hud_edges = !(e && *e == '0'); }
+    return hud169_on() && s_hud_edges;
 }
 
 static int present_notear(void);
@@ -5853,7 +5868,7 @@ static int vp_get_vs_uncached(const rsx_state* st)
     s_d3d.vp_vs[slot].vsx = vsx;
     s_d3d.vp_vs[slot].src = fsr_mode() ? _strdup(hlsl) : NULL;   /* v165 */
     s_d3d.vp_vs[slot].ucode = NULL; s_d3d.vp_vs[slot].ucode_n = 0;
-    if (fsr_mode() && vlen >= 16u) {
+    if ((fsr_mode() || hud_edges_on()) && vlen >= 16u) {
         u8* cu = (u8*)malloc(vlen);
         if (cu) { memcpy(cu, vuc, vlen); s_d3d.vp_vs[slot].ucode = cu; s_d3d.vp_vs[slot].ucode_n = vlen / 16u; }
     }
@@ -9442,6 +9457,37 @@ static void fp_consts_memo(const u8* vm, u32 foff, float* out)
     m->len = len; m->n = nn > 0 ? nn : 0; m->off = foff + 1u;
 }
 
+#include "rsx_vp_cpu.h"   /* RFOM_HUD_EDGES: a HUD draw's screen extent (hud_bbox_record) */
+/* RFOM_HUD_EDGES (see hud169_on): FIFO thread, right after a draw's vertices were written to vp_vb (small non-indexed
+ * draws are converted synchronously). For a draw that can be HUD (display buffer, depth write off) of at most 12
+ * vertices, runs its vertex program over them and keeps the ndc x extent; the replay loop uses it while it is the
+ * same draw (a later batch joined to the record changes vertex_count and the extent is dropped). */
+static void hud_bbox_record(D3D12DrawRecord* dr, int vs_idx, const rsx_state* st, const float* epi)
+{
+    dr->hb_n = 0;
+    if (!hud_edges_on() || !s_d3d.vp_vb_mapped || !dr->is_vp || dr->gf || dr->ib_count || dr->rt_off || dr->rt_mrt[0]) return;
+    if (!dr->vertex_count || dr->vertex_count > 12u || !(dr->cull & 0x100u) || (dr->cull & 0x400u)) return;
+    if (vs_idx < 0 || vs_idx >= s_d3d.vp_vs_n) return;
+    const VPVSEntry* ve = &s_d3d.vp_vs[vs_idx];
+    if (!ve->ucode || !ve->ucode_n) return;
+    const u8* vb = (const u8*)s_d3d.vp_vb_mapped + (u64)T_PARITY * MAX_VERTICES * 256u + dr->vb_byte_offset;
+    float x0 = 3.0e38f, x1 = -3.0e38f;
+    for (u32 k = 0; k < dr->vertex_count; k++) {
+        float v[16][4], o[4];
+        vpcpu_attr_default(v);
+        for (int i = 0; i < 16; i++)
+            if ((ve->inmask >> i) & 1u) memcpy(v[i], vb + (size_t)k * 256u + (size_t)i * 16u, 16);
+        if (!vpcpu_run(ve->ucode, ve->ucode_n, &st->vertex_constants[0][0], (const float (*)[4])v, o)) return;
+        const float w = o[3];
+        if (!(w > 1e-6f)) return;   /* behind the eye: not a flat screen-space draw */
+        const float x = (o[0] * epi[0] + w * epi[4]) / w;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+    }
+    if (!(x1 > x0)) return;
+    dr->hb_x0 = x0; dr->hb_x1 = x1; dr->hb_n = (u16)dr->vertex_count;
+}
+
 static void vp_record_cb_impl(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
 {
     const rsx_state* st = s_d3d.current_rsx_state;
@@ -9680,10 +9726,12 @@ static void vp_record_cb_impl(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
         memcpy(dst + RSX_VSX_CB_OFF, tail, sizeof tail);
     }
     if (dr) { if (fsr_mode()) fsr_record((D3D12DrawRecord*)dr, vs_idx, dst, (const char*)st->vertex_constants, vpx); else { ((D3D12DrawRecord*)dr)->fsr = 0; ((D3D12DrawRecord*)dr)->fsr_up = 0.0f; } }
+    if (dr) hud_bbox_record((D3D12DrawRecord*)dr, vs_idx, st, vpx);
 }
 static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
 {
     const u64 t = DP_T0();
+    if (dr) ((D3D12DrawRecord*)dr)->hb_n = 0;
     vp_record_cb_impl(slot, vs_idx, dr);
     DP_ADD(DP_REC_CB, t);
 }
@@ -11825,7 +11873,7 @@ static int mtrp_clean(const D3D12DrawRecord* dr, int cur_rt, const int* cur_m, u
         dr->vp_w == s_d3d.width && dr->rt_off == 0) return 0;
     if (s_disp_sampled && disp_tex_on() &&
         ((dr->disp_tag && dr->disp_tag != s_bb_tag) || (dr->samp_disp && dr->samp_disp == s_bb_tag && s_bb_dirty))) return 0;
-    if (cur_rt < 0 && (hud169_on() || (s_fgh.gate && s_fgh.tagged && !s_fgh.unsure))) return 0;
+    if (cur_rt < 0 && (s_hud169_m > 1.01f || (s_fgh.gate && s_fgh.tagged && !s_fgh.unsure))) return 0;
     const int want = !dr->rt_off ? -1 : rt_variants() ? dr->rt_slot : off_rt_find(dr->rt_off);
     if (want != cur_rt) return 0;
     for (int m = 0; m < 3; m++) {
@@ -12683,6 +12731,7 @@ static void render_frame_impl(void)
       if (!cont) {
         fg_hud_frame_start();   /* DLSS-G HUD split: a new guest frame */
         s_hud169_scene = 0;
+        s_hud169_m = hud169_on() ? present_aspect_mul() : 1.0f;
         s_aspect_scene_n = 0;
         s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(
             s_d3d.cmd_list, rtv_handle, s_d3d.clear_color, 0, NULL);
@@ -13330,18 +13379,36 @@ static void render_frame_impl(void)
                     mtrp_dbounds(dr->dbmin, dr->dbmax); f_db[0] = dr->dbmin; f_db[1] = dr->dbmax; f_db_ok = 1; }
                 if ((dr->cull & 0x700u) == 0x700u && ++s_aspect_scene_n == aspect_scene_draws())
                     rfom_aspect_scene_stamp(&s_aspect_scene_ms, &s_aspect_scene_run0, GetTickCount64());   /* this frame draws a 3D scene (Hor+ present stretch) */
-                if (cur_rt < 0 && hud169_on()) {   /* RSX_HUD_FIX (old: RFOM_HUD_169) */
+                if (cur_rt < 0 && s_hud169_m > 1.01f) {   /* RSX_HUD_FIX (old: RFOM_HUD_169) */
                     u32 hk;
                     if ((dr->cull & 0x100u) && (dr->cull & 0x400u)) s_hud169_scene = 1;
-                    else if (s_hud169_scene && f_vp_ok && fg_hud_is(dr, cur_m, &hk)) {
-                        const float m = present_aspect_mul();
-                        if (m > 1.01f) {
-                            D3D12_VIEWPORT hv = f_vp;
-                            const float cx = (float)SC(s_d3d.width) * 0.5f;
-                            hv.TopLeftX = cx + (f_vp.TopLeftX - cx) / m; hv.Width = f_vp.Width / m;
-                            s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &hv);
-                            f_vp_ok = 0;   /* the next draw sets its own viewport again */
+                    else if (s_hud169_scene && f_vp_ok && f_vp.Width > 0.0f && fg_hud_is(dr, cur_m, &hk)) {
+                        const float m = s_hud169_m;
+                        const float W = (float)SC(s_d3d.width), cx = W * 0.5f;
+                        D3D12_VIEWPORT hv = f_vp;
+                        hv.TopLeftX = cx + (f_vp.TopLeftX - cx) / m; hv.Width = f_vp.Width / m;
+                        /* RFOM_HUD_EDGES: a side of the draw at the frame's edge stays there (full-screen overlays) */
+                        if (dr->hb_n && dr->hb_n == dr->vertex_count && !dr->gf && !dr->ib_count) {
+                            const float X0 = f_vp.TopLeftX + (dr->hb_x0 + 1.0f) * 0.5f * f_vp.Width;
+                            const float X1 = f_vp.TopLeftX + (dr->hb_x1 + 1.0f) * 0.5f * f_vp.Width;
+                            const int el = X0 <= W * 0.02f, er = X1 >= W * 0.98f;
+                            if ((el || er) && X1 - X0 > 0.5f) {
+                                const float L = el ? X0 : cx + (X0 - cx) / m, R = er ? X1 : cx + (X1 - cx) / m;
+                                const float k = (R - L) / (X1 - X0);   /* old pixel X -> L + (X - X0) * k */
+                                hv.TopLeftX = L + (f_vp.TopLeftX - X0) * k; hv.Width = f_vp.Width * k;
+                            }
                         }
+                        if (hud_edges_on()) {   /* the guest scissor moves with the viewport */
+                            D3D12_RECT hs = f_sc;
+                            const float k = hv.Width / f_vp.Width;
+                            hs.left  = (LONG)floorf(hv.TopLeftX + ((float)f_sc.left  - f_vp.TopLeftX) * k + 0.5f);
+                            hs.right = (LONG)floorf(hv.TopLeftX + ((float)f_sc.right - f_vp.TopLeftX) * k + 0.5f);
+                            if (hs.left < 0) hs.left = 0;
+                            if (hs.right > (LONG)W) hs.right = (LONG)W;
+                            s_d3d.cmd_list->lpVtbl->RSSetScissorRects(s_d3d.cmd_list, 1, &hs);
+                        }
+                        s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &hv);
+                        f_vp_ok = 0;   /* the next draw sets its own viewport and scissor again */
                     }
                 }
                 fg_hud_draw(dr, cur_rt, cur_m, f_pso, rtv_handle, cur_dsv, fi);   /* DLSS-G HUD split */

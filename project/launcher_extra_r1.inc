@@ -106,10 +106,11 @@ static void lx_register()
            "Not used while frame generation is on (that has its own). Experimental.", "PORT_LATENCY",
            { {"Default  (Low latency row)", ""}, {"Off", "off"}, {"NVIDIA Reflex", "reflex"}, {"AMD Anti-Lag 2", "antilag"}, {"Auto", "auto"} });
     lx_add(0, "hudfix", "Ultrawide HUD",
-           "With an ultrawide Aspect ratio the game's HUD is stretched with the picture. On keeps the HUD (ammo, health, "
-           "text) undistorted in a centred 16:9 area. Experimental: markers attached to the world can sit off their "
-           "targets, and a full-screen tint or fade may cover only the centre.", "RSX_HUD_FIX",
-           { {"Stretched", ""}, {"Centred 16:9  (experimental)", "1"} });
+           "With an ultrawide Aspect ratio the picture is stretched from 16:9. Centred keeps the HUD and menus (ammo, "
+           "health, text) undistorted in a centred 16:9 area, while full-screen fades, damage tints and the scope's "
+           "surround still cover the whole screen. Markers attached to the world can sit off their targets; "
+           "Stretched stretches the HUD with the picture.", "RSX_HUD_FIX",
+           { {"Centred 16:9", ""}, {"Stretched", "0"} });
     lx_add(0, "photo", "Photo mode  (F7)",
            "F7 in game pauses, hides the port's overlays and lets you take clean F12 screenshots. No free camera "
            "(see the README).", "RFOM_PHOTO", on_def);
