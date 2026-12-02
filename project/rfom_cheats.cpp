@@ -25,7 +25,9 @@
  * PORT_CHEAT_GRENADES = 1) or, with PORT_CHEAT_KEYS=1, Ctrl+F1 (God mode) and
  * Ctrl+F2 (ammo and grenades) (rfom_pcextra.cpp). Once any has been on, trophy
  * unlocks are not recorded until the game is restarted (g_trophy_unlocks_blocked,
- * sceNpTrophy.c). A benchmark run (RFOM_BENCH) never cheats. Every change is logged. */
+ * sceNpTrophy.c). A benchmark run (RFOM_BENCH) never cheats. Every change is logged.
+ *
+ * Also here: "Unlock all extras" (PORT_CHEAT_UNLOCK), see below. */
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -84,6 +86,61 @@ static void cheats_init(void)
     if (env_on("PORT_CHEAT_GODMODE")) rfom_cheat_set(0, 1);
     if (env_on("PORT_CHEAT_AMMO")) rfom_cheat_set(1, 1);
     if (env_on("PORT_CHEAT_GRENADES")) rfom_cheat_set(2, 1);
+}
+
+/* ---- Unlock all extras (PORT_CHEAT_UNLOCK) ----
+ * The profile's skill point check (bit n of the words at profile +0x2F80, see
+ * rfom_achievements.h): func_003335C8 in the front end (EBOOT), func_002B2740 in the
+ * level program (game.self). While on it answers "earned" for every bit, so the
+ * game sees every skill point, Superhuman unlocked (bit 64), the Black Ops and Skull
+ * skins (65, 66) and every reward bought with skill point points (Extras). This is
+ * the RPCS3 patch.yml "Unlock All Extras" (digant73) for the updated v1.00 EBOOT /
+ * game.self (0x00362F4C / 0x002B3BA4), found here in the disc v1.00 programs the port
+ * uses (PPU-cb404d48... / PPU-0cc2ddc6...): the same function, same code.
+ * The bits themselves are not written. The game only sets a bit it reads as not yet
+ * earned, so no new skill points are recorded while this is on.
+ * Trophies are off until restart once it has been on (the port's achievements read the save, which this does not change).
+ * Never in a benchmark run or with online play on (PS3_NET_ONLINE: skins show online). */
+extern "C" volatile int g_rfom_unlock = 0;
+static int s_unlock_init = 0;
+static int unlock_blocked(void)
+{
+    if (cheats_blocked()) return 1;
+    return env_on("PS3_NET_ONLINE") ? 2 : 0;
+}
+static void unlock_init(void)
+{
+    if (s_unlock_init) return;
+    s_unlock_init = 1;
+    if (!env_on("PORT_CHEAT_UNLOCK")) return;
+    if (const int why = unlock_blocked()) {
+        fprintf(stderr, "[unlock] %s: unlock all extras is off\n", why == 1 ? "benchmark run" : "online (PS3_NET_ONLINE)");
+        return;
+    }
+    g_rfom_unlock = 1;
+    block_trophies();
+    fprintf(stderr, "[unlock] all extras unlocked (PORT_CHEAT_UNLOCK)\n");
+}
+/* on: 1 / 0. Returns the new state, -1 in a benchmark run, -2 with online on (F9 row). */
+extern "C" int rfom_unlock_set(int on)
+{
+    unlock_init();
+    if (const int why = unlock_blocked()) return -why;
+    on = on ? 1 : 0;
+    if (on) block_trophies();
+    if (g_rfom_unlock != on) fprintf(stderr, "[unlock] all extras %s\n", on ? "unlocked" : "back to the save's own");
+    g_rfom_unlock = on;
+    _putenv_s("PORT_CHEAT_UNLOCK", on ? "1" : "");   /* the other program (front end / levels) starts with it */
+    return on;
+}
+/* skill point check hook (tools/hooks/eboot.json, game.json): 1 = report the bit earned */
+extern "C" int rfom_unlock_skill(void)
+{
+    if (!s_unlock_init) unlock_init();
+    if (!g_rfom_unlock) return 0;
+    static int told = 0;
+    if (!told) { told = 1; fprintf(stderr, "[unlock] skill points, Superhuman and skins report unlocked\n"); }
+    return 1;
 }
 
 /* The local heroes: rfom_mouselook_pre runs once a frame for each (split screen:

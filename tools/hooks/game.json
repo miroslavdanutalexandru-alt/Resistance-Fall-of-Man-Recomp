@@ -1087,6 +1087,16 @@
 "        rfom_spin_relax(); /* Resistance port: PORT_SPIN_RELAX */"
 ]
 }
+],
+"func_002B2740": [
+{
+"at": 10,
+"ctx": "        uint64_t _cs_29 = R_29;",
+"rm": [],
+"add": [
+"        if (rfom_unlock_skill()) { ctx->gpr[3] = R_3 = 1; return; }   /* PORT_CHEAT_UNLOCK: every skill point, Superhuman and the skins report earned (project/rfom_cheats.cpp) */"
+]
+}
 ]
 },
 "preamble": [
@@ -1142,7 +1152,8 @@
 "extern \"C\" uint32_t rfom_movie_skip_unseen(uint32_t seen, uint32_t id);   /* RFOM_CUTSCENE_SKIP_ALL (project/rfom_pcextra.cpp) */",
 "extern \"C\" void rfom_cheat_hurt(uint32_t obj, double old);   /* cheats (project/rfom_cheats.cpp) */",
 "extern \"C\" int rfom_cheat_ammo(uint32_t weapon);",
-"extern \"C\" int rfom_cheat_item(uint32_t player, uint32_t type, int32_t delta);"
+"extern \"C\" int rfom_cheat_item(uint32_t player, uint32_t type, int32_t delta);",
+"extern \"C\" int rfom_unlock_skill(void);   /* PORT_CHEAT_UNLOCK (project/rfom_cheats.cpp) */"
 ],
 "header": [
 {

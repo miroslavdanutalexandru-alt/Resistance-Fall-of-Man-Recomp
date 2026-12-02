@@ -23,6 +23,10 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 - **Stray triangles on out-of-bounds water** (*Not yet tested*): `RFOM_RTVTX_DBG=1` names draws whose vertices or indices come from memory the GPU last rendered into (the RPCS3 *Write Color Buffers* family, RPCS3 #15671); the renderer keeps those pixels only on the GPU, so such a draw reads stale bytes. `RFOM_RTVTX_SKIP=1` drops those draws. Both off by default.
 ### Fixes
 - **Ultrawide HUD no longer stretched.** With an ultrawide aspect (`RFOM_ASPECT`, e.g. 21:9 or 32:9) the HUD and menus are now drawn in a centred 16:9 area at their normal shape, while the 3D view still fills the screen. Full-screen layers (fades, the damage tint, the scope surround, letterbox bars) still cover the whole width: the renderer checks where each small HUD draw lands and keeps the side that reaches the screen edge there. Launcher: Display › Screen *Ultrawide HUD* = *Centred 16:9* (new default) or *Stretched*. `RSX_HUD_FIX=0` = stretched as before; `RFOM_HUD_EDGES=0` = squeeze every HUD draw (the old experimental mode). *Not yet tested* in game.
+## Unreleased (after 0.3.2-beta)
+
+### New options
+- **Unlock all extras (cheat, off by default).** Launcher > Advanced > *Cheats (single player)* > *Unlock all extras*, also in F9 (`PORT_CHEAT_UNLOCK=1`). Like the RPCS3 patch *Unlock All Extras*: every skill point reads as earned, so Superhuman difficulty, the extra skins and every Extras reward are open. The skill points are not written to your save, but new skill points are not recorded while it is on, and **anything the game saves while it is on (for example a level finished on Superhuman) stays in that save for good**; use a separate save slot if you care. Not online or in a benchmark run. Trophies are off until the game is restarted. `tools\hooks\eboot.json` and `tools\hooks\game.json` changed, so the PowerPC code is regenerated once on update. *Not yet tested in game.*
 
 ## 0.3.2-beta (2026-11-28)
 

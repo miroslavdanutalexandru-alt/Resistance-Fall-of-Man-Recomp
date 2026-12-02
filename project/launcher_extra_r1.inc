@@ -198,6 +198,13 @@ static void lx_register()
            "In the game, Ctrl+F1 toggles God mode and Ctrl+F2 Infinite ammo and grenades. Off: only this page and "
            "the F9 menu change them.",
            "PORT_CHEAT_KEYS", { {"Off", ""}, {"On", "1"} });
+    lx_add(6, "cheat_unlock", "Unlock all extras",
+           "Every skill point counts as earned, so Superhuman difficulty, the extra skins and every "
+           "Extras reward are open (the RPCS3 \"Unlock All Extras\" patch). The skill points are not written to your "
+           "save, but new ones are not recorded while this is on, and anything the game saves while it is on (for "
+           "example a Superhuman run) stays in that save. Not online or in a benchmark run. Trophies are off until "
+           "the game is restarted.",
+           "PORT_CHEAT_UNLOCK", { {"Off", ""}, {"On", "1"} });
     // "MORE MOUSE OPTIONS" options
     lx_add(7, "aimassist", "Aim assist",
            "The game's aim assist: your aim slows down when it passes over an enemy and is pulled toward it. Auto turns "

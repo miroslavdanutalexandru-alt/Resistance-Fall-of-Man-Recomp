@@ -353,6 +353,16 @@
 "        ctx->gpr[4] = rfom_movie_evwait_us();   /* RL 128478: was 0 (wait forever); see project/stubs.cpp */"
 ]
 }
+],
+"func_003335C8": [
+{
+"at": 2,
+"ctx": "        uint64_t _cs_29 = ctx->gpr[29];",
+"rm": [],
+"add": [
+"        if (rfom_unlock_skill()) { ctx->gpr[3] = 1; return; }   /* PORT_CHEAT_UNLOCK: every skill point, Superhuman and the skins report earned (project/rfom_cheats.cpp) */"
+]
+}
 ]
 },
 "preamble": [
@@ -369,7 +379,8 @@
 "extern \"C\" void rfom_mp_scert_win(int tag, uint32_t sess);",
 "extern \"C\" void rfom_mp_disp_note(uint32_t type, uint32_t slot, uint32_t code);",
 "extern \"C\" void rfom_mp_glog(int err, ppu_context* ctx);",
-"extern \"C\" uint64_t rfom_movie_evwait_us(void);   /* RL 128478 (project/stubs.cpp) */"
+"extern \"C\" uint64_t rfom_movie_evwait_us(void);   /* RL 128478 (project/stubs.cpp) */",
+"extern \"C\" int rfom_unlock_skill(void);   /* PORT_CHEAT_UNLOCK (project/rfom_cheats.cpp) */"
 ],
 "header": [
 {
