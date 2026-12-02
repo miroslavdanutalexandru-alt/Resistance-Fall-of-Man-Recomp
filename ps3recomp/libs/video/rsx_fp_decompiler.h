@@ -134,6 +134,12 @@ int rsx_fp_decompile_buffered_ex(
  * paths retain their existing behavior until they adopt the metadata API. */
 typedef struct rsx_fp_shadow_desc {
     u8 enabled, func, linear, unnormalized;
+    /* RSX ADDRESS wrap_s / wrap_t (1 wrap .. 8 mirror-once clamp). Only read
+     * when exact is set. exact (caller opt-in, 0 from _from_texture): fetch
+     * the taps with Load inside the map's own texel grid and apply the
+     * guest's address mode there, instead of SampleLevel through the static
+     * WRAP sampler over the whole (possibly larger) depth buffer. */
+    u8 wrap_s, wrap_t, exact;
 } rsx_fp_shadow_desc;
 void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
     u32 dimension, u32 cube, u32 mips, u32 filter, u32 address, u32 control0);

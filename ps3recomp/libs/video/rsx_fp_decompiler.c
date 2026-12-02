@@ -506,6 +506,74 @@ void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
     out->func = (u8)func;
     out->linear = (u8)minlin;
     out->unnormalized = (u8)((format & 0x40u) != 0);
+    out->wrap_s = (u8)(address & 15u);
+    out->wrap_t = (u8)((address >> 8) & 15u);
+}
+
+/* One axis of an RSX texture address mode on integer texel t in [0, n).
+ * Returns -1 for a BORDER texel. */
+static const char* fp_shadow_addr_body(u32 mode)
+{
+    switch (mode) {
+    case 1: return "return ((t % n) + n) % n;";
+    case 2: return "int m = ((t % (2 * n)) + 2 * n) % (2 * n); return m < n ? m : 2 * n - 1 - m;";
+    case 4: return "return (t < 0 || t >= n) ? -1 : t;";
+    case 6: case 8: return "return clamp(t < 0 ? -1 - t : t, 0, n - 1);";
+    case 7: return "int m = t < 0 ? -1 - t : t; return m >= n ? -1 : m;";
+    default: return "return clamp(t, 0, n - 1);";   /* 3 clamp-to-edge, 5 clamp */
+    }
+}
+
+/* exact: taps addressed in the shadow map's own texel grid. The map can be
+ * the top-left sub-rect of a bigger depth buffer (rsx_shscale); the RSX
+ * applies the game's address mode at the MAP's edges, where the WRAP
+ * sampler path read neighbouring texels of whatever else that buffer held
+ * (or wrapped to the buffer's opposite edge) -- edge taps that changed from
+ * frame to frame: flickering shadow edges. */
+static void fp_shadow_exact(Out* p, u32 unit, const char* tex,
+                            const rsx_fp_shadow_desc* d)
+{
+    char text[1024];
+    snprintf(text, sizeof text,
+        "int _rsx_shadow_as%u(int t, int n) { %s }\n"
+        "int _rsx_shadow_at%u(int t, int n) { %s }\n"
+        "float _rsx_shadow_tap%u(int2 t, int2 n, float reference) {\n"
+        "    int x = _rsx_shadow_as%u(t.x, n.x), y = _rsx_shadow_at%u(t.y, n.y);\n"
+        "    if (x < 0 || y < 0) return 1.0;\n"
+        "    return _rsx_shadow_cmp%u(reference, %s.Load(int3(x, y, 0)).r);\n}\n"
+        "float4 _rsx_shadow%u(float3 coordinate) {\n"
+        "    float reference = saturate(coordinate.z);\n"
+        "    uint width, height; %s.GetDimensions(width, height);\n"
+        "    float2 size = float2(width, height);\n",
+        unit, fp_shadow_addr_body(d->wrap_s), unit, fp_shadow_addr_body(d->wrap_t),
+        unit, unit, unit, unit, tex, unit, tex);
+    out_puts(p, text);
+    if (d->unnormalized) {
+        snprintf(text, sizeof text,
+            "    float2 uv = coordinate.xy / (size * %.9g * rsx_shscale.xy);\n", fp_res_inv());
+        out_puts(p, text);
+    } else {
+        out_puts(p, "    float2 uv = coordinate.xy;\n");
+    }
+    out_puts(p, "    if (any(uv < 0.0) || any(uv > 1.0)) return (float4)1.0;\n"
+                "    int2 n = max(int2(size * rsx_shscale.xy + 0.5), int2(1, 1));\n");
+    if (!d->linear) {
+        snprintf(text, sizeof text,
+            "    return (float4)_rsx_shadow_tap%u(int2(floor(uv * float2(n))), n, reference);\n}\n", unit);
+        out_puts(p, text);
+        return;
+    }
+    snprintf(text, sizeof text,
+        "    float2 position = uv * float2(n) - 0.5;\n"
+        "    float2 base = floor(position); float2 fraction = position - base;\n"
+        "    int2 b = int2(base);\n"
+        "    float c0 = _rsx_shadow_tap%u(b, n, reference);\n"
+        "    float c1 = _rsx_shadow_tap%u(b + int2(1, 0), n, reference);\n"
+        "    float c2 = _rsx_shadow_tap%u(b + int2(0, 1), n, reference);\n"
+        "    float c3 = _rsx_shadow_tap%u(b + int2(1, 1), n, reference);\n"
+        "    return (float4)lerp(lerp(c0, c1, fraction.x), lerp(c2, c3, fraction.x), fraction.y);\n}\n",
+        unit, unit, unit, unit);
+    out_puts(p, text);
 }
 
 u32 rsx_fp_texture_units(const u8* ucode, u32 max_bytes)
@@ -543,10 +611,13 @@ static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
         "reference >= depth", "reference < depth", "reference != depth",
         "reference <= depth", "1.0" };
     snprintf(text, sizeof text,
-        "float _rsx_shadow_cmp%u(float reference, float depth) { return (float)(%s); }\n"
+        "float _rsx_shadow_cmp%u(float reference, float depth) { return (float)(%s); }\n",
+        unit, cmp[d->func]);
+    out_puts(p, text);
+    if (d->exact) { fp_shadow_exact(p, unit, tex, d); return; }
+    snprintf(text, sizeof text,
         "float4 _rsx_shadow%u(float3 coordinate) {\n"
-        "    float reference = saturate(coordinate.z);\n",
-        unit, cmp[d->func], unit);
+        "    float reference = saturate(coordinate.z);\n", unit);
     out_puts(p, text);
     if (d->linear || d->unnormalized) {
         snprintf(text, sizeof text, "    uint width, height; %s.GetDimensions(width, height);\n"

@@ -1181,7 +1181,13 @@ static void nv3089_blit(void)
           !cellGcmOffsetIsDisplay(s_gcm2d.dst_offset))
           rsx_d3d12_blit_from_surface(s_nv3089.in_off, s_nv3089.in_sz & 0xFFFF, s_nv3089.in_sz >> 16, in_pitch,
                                       s_nv3089.in_uv, s_nv3089.ds_dx, s_nv3089.dt_dy,
-                                      s_gcm2d.dst_offset, dst_pitch, out_x, out_y, out_w, out_h); }
+                                      s_gcm2d.dst_offset, dst_pitch, out_x, out_y, out_w, out_h);
+      /* RFOM_RTVTX_DBG/SKIP: the destination inherits "GPU-written, stale". */
+      { extern void rsx_d3d12_rtvtx_blit(u32, u32, u32, u32);
+        const u32 ih = s_nv3089.in_sz >> 16;
+        if (sl && dl && ih)
+            rsx_d3d12_rtvtx_blit(s_nv3089.in_off, in_pitch * ih,
+                                 s_gcm2d.dst_offset + out_y * dst_pitch, dst_pitch * out_h); } }
 #endif
     /* NV3089_GATE=<file>: log every blit's geometry while <file> exists, so a
      * capture covers the scene of interest instead of the first N since boot. */

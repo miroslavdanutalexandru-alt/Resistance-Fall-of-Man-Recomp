@@ -8,6 +8,16 @@ A native PC port of *Resistance: Fall of Man* (PS3) built by static recompilatio
 
 This is a **beta**. The campaign has been played up to Cheddar Gorge. Later levels haven't been tested. Please report what you find (see *Reporting problems*).
 
+## Unreleased
+
+### Fixes
+
+- **Shadow flicker** (*Not yet tested*): shadow-map filter taps are now read inside the shadow map with the game's own edge rule (border / clamp / wrap). Taps at a map's edge used to read depth left in the same buffer by other passes, or wrap to its far edge, which changed from frame to frame. `RFOM_SHADOW_TAPS=0` = old behaviour.
+
+### Diagnostics
+
+- **Stray triangles on out-of-bounds water** (*Not yet tested*): `RFOM_RTVTX_DBG=1` names draws whose vertices or indices come from memory the GPU last rendered into (the RPCS3 *Write Color Buffers* family, RPCS3 #15671); the renderer keeps those pixels only on the GPU, so such a draw reads stale bytes. `RFOM_RTVTX_SKIP=1` drops those draws. Both off by default.
+
 ## 0.3.2-beta (2026-11-28)
 
 An update on top of 0.3.1: real surround sound, a choice of ambient occlusion, game files on another drive, steadier ultrawide menus, Frame Generation at twice the real frame rate with less ghosting, and fixes for zoom on Hold and fixed-refresh pacing. Online play on a community server is in the launcher as an experiment (off by default). Run Setup over your install (or use *Update now* in the launcher); your settings, saves and game copy are kept. **This update changes the generated game code, so Setup / *Update now* regenerates the PowerPC code once: expect 10 to 25 minutes before the build itself starts.** Tested in game for this release: Frame Generation at twice the real frame rate, the Frame Generation real camera and zoom on Hold (#37). Items marked *Not yet tested* are new and have not been played with yet; please report how they work.
