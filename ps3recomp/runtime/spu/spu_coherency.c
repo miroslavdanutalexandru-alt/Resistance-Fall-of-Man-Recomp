@@ -40,13 +40,25 @@ static volatile long g_lockline = 0;
  * pause, and yield after a long wait. The bare exchange loop let GH3's four
  * idle job-policy pollers saturate the line and delay every other SPU atomic
  * -- FMOD's mixer task among them, 25-40 ms at a time. */
+/* Upstream #666 (MaChInEgUn3): after ~1 ms of spinning (six rounds of 4096
+ * pauses) the waiter sleeps instead. SwitchToThread only hands the core to a
+ * thread queued on this same processor, so with every core busy the waiters
+ * could keep a lower-priority holder off the CPU for tens of milliseconds. A
+ * normal wait is far under a microsecond and never gets here.
+ * SPU_LOCKLINE_SLEEP=0 keeps the plain spin-and-yield. */
+static void spu_lockline_backoff(unsigned* rounds)
+{
+    static int s_sleep = -1;
+    if (s_sleep < 0) { const char* e = getenv("SPU_LOCKLINE_SLEEP"); s_sleep = !(e && e[0] == '0'); }
+    if ((*rounds)++ < 6 || !s_sleep) SwitchToThread(); else Sleep(1);
+}
 void spu_lockline_lock(void)
 {
-    unsigned spins = 0;
+    unsigned spins = 0, rounds = 0;
     while (_InterlockedExchange(&g_lockline, 1)) {
         do {
             _mm_pause();
-            if (++spins >= 4096) { spins = 0; SwitchToThread(); }
+            if (++spins >= 4096) { spins = 0; spu_lockline_backoff(&rounds); }
         } while (g_lockline);
     }
 }
