@@ -6,7 +6,12 @@
  * costs one QueryPerformanceCounter, a histogram increment and a ring-buffer
  * store: no lock (a busy flag makes a second, concurrent caller skip the
  * frame), no allocation, no I/O. Time spent paused (focus loss, PC menu, quit
- * prompt) is left out; gaps of 1 s or more (loading, hangs) are counted as
+ * prompt) is left out. Frames presented while the start-up shader preload
+ * screen is up, or while the game is not in play (menus, loading screens,
+ * movies: the port's in-play tick has not run for 1.5 s), and the first frame
+ * after such a stretch are not gameplay: their time is reported on its own
+ * ("excluded: shader preload X s, menus / loading / movies Y s") and kept out
+ * of the frame statistics. Other gaps of 1 s or more (hangs) are counted as
  * stalls, apart from the frame statistics.
  *
  * logs\frametimes_<yyyymmdd_hhmmss>[_<exe>].txt, written at exit (also after an
@@ -24,9 +29,11 @@
  * the marker file writes.
  *   PORT_FRAMETIME=1             recorder on (default off)
  *   PORT_FT_MARKER_KEY=<key>     scroll (default), pause, f1..f24, off
+ *   PORT_FT_EXCLUDE=0            count the preload / menu / loading frames too (as before)
  *
- * The statistics half (port_ft::Stats, stats_add, stats_low, format_report,
- * format_marker, prune_plan) is plain C++ for the unit tests; the recorder is
+ * The statistics half (port_ft::Stats, stats_add, stats_interval, phase_at,
+ * play_tick, stats_low, format_report, format_marker, prune_plan) is plain C++ for the
+ * unit tests; the recorder is
  * compiled where PORT_FRAMETIME_IMPL is defined (the port's crash .inc). */
 #ifndef PORT_FRAMETIME_H
 #define PORT_FRAMETIME_H
@@ -56,7 +63,38 @@ struct Stats {
     Spike stall[STALL_TOP]; int nstall; float stall_min;
     uint32_t stalls; double stall_ms;
     uint32_t pauses;
+    uint64_t ex_n[2]; double ex_ms[2];   /* excluded (not gameplay): [EX_PRELOAD], [EX_IDLE] */
+    float first_t;             /* seconds from the start to the first presented frame (0 = none yet) */
 };
+
+/* What a present belongs to (phase_at) and where an excluded interval goes (stats_exclude). */
+enum { PH_PLAY = 0, PH_PRELOAD = 1, PH_IDLE = 2 };
+enum { EX_PRELOAD = 0, EX_IDLE = 1 };
+static const double PLAY_HOLD_MS = 1500.0;   /* in play this long after the game's last in-play tick */
+
+/* The phase at one present. preload: the start-up shader preload screen is up. have_play: the port has an
+ * in-play tick (else everything but the preload is play). play_ms: the tick's GetTickCount64 time (0 = not
+ * yet), prev_play_ms its value at the previous present. In play while the tick ran since the previous present
+ * (a long in-play hitch stays play) or within PLAY_HOLD_MS; menus, loading screens and movies stop the tick. */
+static inline int phase_at(int preload, int have_play, uint64_t play_ms, uint64_t prev_play_ms, uint64_t now_ms)
+{
+    if (preload) return PH_PRELOAD;
+    if (!have_play) return PH_PLAY;
+    if (play_ms && (play_ms != prev_play_ms || (double)(now_ms - play_ms) <= PLAY_HOLD_MS)) return PH_PLAY;
+    return PH_IDLE;
+}
+
+/* The in-play time for phase_at: the game's in-play tick (tick_ms), or look input -- mouse travel (mouse_abs, a
+ * running total) or the right stick past 16 of 127 -- whichever is later. Vehicles and turrets skip the hero /
+ * look code, so look input counts as play there, as in the frame-generation menu detection. */
+struct PlayInput { uint64_t last_mouse; uint64_t input_ms; int seen; };
+static inline uint64_t play_tick(PlayInput* p, uint64_t tick_ms, uint64_t mouse_abs, int rx, int ry, uint64_t now_ms)
+{
+    if ((p->seen && mouse_abs != p->last_mouse) || rx > 16 || rx < -16 || ry > 16 || ry < -16) p->input_ms = now_ms;
+    p->last_mouse = mouse_abs;
+    p->seen = 1;
+    return tick_ms > p->input_ms ? tick_ms : p->input_ms;
+}
 
 static inline void spike_add(Spike* a, int* n, float* mn, int cap, float ms, float t)
 {
@@ -90,6 +128,23 @@ static inline void stats_add(Stats* s, double ms, double t)
     s->hist[b]++;
     s->hsum[b] += ms;
     if (s->ntop < TOP || ms > s->top_min) spike_add(s->top, &s->ntop, &s->top_min, TOP, (float)ms, (float)t);
+}
+
+/* One present-to-present interval that is not gameplay (either end not in play), kept out of the numbers. */
+static inline void stats_exclude(Stats* s, int prev_phase, int phase, double ms)
+{
+    if (!(ms >= 0.0)) return;
+    const int k = (prev_phase == PH_PRELOAD || phase == PH_PRELOAD) ? EX_PRELOAD : EX_IDLE;
+    s->ex_n[k]++;
+    s->ex_ms[k] += ms;
+}
+
+/* One interval between two presents with the phases (phase_at) at both ends: gameplay only when both ends are
+ * in play, so the first frame after a preload / menu / loading stretch is left out too. */
+static inline void stats_interval(Stats* s, int prev_phase, int phase, double ms, double t)
+{
+    if (prev_phase == PH_PLAY && phase == PH_PLAY) stats_add(s, ms, t);
+    else stats_exclude(s, prev_phase, phase, ms);
 }
 
 /* The slowest `frac` of the frames (0.01 = 1%): their average (the "1% low",
@@ -187,6 +242,12 @@ static inline size_t format_report(const Stats* s, const Info* in, const char* m
     o.f("written:   %s\n", in->reasons && *in->reasons ? in->reasons : "-");
     o.f("recorded:  %.1f s, %llu frames (pauses left out: %u; stalls >= 1 s: %u, %.1f s, not in the numbers below)\n",
         in->duration_s, (unsigned long long)s->n, s->pauses, s->stalls, s->stall_ms / 1000.0);
+    if (s->ex_n[EX_PRELOAD] || s->ex_n[EX_IDLE])
+        o.f("excluded:  shader preload %.1f s (%llu frames), menus / loading / movies %.1f s (%llu frames); "
+            "not gameplay, not in the numbers below\n",
+            s->ex_ms[EX_PRELOAD] / 1000.0, (unsigned long long)s->ex_n[EX_PRELOAD],
+            s->ex_ms[EX_IDLE] / 1000.0, (unsigned long long)s->ex_n[EX_IDLE]);
+    if (s->first_t > 0.0f) o.f("first frame: %.1f s after the start\n", s->first_t);
     if (!s->n) { o.f("\nno frames recorded\n"); }
     else {
         const double avg = s->sum / (double)s->n;
@@ -228,7 +289,7 @@ static inline size_t format_report(const Stats* s, const Info* in, const char* m
         const int ns = s->nstall;
         memcpy(st, s->stall, sizeof(Spike) * (size_t)ns);
         sort_spikes(st, ns, 0);
-        o.f("\nlongest stalls (>= 1 s: loading screens, hangs)\n");
+        o.f("\nlongest stalls (>= 1 s in play: hangs, loads without a loading screen)\n");
         for (int i = 0; i < ns; i++) {
             char c[16]; clock_at(in->start, st[i].t, c, sizeof c);
             o.f("  %2d  %8.1f ms  %12.3f  %s\n", i + 1, st[i].ms, st[i].t, c);
@@ -311,6 +372,9 @@ struct PortFtConfig {
     const char* exe_suffix;      /* optional, appended to the file name (R1: the exe name) */
     int (*paused)(void);         /* nonzero: paused on purpose (not recorded) */
     long (*pause_gen)(void);     /* bumped on every pause / resume (NULL = none) */
+    int (*preload)(void);        /* nonzero: the start-up shader preload screen is up (NULL = none) */
+    unsigned long long (*play_ms)(void);   /* GetTickCount64 of the game's last in-play tick, 0 = none yet
+                                              (NULL = no menu / loading / movie detection) */
 };
 
 namespace port_ft {
@@ -322,6 +386,8 @@ static volatile long g_on, g_busy, g_dumping, g_exit_done;
 static LONGLONG g_freq, g_t0, g_last;
 static long g_last_gen;
 static int g_was_paused;
+static int g_prev_phase;
+static unsigned long long g_prev_play;
 static time_t g_start;
 static char g_path[MAX_PATH], g_logs[MAX_PATH], g_stamp[32], g_exe[64], g_reasons[96], g_key_name[32];
 static int g_vk;
@@ -354,7 +420,7 @@ static void dump(const char* reason)
     }
     add_reason(reason);
     memcpy(&g_snap, &g_s, sizeof g_snap);
-    if (g_snap.n >= 300 || g_nmarks || g_snap.nstall) {
+    if (g_snap.n >= 300 || g_nmarks || g_snap.nstall || g_snap.ex_n[EX_PRELOAD] + g_snap.ex_n[EX_IDLE] >= 300) {
         Info in{};
         in.title = g_cfg.title;
         in.exe = g_exe;
@@ -476,6 +542,13 @@ extern "C" void port_ft_present(void)
     const LONGLONG now = c.QuadPart;
     const int paused = g_cfg.paused ? g_cfg.paused() : 0;
     const long gen = g_cfg.pause_gen ? g_cfg.pause_gen() : 0;
+    const unsigned long long play = g_cfg.play_ms ? g_cfg.play_ms() : 0;
+    const int ph = phase_at(g_cfg.preload && g_cfg.preload(), g_cfg.play_ms != NULL, play, g_prev_play,
+                            g_cfg.play_ms ? GetTickCount64() : 0);
+    if (g_s.first_t <= 0.0f) {
+        const float t0 = (float)((double)(now - g_t0) / (double)g_freq);
+        g_s.first_t = t0 > 0.001f ? t0 : 0.001f;
+    }
     if (paused) {
         if (!g_was_paused) g_s.pauses++;
         g_was_paused = 1;
@@ -487,17 +560,19 @@ extern "C" void port_ft_present(void)
     } else {
         const double ms = (double)(now - g_last) * 1000.0 / (double)g_freq;
         const double t = (double)(now - g_t0) / (double)g_freq;
-        stats_add(&g_s, ms, t);
+        stats_interval(&g_s, g_prev_phase, ph, ms, t);
         const uint64_t h = (uint64_t)g_head;
         g_ring_ms[h & (RING - 1)] = (float)ms;
         InterlockedExchange64(&g_head, (LONG64)(h + 1));
         g_last = now;
     }
     g_last_gen = gen;
+    g_prev_phase = ph;
+    g_prev_play = play;
     InterlockedExchange(&g_busy, 0);
 }
 
-/* The renderer's clean quit (pc_quit_clean), right before ExitProcess: the
+/* The renderer's clean quit (R1 pc_quit_clean), right before ExitProcess: the
  * atexit / TLS-detach paths below did not write the report there. */
 extern "C" void port_ft_exit(void)
 {
@@ -527,6 +602,8 @@ static void port_ft_init(const PortFtConfig& cfg)
     const char* e = getenv("PORT_FRAMETIME");
     if (!(e && *e && e[0] != '0')) return;   /* opt-in */
     g_cfg = cfg;
+    { const char* x = getenv("PORT_FT_EXCLUDE");
+      if (x && *x == '0') { g_cfg.preload = NULL; g_cfg.play_ms = NULL; } }
     LARGE_INTEGER f, c;
     QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
     g_freq = f.QuadPart; g_t0 = c.QuadPart;
