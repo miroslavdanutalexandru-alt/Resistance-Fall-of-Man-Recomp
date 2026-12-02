@@ -237,12 +237,24 @@ int main(void)
       int sw = 0;
       for (int i = 0; i < 200; i++) sw += pds_decide(&d, i % 5 == 0 || i % 7 == 0 ? PDS_V_FIXED : i % 11 == 0 ? PDS_V_UNKNOWN : PDS_V_SATURATED);
       for (int i = 0; i < 50; i++) sw += pds_decide(&d, i % 3 == 2 ? PDS_V_SATURATED : PDS_V_FIXED);   /* 2 in a row at most */
-      CHECK(sw == 0 && !d.fixed); }
+      CHECK(sw == 0 && !d.fixed && d.provisional); }   /* never decided: stays on vsync */
     { pds_decider d; pds_decider_init(&d, PDS_MODE_FIXED);
       CHECK(d.fixed);
       CHECK(!pds_decide(&d, PDS_V_VRR) && !pds_decide(&d, PDS_V_VRR) && d.fixed); }
     { pds_decider d; pds_decider_init(&d, PDS_MODE_VRR);
-      CHECK(!pds_decide(&d, PDS_V_FIXED) && !pds_decide(&d, PDS_V_FIXED) && !d.fixed); }
+      CHECK(!d.provisional && !pds_decide(&d, PDS_V_FIXED) && !pds_decide(&d, PDS_V_FIXED) && !d.fixed); }
+    /* auto starts provisional (vsync, issue #43) until a run decides; FIXED / VRR modes never are */
+    { pds_decider d; pds_decider_init(&d, PDS_MODE_AUTO);
+      CHECK(d.provisional && !d.fixed);
+      CHECK(!pds_decide(&d, PDS_V_SATURATED) && !pds_decide(&d, PDS_V_VRR) && d.provisional);
+      CHECK(pds_decide(&d, PDS_V_VRR) && !d.provisional && !d.fixed && d.switches == 0);   /* VRR works: tearing presents */
+      CHECK(!pds_decide(&d, PDS_V_VRR) && !pds_decide(&d, PDS_V_VRR));
+      CHECK(!pds_decide(&d, PDS_V_FIXED) && !pds_decide(&d, PDS_V_FIXED));
+      CHECK(pds_decide(&d, PDS_V_FIXED) && d.fixed && !d.provisional && d.switches == 1); }
+    { pds_decider d; pds_decider_init(&d, PDS_MODE_AUTO);
+      CHECK(!pds_decide(&d, PDS_V_FIXED) && !pds_decide(&d, PDS_V_FIXED) && d.provisional);
+      CHECK(pds_decide(&d, PDS_V_FIXED) && d.fixed && !d.provisional); }
+    { pds_decider d; pds_decider_init(&d, PDS_MODE_FIXED); CHECK(!d.provisional); }
 
     CHECK(pds_parse_mode(NULL) == PDS_MODE_AUTO && pds_parse_mode("") == PDS_MODE_AUTO && pds_parse_mode("Auto") == PDS_MODE_AUTO);
     CHECK(pds_parse_mode("VRR") == PDS_MODE_VRR && pds_parse_mode("gsync") == PDS_MODE_VRR && pds_parse_mode("freesync") == PDS_MODE_VRR);
@@ -279,9 +291,27 @@ int main(void)
     /* the measured rate, not the nominal one */
     pds_make_plan(164.98, 1, pds_max_real(60.0), 30.0, &p);
     CHECK(p.k == 3 && fabs(p.real - 164.98 / 3.0) < 1e-9);
-    /* frame-rate setting 30 at 165 Hz: 27.5 would slow the game down, 33 instead */
+    /* frame-rate setting 30 at 165 / 144 Hz: 27.5 / 28.8 would slow the game down, 33 / 36 go over the
+     * setting (issue #38): 30 itself, uneven, vsync interval 1 */
     pds_make_plan(165.0, 1, pds_max_real(30.0), 30.0, &p);
-    CHECK(p.k == 5 && NEAR(p.real, 33.0));
+    CHECK(p.uneven && p.k == 6 && p.sync == 1 && NEAR(p.real, 30.0) && NEAR(p.limiter, 30.0));
+    pds_make_plan(144.0, 1, pds_max_real(30.0), 30.0, &p);
+    CHECK(p.uneven && p.k == 5 && p.sync == 1 && NEAR(p.real, 30.0) && NEAR(p.shown, 30.0) && NEAR(p.limiter, 30.0));
+    { char b[192]; pds_plan_str(&p, b, sizeof b); CHECK(strstr(b, "30.00 fps") && strstr(b, "4 or 5") && strstr(b, "interval 1")); }
+    { pds_plan s; CHECK(pds_make_plan_step(144.0, 1, pds_max_real(30.0), 30.0, 2, &s) == 0 && s.uneven && NEAR(s.real, 30.0));
+      CHECK(pds_plan_max_extra(144.0, 1, pds_max_real(30.0), 30.0) == 0);
+      pds_plan e; pds_plan_fill(144.0, 1, 5, &e); e.sync = 1;   /* the k = 5 even plan, as cfd3372 presents it */
+      CHECK(!pds_plan_same(&p, &e)); }
+    /* settings refresh / k does fit: rounded down to it, never over */
+    pds_make_plan(144.0, 1, pds_max_real(45.0), 30.0, &p);
+    CHECK(!p.uneven && p.k == 4 && p.sync == 4 && NEAR(p.real, 36.0));
+    pds_make_plan(144.0, 1, pds_max_real(50.0), 30.0, &p);
+    CHECK(!p.uneven && p.k == 3 && NEAR(p.real, 48.0));
+    pds_make_plan(120.0, 1, pds_max_real(30.0), 30.0, &p);
+    CHECK(!p.uneven && p.k == 4 && NEAR(p.real, 30.0));
+    /* with frame generation: 30 rendered, 60 shown on 144 Hz */
+    pds_make_plan(144.0, 2, pds_max_real(30.0), 30.0, &p);
+    CHECK(p.uneven && p.sync == 1 && NEAR(p.real, 30.0) && NEAR(p.shown, 60.0) && NEAR(p.limiter, 30.0));
     /* uncapped / above 75: the player's choice */
     pds_make_plan(165.0, 1, pds_max_real(0.0), 30.0, &p);
     CHECK(p.k == 1 && NEAR(p.real, 165.0));
@@ -293,8 +323,10 @@ int main(void)
     { char b[192]; pds_plan_str(&p, b, sizeof b); CHECK(strstr(b, "not paced") != NULL); }
     pds_make_plan(50.0, 2, pds_max_real(60.0), 30.0, &p);   /* 25 fps */
     CHECK(p.k == 0);
-    pds_make_plan(50.0, 1, pds_max_real(30.0), 30.0, &p);   /* 50, the only even rate */
-    CHECK(p.k == 1 && NEAR(p.real, 50.0));
+    pds_make_plan(50.0, 1, pds_max_real(30.0), 30.0, &p);   /* 25 would slow the game, 50 is over 30 */
+    CHECK(p.uneven && p.k == 2 && NEAR(p.real, 30.0));
+    pds_make_plan(50.0, 1, pds_max_real(60.0), 30.0, &p);   /* 50, the only even rate */
+    CHECK(!p.uneven && p.k == 1 && NEAR(p.real, 50.0));
     /* unknown refresh: no plan */
     pds_make_plan(0.0, 1, 75.0, 30.0, &p);
     CHECK(p.k == 0);

@@ -2777,13 +2777,18 @@ static void present_draw_frame(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D
  * auto (default): a background thread measures whether the screen's refresh follows the presents (VRR /
  * G-Sync / FreeSync working) and logs "[display] VRR effective: yes/no"; when it is not, the presents
  * here switch to fixed-refresh pacing. fixed = always; vrr = never (the old behaviour, the measurement is
- * still logged); off = vrr without the measurement. Fixed-refresh pacing:
+ * still logged); off = vrr without the measurement. Until auto has decided (about 6 s of gameplay), it
+ * presents with vsync every refresh (pds_provisional), not tearing. Fixed-refresh pacing:
  *  - gameplay: the frame limiter (RFOM_FPS, project/stubs.cpp rfom_fps_pacing_set) is set to refresh / k
  *    (/ the frame-generation multiplier) and the present to vsync, sync interval k (1 with frame
- *    generation), so every frame stays on screen for k refreshes (pds_make_plan). RSX_VSYNC=N (N > 0)
+ *    generation, or when k > 4, the DXGI maximum: the limiter then holds k, phase-locked), so every frame
+ *    stays on screen for k refreshes (pds_make_plan). RSX_VSYNC=N (N > 0)
  *    keeps its interval. RFOM_FPS=orig: gameplay untouched (the game's own 30 fps pacing).
+ *    A setting no refresh / k fits without going under 30 (30 at 144 Hz) is kept as it is: limiter at
+ *    the setting, vsync interval 1, uneven (issue #38: 36 instead of 30).
  *    A PC that can't hold refresh / k gets refresh / (k + 1) until the faster plan holds again
- *    (PORT_PACING_ADAPT, default on; never faster than RFOM_FPS allows).
+ *    (PORT_PACING_ADAPT, default on; never faster than RFOM_FPS allows; scripted 30 fps sequences
+ *    don't count).
  *  - movies: vsync, interval 1 (no movie LFC repeats; present_blit). */
 void rfom_fps_pacing_set(double fps);   /* project/stubs.cpp (game exe) */
 double rfom_fps_target(void);
@@ -2791,6 +2796,12 @@ void rfom_fps_pacing_set_default(double fps) { (void)fps; }
 double rfom_fps_target_default(void) { return 60.0; }
 #pragma comment(linker, "/alternatename:rfom_fps_pacing_set=rfom_fps_pacing_set_default")
 #pragma comment(linker, "/alternatename:rfom_fps_target=rfom_fps_target_default")
+int rfom_pacing_hold(void);   /* project/stubs.cpp: 1 while the game runs slower on purpose (scripted 30 fps) */
+int rfom_pacing_hold_default(void) { return 0; }
+#pragma comment(linker, "/alternatename:rfom_pacing_hold=rfom_pacing_hold_default")
+int rfom_pacing_limiter_live(void);   /* project/stubs.cpp: 0 = no port frame limiter running (front end) */
+int rfom_pacing_limiter_live_default(void) { return 1; }
+#pragma comment(linker, "/alternatename:rfom_pacing_limiter_live=rfom_pacing_limiter_live_default")
 static HWND pds_game_hwnd(void) { return s_d3d.hwnd; }
 /* frames shown per present: DLSS-G / FSR 3 frame generation at the last present */
 static int fg_out_mult(void) { return s_fg_on ? s_fg_gen + 1 : s_f3_on ? 2 : 1; }
@@ -2812,7 +2823,7 @@ static pds_adapt s_pace_ad;
 
 static void pacing_apply(int movie, int* vs)
 {
-    static int cur = 0, cmult = 0, nlog = 0, said_orig = 0, said_novs = 0, ad_init = 0, ad_log = 0;
+    static int cur = 0, cmult = 0, nlog = 0, said_orig = 0, said_novs = 0, said_fe = 0, ad_init = 0, ad_log = 0;
     static LONG cgen = -1;
     static pds_plan cp;
     static double qms = 0.0;
@@ -2828,6 +2839,7 @@ static void pacing_apply(int movie, int* vs)
             pds_adapt_reset(&s_pace_ad);
             fprintf(stderr, "[display] fixed-refresh pacing off: frame limit back to RFOM_FPS, presents as set (RSX_VSYNC)%c", 10);
         }
+        if (pds_provisional() && *vs == 0) *vs = 1;   /* auto, not measured yet: vsync, no tearing (issue #43) */
         return;
     }
     if (movie) return;   /* the movie path in present_blit; the limiter keeps the gameplay plan */
@@ -2836,19 +2848,36 @@ static void pacing_apply(int movie, int* vs)
         if (!said_orig++) fprintf(stderr, "[display] fixed-refresh pacing: not with RFOM_FPS=orig (the game's own 30 fps pacing); movies only%c", 10);
         return;
     }
+    if (!rfom_pacing_limiter_live()) {
+        /* the front end (title screen, main menu) paces itself at ~33 fps and the port's limiter doesn't run
+         * there: a refresh / k plan would only be a vsync interval, and stepped to k = 2 at 60 Hz it held the
+         * menus at 30 behind interval-2 presents (flicker, issue #43). Vsync every refresh, nothing counted. */
+        pds_adapt_restart(&s_pace_ad);
+        if (*vs == 0) *vs = 1;
+        if (!said_fe++) fprintf(stderr, "[display] fixed-refresh pacing: waits for the port's frame limiter (not running: front end / loading) -- vsync every refresh until then%c", 10);
+        return;
+    }
     const int mult = fg_out_mult();
     const double hz = pds_hz();
     if (!(hz > 1.0)) return;
     const double maxr = pds_max_real(tgt);
     if (cur && mult != cmult) pds_adapt_reset(&s_pace_ad);   /* frame generation switched: the player's plan again */
     int adapted = 0;
-    if (cur && mult == cmult && cp.k >= 1) {
+    if (cur && mult == cmult && cp.k >= 1 && rfom_pacing_hold()) {
+        /* a scripted sequence at the game's own 30 fps (RFOM_SCRIPT30): slow on purpose, not a PC that
+         * can't keep up -- its frames would all count as missed and step the plan down */
+        pds_adapt_restart(&s_pace_ad);
+    } else if (cur && mult == cmult && cp.k >= 1) {
         LARGE_INTEGER t; QueryPerformanceCounter(&t);
         adapted = pds_adapt_frame(&s_pace_ad, (double)t.QuadPart * qms, 1000.0 / cp.real, 1000.0 / hz, pds_plan_max_extra(hz, mult, maxr, 30.0));
     }
     if (!cur || adapted || mult != cmult || pds_gen() != cgen) {
         pds_plan p;
         pds_make_plan_step(hz, mult, maxr, 30.0, s_pace_ad.extra, &p);
+        /* DXGI takes sync intervals 0-4 only: Present(5+) fails and nothing reaches the screen (the game,
+         * audio included, runs on behind a frozen picture: 165 Hz stepped to k = 5, 300+ Hz at 60 fps). Past 4
+         * refreshes a frame: interval 1 and the limiter at the exact rate, phase-locked (the FG path's scheme). */
+        if (p.k >= 1 && p.sync > 4) { p.sync = 1; p.limiter = p.real; }
         cgen = pds_gen(); cmult = mult;
         if (!cur || !pds_plan_same(&p, &cp)) {
             rfom_fps_pacing_set(p.k >= 1 ? p.limiter : 0.0);   /* k = 0: too slow even at k = 1, RFOM_FPS stays */
@@ -2865,7 +2894,7 @@ static void pacing_apply(int movie, int* vs)
             }
         }
         cp = p; cur = 1;
-        s_pace_pll = p.mult > 1 && p.k >= 2;
+        s_pace_pll = p.k >= 2 && p.sync < p.k && !p.uneven;   /* uneven: no refresh multiple to lock to */
     }
     if (*vs == 0) *vs = cp.sync;   /* 0 without a plan: presents as set */
     if (mult > 1 && s_fg_on && !s_fg_vs_ok && !said_novs++)
@@ -3051,6 +3080,7 @@ static void present_blit(int vs)
       RFX_MARK(RFX_PRESENT_START);
       const double _gp0 = gpt_on() ? gpt_now_ms() : 0.0;
       LARGE_INTEGER tq; QueryPerformanceCounter(&tq);
+      if (vs > 4) vs = 4;   /* DXGI: 0-4, anything above fails the present */
       s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, (UINT)vs,
                                         (vs == 0 && s_tearing && !nt) ? DXGI_PRESENT_ALLOW_TEARING : 0);
       if (s_fgd_on) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); fg_diag_frame(tq.QuadPart, t1.QuadPart); }   /* RFOM_FG_DIAG */
