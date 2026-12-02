@@ -6494,8 +6494,17 @@ static void fp_set_shadow(const D3D12DrawRecord* dr, u32* key)
         rsx_fp_shadow_desc_from_texture(&s_fp_shadow[u], (fr >> 8) & 0xFFu, (fr >> 4) & 0xFu,
             dr->tex[u].cube ? 1u : 0u, dr->tex[u].mips, dr->tex[u].filter, dr->tex[u].address, dr->tex[u].ctrl0);
         if (s_fp_shadow[u].enabled) {
+            /* RFOM_SHADOW_TAPS=0: old taps (SampleLevel through the WRAP
+             * sampler over the whole depth buffer, not the map's own edges). */
+            static int taps = -1;
+            if (taps < 0) { const char* e = getenv("RFOM_SHADOW_TAPS"); taps = e ? atoi(e) : 1; }
+            if (taps) s_fp_shadow[u].exact = 1;
             *key ^= 0x5D000000u | ((u32)u << 16) | ((u32)s_fp_shadow[u].func << 8) | ((u32)s_fp_shadow[u].linear << 4) | s_fp_shadow[u].enabled;
             *key *= 16777619u;
+            if (taps) {
+                *key ^= 0x5E000000u | ((u32)s_fp_shadow[u].wrap_s << 8) | s_fp_shadow[u].wrap_t;
+                *key *= 16777619u;
+            }
         }
     }
 }
@@ -15523,6 +15532,8 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
  * results persist on the GPU; no present) and start a fresh batch.
  * RSX_MIDFLUSH=0 disables. */
 static void render_frame(void);
+#include "rsx_rtvtx.inc"   /* RFOM_RTVTX_DBG / RFOM_RTVTX_SKIP: draws reading GPU-written memory */
+
 static void d3d12_maybe_midframe_flush(u32 primitive, u32 count)
 {
     static int en = -1;
@@ -15549,6 +15560,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
 {
     gf_finalize();
     d3d12_maybe_midframe_flush(primitive, count);
+    if (rtvtx_draw(primitive, first, count, 0)) return;
     /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
      * carries no draw batches" can be checked against "the backend is told
      * to draw" in the same run. */
@@ -15855,6 +15867,7 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
      * limit applies (its own fallback re-checks the vertex room below). */
     const int gf_try = primitive == RSX_PRIMITIVE_TRIANGLES && gf_enabled();
     d3d12_maybe_midframe_flush(primitive, gf_try ? 0u : count);
+    if (rtvtx_draw(primitive, first, count, 1)) return;
     /* v180 diag: RSX_DRAWLOG_ONSPACE=<n>: after the first Space/Enter, log n
      * indexed draws as the FIFO issues them (texture, attribute mask, a1). */
     { extern int g_drawlog_left; const int left = g_drawlog_left;   /* armed by the Space/Enter capture */

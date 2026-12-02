@@ -14,6 +14,13 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 - **Faster render-target lookups (*Not yet tested*).** The renderer used to check all 256 slots of its render-target and depth-surface pools whenever a draw rendered into or sampled one of them, several times per draw. It now finds them through a small address index, which takes less work on the render thread in effect-heavy scenes. The same surfaces are picked as before, so the picture is unchanged. `RSX_SURF_INDEX=0` turns it off; `RSX_SURF_INDEX=2` runs both ways and logs any difference (`[surfix] MISMATCH`).
 - **Gentler main-thread waits on the SPUs (*Not yet tested*).** While the main thread waits for an SPU job it no longer re-reads the job's flag flat out: each turn of the wait now includes a short CPU pause, as the PS3 code intended. That leaves more room for the thread sharing its CPU core and for the SPU thread that sets the flag. `PORT_SPIN_RELAX=0` turns it off. **This changes the generated game code, so Setup / *Update now* regenerates the PowerPC code once.**
+### Fixes
+
+- **Shadow flicker** (*Not yet tested*): shadow-map filter taps are now read inside the shadow map with the game's own edge rule (border / clamp / wrap). Taps at a map's edge used to read depth left in the same buffer by other passes, or wrap to its far edge, which changed from frame to frame. `RFOM_SHADOW_TAPS=0` = old behaviour.
+
+### Diagnostics
+
+- **Stray triangles on out-of-bounds water** (*Not yet tested*): `RFOM_RTVTX_DBG=1` names draws whose vertices or indices come from memory the GPU last rendered into (the RPCS3 *Write Color Buffers* family, RPCS3 #15671); the renderer keeps those pixels only on the GPU, so such a draw reads stale bytes. `RFOM_RTVTX_SKIP=1` drops those draws. Both off by default.
 
 ## 0.3.2-beta (2026-11-28)
 

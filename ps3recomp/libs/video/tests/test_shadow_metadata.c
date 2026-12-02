@@ -16,4 +16,9 @@ int main(void){u8 uc[512]={0};char old[65536],now[65536];rsx_fp_shadow_desc d[16
  for(int i=0;i<5;i++){rsx_test_fp_instr(uc,RSX_TEST_FP_OPC(ops[i])|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_INSRC_TC0|RSX_TEST_FP_END,RSX_TEST_FP_SRC_INPUT|RSX_TEST_FP_SWZ_IDENT);CHECK(rsx_fp_texture_units(uc,16)==1,"unsupported texture fetch still participates in activation");CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)<0,"unsupported fetch rejected");}
  for(u32 u=0;u<16;u++){rsx_test_fp_instr(uc+u*16,RSX_TEST_FP_OPC(0x17)|RSX_TEST_FP_TEXU(u)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_INSRC_TC0|(u==15?RSX_TEST_FP_END:0),RSX_TEST_FP_SRC_INPUT|RSX_TEST_FP_SWZ_IDENT);rsx_fp_shadow_desc_from_texture(&d[u],0xB0,2,0,1,0x02020000,3u<<28,0x80000000);}
  CHECK(rsx_fp_texture_units(uc,256)==65535,"all sixteen unit mask");CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,256,64,0,d,now,sizeof now,&nc)>0&&strstr(now,"_rsx_shadow_cmp15"),"bounded output supports sixteen comparison helpers");
+ /* exact taps: guest BORDER (4) / MIRROR (2) applied in the map's texel grid via Load */
+ rsx_test_fp_instr(uc,RSX_TEST_FP_OPC(0x17)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_INSRC_TC0|RSX_TEST_FP_END,RSX_TEST_FP_SRC_INPUT|RSX_TEST_FP_SWZ_IDENT);memset(d,0,sizeof d);
+ rsx_fp_shadow_desc_from_texture(d,0xB0,2,0,1,0x02020000,(3u<<28)|0x204u,0x80000000);CHECK(d[0].wrap_s==4&&d[0].wrap_t==2,"address modes decoded");
+ CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,old,sizeof old,&nc)>0&&!strstr(old,".Load("),"exact off keeps the sampler path");
+ d[0].exact=1;CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)>0&&strstr(now,".Load(int3(x, y, 0))")&&strstr(now,"return (t < 0 || t >= n) ? -1 : t;")&&strstr(now,"2 * n - 1 - m")&&!strstr(now,"SampleLevel(rsx_samp[0]"),"exact taps use Load with guest address modes");
  printf("shadow metadata: %d checks, %d failures\n",checks,failures);return failures?1:0;}
