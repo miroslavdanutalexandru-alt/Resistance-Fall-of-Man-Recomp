@@ -28,6 +28,9 @@
 
 extern "C" volatile long rsx_focus_paused;     /* rsx_d3d12_backend.c: paused on focus loss */
 extern "C" volatile long g_ps3_host_pause_gen; /* sys_ppu_thread.c: bumped on every pause / resume */
+extern "C" volatile unsigned long long g_rfom_play_ms, g_rfom_drive_ms;   /* cellPad.c: on-foot look / vehicle driver code last ran */
+extern "C" volatile unsigned long long g_kbm_mouse_abs;   /* cellPad.c: total mouse travel */
+extern "C" volatile int g_ml_fed_rx, g_ml_fed_ry;          /* cellPad.c: right stick fed to the game */
 extern "C" uint32_t ppu_prof_resolve_host(void* ra);   /* ppu_loader.cpp: host pc -> lifted function */
 
 static uint64_t rfom_crash_flips(void) { return cellGcm_flip_request_count(); }
@@ -110,6 +113,11 @@ static void rfom_crash_init(void)
     f.exe_suffix = exe;
     f.paused = rfom_crash_paused;
     f.pause_gen = [](void) -> long { return g_ps3_host_pause_gen; };
+    f.play_ms = [](void) -> unsigned long long {   /* on foot, driving, or look input (turrets) */
+        static port_ft::PlayInput in;
+        const unsigned long long a = g_rfom_play_ms, b = g_rfom_drive_ms;
+        return port_ft::play_tick(&in, a > b ? a : b, g_kbm_mouse_abs, g_ml_fed_rx, g_ml_fed_ry, GetTickCount64());
+    };
     port_ft_init(f);
 }
 #else

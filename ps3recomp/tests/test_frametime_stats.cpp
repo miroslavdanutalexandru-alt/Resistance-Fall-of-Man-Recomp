@@ -15,6 +15,36 @@ static void check(bool ok, const char* what)
 }
 static bool near(double a, double b, double eps) { return fabs(a - b) <= eps; }
 
+/* port_frametime.h: the recorder's walk through the phases (port_ft_present): a phase at each present
+ * (phase_at), each interval classified by the phases at both ends (stats_interval); times in ms */
+struct FtSim { port_ft::Stats* s; int prev; uint64_t prev_play, now; };
+static void ft_sim(FtSim* m, double ms, int preload, uint64_t play)
+{
+    m->now += (uint64_t)ms;
+    const int ph = port_ft::phase_at(preload, 1, play, m->prev_play, m->now);
+    port_ft::stats_interval(m->s, m->prev, ph, ms, m->now / 1000.0);
+    m->prev = ph;
+    m->prev_play = play;
+}
+/* shader preload (5 x 500 ms, then an 800 ms first frame), 200 frames of play and a 300 ms in-play hitch,
+ * a loading screen (the in-play tick stops: in play for 1.5 s more, then 7 frames, a 3 s freeze and the first
+ * frame back are left out), a 1.2 s in-play hang (a stall) and 100 frames of play */
+static void ft_sim_session(port_ft::Stats* s)
+{
+    using namespace port_ft;
+    FtSim m = { s, PH_PRELOAD, 0, 10000 };
+    for (int i = 0; i < 5; i++) ft_sim(&m, 500.0, 1, 0);
+    ft_sim(&m, 800.0, 0, m.now + 800);
+    for (int i = 0; i < 200; i++) ft_sim(&m, 16.0, 0, m.now + 16);
+    ft_sim(&m, 300.0, 0, m.now + 300);
+    const uint64_t last = m.now;
+    for (int i = 0; i < 100; i++) ft_sim(&m, 16.0, 0, last);
+    ft_sim(&m, 3000.0, 0, last);
+    ft_sim(&m, 40.0, 0, m.now + 40);
+    ft_sim(&m, 1200.0, 0, m.now + 1200);
+    for (int i = 0; i < 100; i++) ft_sim(&m, 16.0, 0, m.now + 16);
+}
+
 int main()
 {
     using namespace port_ft;
@@ -85,6 +115,25 @@ int main()
         const int nd = prune_plan(names, 5, 3, del, 8);
         check(nd == 2 && ((del[0] == 1 && del[1] == 3) || (del[0] == 3 && del[1] == 1)), "prune: the two oldest of five");
         check(prune_plan(names, 5, 10, del, 8) == 0, "prune: under the limit");
+    }
+    {
+        static Stats x; memset(&x, 0, sizeof x);
+        ft_sim_session(&x);
+        x.first_t = 4.5f;
+        check(x.n == 200 + 1 + 93 + 100 && near(x.max, 300.0, 1e-9) && x.stalls == 1 && x.ex_n[EX_PRELOAD] == 6 &&
+              near(x.ex_ms[EX_PRELOAD], 3300.0, 0.01) && x.ex_n[EX_IDLE] == 9 && near(x.ex_ms[EX_IDLE], 3152.0, 0.01),
+              "preload, loading screen and the first frame after them left out; in-play hitch and hang kept");
+        static char buf[64 * 1024];
+        Info in{}; in.title = "Resistance"; in.duration_s = 60.0;
+        format_report(&x, &in, "", buf, sizeof buf);
+        check(strstr(buf, "excluded:  shader preload 3.3 s (6 frames), menus / loading / movies 3.2 s (9 frames)") &&
+              strstr(buf, "first frame: 4.5 s") && strstr(buf, "worst       300.00 ms"), "report shows the excluded time apart");
+        PlayInput pi = {};
+        const uint64_t p0 = play_tick(&pi, 100, 500, 0, 0, 1000), p1 = play_tick(&pi, 100, 500, 0, 0, 2000);
+        const uint64_t p2 = play_tick(&pi, 100, 600, 0, 0, 3000), p3 = play_tick(&pi, 100, 600, 40, 0, 4000);
+        check(p0 == 100 && p1 == 100 && p2 == 3000 && p3 == 4000 && play_tick(&pi, 5000, 600, 0, 0, 5000) == 5000 &&
+              phase_at(0, 0, 0, 0, 9000) == PH_PLAY && phase_at(1, 1, 8999, 0, 9000) == PH_PRELOAD,
+              "look input (turrets, vehicles) counts as play; no tick = play");
     }
     printf("%d/%d passed\n", g_n - g_fail, g_n);
     return g_fail ? 1 : 0;

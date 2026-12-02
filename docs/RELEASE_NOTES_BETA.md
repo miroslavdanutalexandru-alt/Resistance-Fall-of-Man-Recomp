@@ -27,6 +27,10 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 - **Unlock all extras (cheat, off by default).** Launcher > Advanced > *Cheats (single player)* > *Unlock all extras*, also in F9 (`PORT_CHEAT_UNLOCK=1`). Like the RPCS3 patch *Unlock All Extras*: every skill point reads as earned, so Superhuman difficulty, the extra skins and every Extras reward are open. The skill points are not written to your save, but new skill points are not recorded while it is on, and **anything the game saves while it is on (for example a level finished on Superhuman) stays in that save for good**; use a separate save slot if you care. Not online or in a benchmark run. Trophies are off until the game is restarted. `tools\hooks\eboot.json` and `tools\hooks\game.json` changed, so the PowerPC code is regenerated once on update. *Not yet tested in game.*
+## Unreleased (after 0.3.2-beta)
+
+### Fixes
+- **Frame-time report: loading screens and menus no longer count as gameplay.** With `PORT_FRAMETIME=1` the report counted every present, so loading screens and menus pulled the 1% low and the worst frame down (one R3 report: 1% low 2.5 fps, worst 998 ms, nearly all of it preload). These frames, and the first frame after them, are now left out of the numbers and listed on their own `excluded:` line; real hitches during play (including hangs of 1 s or more) are still shown. The report also says how long the first frame took. `PORT_FT_EXCLUDE=0` restores the old counting. *Not yet tested in game.*
 
 ## 0.3.2-beta (2026-11-28)
 
