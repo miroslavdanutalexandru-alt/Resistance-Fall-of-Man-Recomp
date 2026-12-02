@@ -2783,6 +2783,8 @@ static void present_draw_frame(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D
  *    generation, or when k > 4, the DXGI maximum: the limiter then holds k, phase-locked), so every frame
  *    stays on screen for k refreshes (pds_make_plan). RSX_VSYNC=N (N > 0)
  *    keeps its interval. RFOM_FPS=orig: gameplay untouched (the game's own 30 fps pacing).
+ *    A setting no refresh / k fits without going under 30 (30 at 144 Hz) is kept as it is: limiter at
+ *    the setting, vsync interval 1, uneven (issue #38: 36 instead of 30).
  *    A PC that can't hold refresh / k gets refresh / (k + 1) until the faster plan holds again
  *    (PORT_PACING_ADAPT, default on; never faster than RFOM_FPS allows; scripted 30 fps sequences
  *    don't count).
@@ -2878,7 +2880,7 @@ static void pacing_apply(int movie, int* vs)
             }
         }
         cp = p; cur = 1;
-        s_pace_pll = p.k >= 2 && p.sync < p.k;
+        s_pace_pll = p.k >= 2 && p.sync < p.k && !p.uneven;   /* uneven: no refresh multiple to lock to */
     }
     if (*vs == 0) *vs = cp.sync;   /* 0 without a plan: presents as set */
     if (mult > 1 && s_fg_on && !s_fg_vs_ok && !said_novs++)

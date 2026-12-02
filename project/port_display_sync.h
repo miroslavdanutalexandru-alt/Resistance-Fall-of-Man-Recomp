@@ -39,6 +39,9 @@
  *    60 Hz: no FG 60 (interval 1);     FG 2x 30 -> 60.
  * No plan (no pacing, the frame limit stays the player's) when even k = 1 would render fewer than 30
  * frames/s, where the games slow down (60 Hz + FG 3x = 20, 50 Hz + FG 2x = 25).
+ * A frame-rate setting no whole number of refreshes fits without dropping under 30 (30 at 144 Hz: 4 refreshes
+ * = 36 is over it, 5 = 28.8 slows the game) is kept exactly, uneven (vsync interval 1, each frame 4 or 5
+ * refreshes): never faster than the setting.
  * A PC that can't hold the plan steps to k + 1 (144 Hz: 72 -> 48 rather than a steady 36) and tries the
  * faster plan again later (pds_adapt_frame, PORT_PACING_ADAPT; never faster than the setting allows).
  * Movies (30 fps): vsync interval 1 -- even on 60/120/240 Hz; on 144 / 165 Hz the pattern alternates
@@ -151,6 +154,9 @@ typedef struct {
     double shown;     /* frames shown per second: hz / k */
     double real;      /* frames rendered per second: shown / mult */
     double limiter;   /* the rendered-frame limit to set (real, a hair faster when vsync sets the pace) */
+    int uneven;       /* 1: the frame-rate setting itself, not a whole number of refreshes (sync 1; k = refreshes
+                       * rounded up, e.g. 30 at 144 Hz: 4.8 -> 5): refresh / k would slow the game, refresh / (k - 1)
+                       * go over the setting */
 } pds_plan;
 
 /* plan for exactly k refreshes per shown frame */
@@ -158,6 +164,7 @@ static inline void pds_plan_fill(double hz, int mult, int k, pds_plan* p)
 {
     p->mult = mult; p->hz = hz;
     p->k = k;
+    p->uneven = 0;
     p->sync = mult > 1 ? 1 : k;
     p->shown = hz / k;
     p->real = p->shown / mult;
@@ -168,8 +175,10 @@ static inline void pds_plan_fill(double hz, int mult, int k, pds_plan* p)
 }
 /* hz = refresh rate (measured), mult = frame-generation multiplier (1 = off), max_real = pds_max_real().
  * The smallest k whose rendered rate is <= max_real; if that falls below min_real (where the game
- * slows down), one k less when that exists. Still below min_real (k = 1: hz / mult < min_real, e.g.
- * 60 Hz + FG 3x) -> no plan: k = 0 (hz and mult filled in for the log), the caller doesn't pace. */
+ * slows down), the setting itself, uneven (sync interval 1, limiter = max_real: never faster than the
+ * player's limit, e.g. 30 at 144 / 165 Hz, not 36 / 33); one k less only when max_real is itself below
+ * min_real. Still below min_real (k = 1: hz / mult < min_real, e.g. 60 Hz + FG 3x) -> no plan: k = 0
+ * (hz and mult filled in for the log), the caller doesn't pace. */
 static inline void pds_make_plan(double hz, int mult, double max_real, double min_real, pds_plan* p)
 {
     memset(p, 0, sizeof *p);
@@ -177,7 +186,15 @@ static inline void pds_make_plan(double hz, int mult, double max_real, double mi
     if (!(hz > 1.0)) return;
     int k = 1;
     while (k < 16 && hz / k / mult > max_real + 0.01) k++;
-    if (k > 1 && hz / k / mult < min_real - 0.01) k--;
+    if (k > 1 && hz / k / mult < min_real - 0.01) {
+        if (max_real >= min_real - 0.01) {
+            pds_plan_fill(hz, mult, k, p);
+            p->uneven = 1; p->sync = 1;
+            p->real = max_real; p->shown = max_real * mult; p->limiter = max_real;
+            return;
+        }
+        k--;
+    }
     p->mult = mult; p->hz = hz;
     if (hz / k / mult < min_real - 0.01) return;
     pds_plan_fill(hz, mult, k, p);
@@ -185,7 +202,8 @@ static inline void pds_make_plan(double hz, int mult, double max_real, double mi
 
 static inline int pds_plan_same(const pds_plan* a, const pds_plan* b)
 {
-    return a->k == b->k && a->sync == b->sync && a->mult == b->mult && fabs(a->hz - b->hz) < 0.05;
+    return a->k == b->k && a->sync == b->sync && a->mult == b->mult && fabs(a->hz - b->hz) < 0.05 &&
+           a->uneven == b->uneven && (!a->uneven || fabs(a->real - b->real) < 0.01);
 }
 
 /* "[display] fixed-refresh pacing: 165.00 Hz, frame generation 2x: 41.25 fps rendered -> 82.50 shown,
@@ -195,6 +213,12 @@ static inline void pds_plan_str(const pds_plan* p, char* out, size_t n)
     if (p->k < 1)
         snprintf(out, n, "%.2f Hz, frame generation %dx: even every refresh would be only %.2f fps rendered, too slow for "
                          "the game -- not paced (frame limit and vsync as set)", p->hz, p->mult, p->mult > 0 ? p->hz / p->mult : 0.0);
+    else if (p->uneven && p->mult > 1)
+        snprintf(out, n, "%.2f Hz, frame generation %dx: %.2f fps rendered -> %.2f shown (the frame-rate setting; not a whole "
+                         "number of refreshes: each frame %d or %d, vsync interval 1)", p->hz, p->mult, p->real, p->shown, p->k - 1, p->k);
+    else if (p->uneven)
+        snprintf(out, n, "%.2f Hz: %.2f fps (the frame-rate setting; not a whole number of refreshes: each frame %d or %d, "
+                         "vsync interval 1)", p->hz, p->real, p->k - 1, p->k);
     else if (p->mult > 1)
         snprintf(out, n, "%.2f Hz, frame generation %dx: %.2f fps rendered -> %.2f shown, each frame %d refresh%s (vsync interval %d)",
                  p->hz, p->mult, p->real, p->shown, p->k, p->k == 1 ? "" : "es", p->sync);
@@ -253,7 +277,7 @@ static inline int pds_parse_adapt(const char* e)
 static inline int pds_make_plan_step(double hz, int mult, double max_real, double min_real, int extra, pds_plan* p)
 {
     pds_make_plan(hz, mult, max_real, min_real, p);
-    if (p->k < 1 || extra <= 0) return 0;
+    if (p->k < 1 || p->uneven || extra <= 0) return 0;   /* uneven: anything slower is below min_real */
     int k = p->k + (extra > PDS_AD_MAX_EXTRA ? PDS_AD_MAX_EXTRA : extra);
     while (k > p->k && hz / k / p->mult < min_real - 0.01) k--;
     const int got = k - p->k;
