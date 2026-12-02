@@ -27,7 +27,13 @@ sys_event_flag_info  g_sys_event_flags[SYS_EVENT_FLAG_MAX];
 /* Table lock for allocation */
 #ifdef _WIN32
 static CRITICAL_SECTION s_evt_table_lock;
-static int              s_evt_table_lock_init = 0;
+static INIT_ONCE        s_evt_table_lock_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK evt_table_lock_init_cb(PINIT_ONCE o, PVOID p, PVOID* c)
+{
+    (void)o; (void)p; (void)c;
+    InitializeCriticalSection(&s_evt_table_lock);
+    return TRUE;
+}
 #else
 static pthread_mutex_t  s_evt_table_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
@@ -35,10 +41,7 @@ static pthread_mutex_t  s_evt_table_lock = PTHREAD_MUTEX_INITIALIZER;
 static void evt_table_lock(void)
 {
 #ifdef _WIN32
-    if (!s_evt_table_lock_init) {
-        InitializeCriticalSection(&s_evt_table_lock);
-        s_evt_table_lock_init = 1;
-    }
+    InitOnceExecuteOnce(&s_evt_table_lock_once, evt_table_lock_init_cb, NULL, NULL);
     EnterCriticalSection(&s_evt_table_lock);
 #else
     pthread_mutex_lock(&s_evt_table_lock);
@@ -52,6 +55,42 @@ static void evt_table_unlock(void)
 #else
     pthread_mutex_unlock(&s_evt_table_lock);
 #endif
+}
+
+/* Queue pins (upstream #794, @mmkzer0). Everything that uses a queue outside
+ * the table lock -- a receiver blocked on it, a sender pushing to it -- pins it
+ * first, and sys_event_queue_destroy waits for the pins to drop before it
+ * deletes the queue's lock. Destroy used to delete the lock straight away,
+ * under a thread still waiting on it (undefined behaviour: a hang or a crash at
+ * a level change), and a waiter on a destroyed queue slept forever. A slot is
+ * "retiring" while its destroy waits; create skips it. Pin = increment, then
+ * check; destroy = mark retiring, then wait -- both seq_cst, so one of the two
+ * always sees the other. PS3_EVQ_DESTROY_LEGACY=1: the old immediate destroy. */
+static int           s_evt_queue_pins[SYS_EVENT_QUEUE_MAX];
+static unsigned char s_evt_queue_retiring[SYS_EVENT_QUEUE_MAX];
+
+static int evq_destroy_legacy(void)
+{
+    static int s = -1;
+    if (s < 0) { const char* e = getenv("PS3_EVQ_DESTROY_LEGACY"); s = (e && *e && *e != '0') ? 1 : 0; }
+    return s;
+}
+
+static sys_event_queue_info* event_queue_begin(uint32_t queue_id)
+{
+    if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX) return NULL;
+    const uint32_t i = queue_id - 1;
+    __atomic_add_fetch(&s_evt_queue_pins[i], 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&s_evt_queue_retiring[i], __ATOMIC_SEQ_CST) &&
+        __atomic_load_n(&g_sys_event_queues[i].active, __ATOMIC_ACQUIRE))
+        return &g_sys_event_queues[i];
+    __atomic_sub_fetch(&s_evt_queue_pins[i], 1, __ATOMIC_SEQ_CST);
+    return NULL;
+}
+
+static void event_queue_end(uint32_t queue_id)
+{
+    __atomic_sub_fetch(&s_evt_queue_pins[queue_id - 1], 1, __ATOMIC_SEQ_CST);
 }
 
 static void write_be32(uint32_t addr, uint32_t val)
@@ -111,13 +150,12 @@ uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size)
     evt_table_lock();
     int slot = -1;
     for (int i = 0; i < SYS_EVENT_QUEUE_MAX; i++) {
-        if (!g_sys_event_queues[i].active) { slot = i; break; }
+        if (!g_sys_event_queues[i].active && !s_evt_queue_retiring[i]) { slot = i; break; }
     }
     if (slot < 0) { evt_table_unlock(); return 0; }
 
     sys_event_queue_info* q = &g_sys_event_queues[slot];
     memset(q, 0, sizeof(*q));
-    q->active   = 1;
     q->key      = key;
     q->capacity = size;
     q->type     = SYS_PPU_QUEUE;
@@ -134,6 +172,9 @@ uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size)
     pthread_mutex_init(&q->lock, NULL);
     pthread_cond_init(&q->not_empty, NULL);
 #endif
+    /* Active last, once the lock and condvar exist (upstream #804, @tekulvw):
+     * a sender that sees it active must find a usable queue. */
+    __atomic_store_n(&q->active, 1, __ATOMIC_RELEASE);
 
     evt_table_unlock();
 
@@ -156,7 +197,7 @@ int64_t sys_event_queue_create(ppu_context* ctx)
 
     int slot = -1;
     for (int i = 0; i < SYS_EVENT_QUEUE_MAX; i++) {
-        if (!g_sys_event_queues[i].active) { slot = i; break; }
+        if (!g_sys_event_queues[i].active && !s_evt_queue_retiring[i]) { slot = i; break; }
     }
     if (slot < 0) {
         evt_table_unlock();
@@ -165,7 +206,6 @@ int64_t sys_event_queue_create(ppu_context* ctx)
 
     sys_event_queue_info* q = &g_sys_event_queues[slot];
     memset(q, 0, sizeof(*q));
-    q->active   = 1;
     q->key      = key;
     q->capacity = size;
     q->head     = 0;
@@ -203,6 +243,8 @@ int64_t sys_event_queue_create(ppu_context* ctx)
     pthread_mutex_init(&q->lock, NULL);
     pthread_cond_init(&q->not_empty, NULL);
 #endif
+    /* Active last (upstream #804): see sys_event_queue_create_direct. */
+    __atomic_store_n(&q->active, 1, __ATOMIC_RELEASE);
 
     uint32_t queue_id = (uint32_t)(slot + 1);
     if (id_out_addr != 0) {
@@ -228,14 +270,64 @@ int64_t sys_event_queue_destroy(ppu_context* ctx)
         return getenv("YDKJ_EVT_LENIENT") ? CELL_OK : (int64_t)(int32_t)CELL_ESRCH;  /* idempotent teardown */
     }
 
+    if (evq_destroy_legacy()) {
+#ifdef _WIN32
+        DeleteCriticalSection(&q->lock);
+#else
+        pthread_cond_destroy(&q->not_empty);
+        pthread_mutex_destroy(&q->lock);
+#endif
+        q->active = 0;
+        evt_table_unlock();
+        return CELL_OK;
+    }
+
+    /* Upstream #794: stop the queue, release its waiters (they get
+     * CELL_ECANCELED, as from a forced destroy on lv2), then wait for every
+     * pinned user to leave before the lock goes away. */
+    const uint32_t qi = queue_id - 1;
+#ifdef _WIN32
+    EnterCriticalSection(&q->lock);
+    __atomic_store_n(&q->active, 0, __ATOMIC_RELEASE);
+    q->cancelled = 1;
+    WakeAllConditionVariable(&q->not_empty);
+    LeaveCriticalSection(&q->lock);
+#else
+    pthread_mutex_lock(&q->lock);
+    __atomic_store_n(&q->active, 0, __ATOMIC_RELEASE);
+    q->cancelled = 1;
+    pthread_cond_broadcast(&q->not_empty);
+    pthread_mutex_unlock(&q->lock);
+#endif
+    __atomic_store_n(&s_evt_queue_retiring[qi], 1, __ATOMIC_SEQ_CST);
+    evt_table_unlock();
+
+    for (unsigned spins = 0; __atomic_load_n(&s_evt_queue_pins[qi], __ATOMIC_SEQ_CST) > 0; spins++) {
+        if (spins >= 5000) {
+            /* A user still holds it after ~5 s. Leave the slot retiring for
+             * good (never reused, lock never deleted) rather than pull the
+             * lock out from under it. */
+            static int s_said = 0;
+            if (s_said++ < 4)
+                fprintf(stderr, "[evt] queue_destroy(%u): still in use after 5 s -- slot retired without freeing\n",
+                        queue_id);
+            return CELL_OK;
+        }
+#ifdef _WIN32
+        if (spins < 64) SwitchToThread(); else Sleep(1);
+#else
+        if (spins < 64) sched_yield(); else usleep(1000);
+#endif
+    }
+
+    evt_table_lock();
 #ifdef _WIN32
     DeleteCriticalSection(&q->lock);
 #else
     pthread_cond_destroy(&q->not_empty);
     pthread_mutex_destroy(&q->lock);
 #endif
-
-    q->active = 0;
+    __atomic_store_n(&s_evt_queue_retiring[qi], 0, __ATOMIC_SEQ_CST);
     evt_table_unlock();
     return CELL_OK;
 }
@@ -252,9 +344,9 @@ int64_t sys_event_queue_destroy(ppu_context* ctx)
  * title that tears its audio down and brings it back never runs again. */
 void sys_event_queue_uncancel_by_id(uint32_t queue_id)
 {
-    if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX) return;
-    sys_event_queue_info* q = &g_sys_event_queues[queue_id - 1];
-    if (!q->active || !q->cancelled) return;
+    sys_event_queue_info* q = event_queue_begin(queue_id);
+    if (!q) return;
+    if (!q->cancelled) { event_queue_end(queue_id); return; }
 #ifdef _WIN32
     EnterCriticalSection(&q->lock);
     q->cancelled = 0;
@@ -264,14 +356,14 @@ void sys_event_queue_uncancel_by_id(uint32_t queue_id)
     q->cancelled = 0;
     pthread_mutex_unlock(&q->lock);
 #endif
+    event_queue_end(queue_id);
     fprintf(stderr, "[evt] queue %u un-cancelled (producer attached again)\n", queue_id);
 }
 
 void sys_event_queue_cancel_by_id(uint32_t queue_id)
 {
-    if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX) return;
-    sys_event_queue_info* q = &g_sys_event_queues[queue_id - 1];
-    if (!q->active) return;
+    sys_event_queue_info* q = event_queue_begin(queue_id);
+    if (!q) return;
 
 #ifdef _WIN32
     EnterCriticalSection(&q->lock);
@@ -284,6 +376,7 @@ void sys_event_queue_cancel_by_id(uint32_t queue_id)
     pthread_cond_broadcast(&q->not_empty);
     pthread_mutex_unlock(&q->lock);
 #endif
+    event_queue_end(queue_id);
     fprintf(stderr, "[evt] queue %u cancelled (producer gone) -- waiters released\n",
             queue_id);
 }
@@ -291,7 +384,7 @@ void sys_event_queue_cancel_by_id(uint32_t queue_id)
 /* Diagnostic gates polled on every receive (~140k/s in GH3): read once. */
 static int s_ps3_waitbt = -1, s_ydkj_sputask = -1, s_ydkj_spurs_ready = -1, s_ydkj_fakecomplete = -1, s_ydkj_hle_draw = -1;
 
-int64_t sys_event_queue_receive(ppu_context* ctx)
+static int64_t sys_event_queue_receive_pinned(ppu_context* ctx)
 {
     uint32_t queue_id    = LV2_ARG_U32(ctx, 0);
     uint32_t event_addr  = LV2_ARG_PTR(ctx, 1);
@@ -641,6 +734,18 @@ int64_t sys_event_queue_receive(ppu_context* ctx)
     return CELL_OK;
 }
 
+/* Upstream #794: the receive runs with its queue pinned, so a concurrent
+ * destroy waits for it instead of deleting the lock it sleeps on. A queue that
+ * is not live is not pinned; the body answers ESRCH for it as before. */
+int64_t sys_event_queue_receive(ppu_context* ctx)
+{
+    const uint32_t queue_id = LV2_ARG_U32(ctx, 0);
+    sys_event_queue_info* pq = event_queue_begin(queue_id);
+    const int64_t r = sys_event_queue_receive_pinned(ctx);
+    if (pq) event_queue_end(queue_id);
+    return r;
+}
+
 int64_t sys_event_queue_tryreceive(ppu_context* ctx)
 {
     uint32_t queue_id   = LV2_ARG_U32(ctx, 0);
@@ -648,11 +753,8 @@ int64_t sys_event_queue_tryreceive(ppu_context* ctx)
     int32_t  max_count  = LV2_ARG_S32(ctx, 2);
     uint32_t count_addr = LV2_ARG_PTR(ctx, 3);
 
-    if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX)
-        return (int64_t)(int32_t)CELL_ESRCH;
-
-    sys_event_queue_info* q = &g_sys_event_queues[queue_id - 1];
-    if (!q->active)
+    sys_event_queue_info* q = event_queue_begin(queue_id);
+    if (!q)
         return (int64_t)(int32_t)CELL_ESRCH;
 
     if (max_count <= 0) max_count = 1;
@@ -686,6 +788,8 @@ int64_t sys_event_queue_tryreceive(ppu_context* ctx)
     pthread_mutex_unlock(&q->lock);
 #endif
 
+    event_queue_end(queue_id);
+
     if (count_addr != 0) {
         write_be32(count_addr, (uint32_t)received);
     }
@@ -697,11 +801,8 @@ int64_t sys_event_queue_drain(ppu_context* ctx)
 {
     uint32_t queue_id = LV2_ARG_U32(ctx, 0);
 
-    if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX)
-        return (int64_t)(int32_t)CELL_ESRCH;
-
-    sys_event_queue_info* q = &g_sys_event_queues[queue_id - 1];
-    if (!q->active)
+    sys_event_queue_info* q = event_queue_begin(queue_id);
+    if (!q)
         return (int64_t)(int32_t)CELL_ESRCH;
 
 #ifdef _WIN32
@@ -717,6 +818,7 @@ int64_t sys_event_queue_drain(ppu_context* ctx)
     q->count = 0;
     pthread_mutex_unlock(&q->lock);
 #endif
+    event_queue_end(queue_id);
 
     return CELL_OK;
 }
@@ -796,11 +898,12 @@ static int event_queue_push(sys_event_queue_info* q, const sys_event_t* evt)
 int sys_event_queue_inject(uint32_t qid, uint64_t source,
                            uint64_t d1, uint64_t d2, uint64_t d3)
 {
-    if (qid == 0 || qid > SYS_EVENT_QUEUE_MAX) return -1;
-    sys_event_queue_info* q = &g_sys_event_queues[qid - 1];
-    if (!q->active) return -1;
+    sys_event_queue_info* q = event_queue_begin(qid);
+    if (!q) return -1;
     sys_event_t evt; evt.source = source; evt.data1 = d1; evt.data2 = d2; evt.data3 = d3;
-    return event_queue_push(q, &evt);
+    const int rc = event_queue_push(q, &evt);
+    event_queue_end(qid);
+    return rc;
 }
 
 int64_t sys_event_port_create(ppu_context* ctx)
@@ -934,15 +1037,53 @@ int sys_event_queue_push_by_id(uint32_t queue_id,
                                uint64_t source, uint64_t data1,
                                uint64_t data2,  uint64_t data3)
 {
-    if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX) return -1;
-    sys_event_queue_info* q = &g_sys_event_queues[queue_id - 1];
-    if (!q->active) return -1;
+    /* Pinned (upstream #794/#804): the queue cannot be torn down mid-push. */
+    sys_event_queue_info* q = event_queue_begin(queue_id);
+    if (!q) return -1;
     sys_event_t evt;
     evt.source = source;
     evt.data1  = data1;
     evt.data2  = data2;
     evt.data3  = data3;
-    return event_queue_push(q, &evt);
+    const int rc = event_queue_push(q, &evt);
+    event_queue_end(queue_id);
+    return rc;
+}
+
+/* sys_timer's periodic event: the same plain push it did itself (no push
+ * diagnostics, dropped when full), but with the queue pinned (upstream #794).
+ * Returns 0 if pushed, -1 if the queue is gone or full. */
+int sys_event_queue_push_periodic_by_id(uint32_t queue_id,
+                                        uint64_t source, uint64_t data1,
+                                        uint64_t data2,  uint64_t data3)
+{
+    sys_event_queue_info* q = event_queue_begin(queue_id);
+    if (!q) return -1;
+    int rc = -1;
+#ifdef _WIN32
+    EnterCriticalSection(&q->lock);
+#else
+    pthread_mutex_lock(&q->lock);
+#endif
+    if (q->count < q->capacity) {
+        sys_event_t* e = &q->buffer[q->tail];
+        e->source = source; e->data1 = data1; e->data2 = data2; e->data3 = data3;
+        q->tail = (q->tail + 1) % q->capacity;
+        q->count++;
+        rc = 0;
+#ifdef _WIN32
+        WakeConditionVariable(&q->not_empty);
+#else
+        pthread_cond_signal(&q->not_empty);
+#endif
+    }
+#ifdef _WIN32
+    LeaveCriticalSection(&q->lock);
+#else
+    pthread_mutex_unlock(&q->lock);
+#endif
+    event_queue_end(queue_id);
+    return rc;
 }
 
 /* Public helper: resolve an event queue by its ipc_key (as registered at
@@ -951,11 +1092,14 @@ int sys_event_queue_push_by_id(uint32_t queue_id,
 uint32_t sys_event_find_queue_by_key(uint64_t key)
 {
     if (key == 0) return 0;
+    uint32_t id = 0;
+    evt_table_lock();   /* upstream #804: not while a create fills a slot in */
     for (int i = 0; i < SYS_EVENT_QUEUE_MAX; i++) {
-        if (g_sys_event_queues[i].active && g_sys_event_queues[i].key == key)
-            return (uint32_t)(i + 1);
+        if (__atomic_load_n(&g_sys_event_queues[i].active, __ATOMIC_ACQUIRE) &&
+            g_sys_event_queues[i].key == key) { id = (uint32_t)(i + 1); break; }
     }
-    return 0;
+    evt_table_unlock();
+    return id;
 }
 
 /* YDKJ_NO_PORTROUTE, read once (it was a CRT getenv on every routed send). */
@@ -992,11 +1136,12 @@ int64_t sys_event_port_send(ppu_context* ctx)
          * to it (not a synthesized payload). This is the genuine completion the title
          * sends; we only fix the port->queue routing our HLE lost. Env YDKJ_PORTROUTE
          * (default ON) can be disabled for A/B. */
-        if (port_id <= SYS_EVENT_QUEUE_MAX && g_sys_event_queues[port_id - 1].active
-                && !sys_event_no_portroute()) {
-            sys_event_queue_info* rq = &g_sys_event_queues[port_id - 1];
+        sys_event_queue_info* rq;
+        if (port_id <= SYS_EVENT_QUEUE_MAX && !sys_event_no_portroute()
+                && (rq = event_queue_begin(port_id)) != NULL) {
             sys_event_t revt; revt.source = 0; revt.data1 = data1; revt.data2 = data2; revt.data3 = data3;
             int rc = event_queue_push(rq, &revt);
+            event_queue_end(port_id);
             fprintf(stderr, "[evt] port_send(port=%u): port inactive -> ROUTED real event to queue id=%u (data=0x%llX/0x%llX/0x%llX) rc=%d\n",
                     port_id, port_id, (unsigned long long)data1, (unsigned long long)data2, (unsigned long long)data3, rc);
             return (rc < 0) ? (int64_t)(int32_t)CELL_EBUSY : CELL_OK;
@@ -1016,8 +1161,8 @@ int64_t sys_event_port_send(ppu_context* ctx)
     if (qidx <= 0 || qidx > SYS_EVENT_QUEUE_MAX)
         return (int64_t)(int32_t)CELL_ESRCH;
 
-    sys_event_queue_info* q = &g_sys_event_queues[qidx - 1];
-    if (!q->active)
+    sys_event_queue_info* q = event_queue_begin((uint32_t)qidx);
+    if (!q)
         return (int64_t)(int32_t)CELL_ESRCH;
 
     sys_event_t evt;
@@ -1045,15 +1190,19 @@ int64_t sys_event_port_send(ppu_context* ctx)
       g_spu_pending_evt[1] = (uint32_t)data2;
       g_spu_pending_evt[2] = (uint32_t)data3;
       g_spu_pending_evt_valid = 1;
-      if (spu_dispatch_frame_by_queue((uint32_t)qidx + 1, (uint32_t)data2))
+      if (spu_dispatch_frame_by_queue((uint32_t)qidx + 1, (uint32_t)data2)) {
+          event_queue_end((uint32_t)qidx);
           return CELL_OK;
+      }
       g_spu_pending_evt_valid = 0; }
 
     if (event_queue_push(q, &evt) < 0) {
+        event_queue_end((uint32_t)qidx);
         fprintf(stderr, "[evt] port_send(port=%u): queue %d FULL -> EBUSY%c",
                 port_id, qidx, 10);
         return (int64_t)(int32_t)CELL_EBUSY;
     }
+    event_queue_end((uint32_t)qidx);
 
     return CELL_OK;
 }
@@ -1540,10 +1689,7 @@ void sys_event_init(lv2_syscall_table* tbl)
     memset(g_sys_event_flags,  0, sizeof(g_sys_event_flags));
 
 #ifdef _WIN32
-    if (!s_evt_table_lock_init) {
-        InitializeCriticalSection(&s_evt_table_lock);
-        s_evt_table_lock_init = 1;
-    }
+    InitOnceExecuteOnce(&s_evt_table_lock_once, evt_table_lock_init_cb, NULL, NULL);
 #endif
 
     /* Event queues */

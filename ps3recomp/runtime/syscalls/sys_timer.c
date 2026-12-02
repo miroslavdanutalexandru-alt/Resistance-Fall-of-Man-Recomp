@@ -505,9 +505,6 @@ static void timer_send_event(sys_timer_info* t)
     if (t->event_queue_id <= 0 || t->event_queue_id > SYS_EVENT_QUEUE_MAX)
         return;
 
-    sys_event_queue_info* q = &g_sys_event_queues[t->event_queue_id - 1];
-    if (!q->active)
-        return;
 
     sys_event_t evt;
     evt.source = t->source;
@@ -522,29 +519,10 @@ static void timer_send_event(sys_timer_info* t)
     evt.data3  = t->next_expire;
     t->next_expire += t->period_usec;
 
-    /* Push event (ignore if queue full) */
-#ifdef _WIN32
-    EnterCriticalSection(&q->lock);
-#else
-    pthread_mutex_lock(&q->lock);
-#endif
-
-    if (q->count < q->capacity) {
-        q->buffer[q->tail] = evt;
-        q->tail = (q->tail + 1) % q->capacity;
-        q->count++;
-#ifdef _WIN32
-        WakeConditionVariable(&q->not_empty);
-#else
-        pthread_cond_signal(&q->not_empty);
-#endif
-    }
-
-#ifdef _WIN32
-    LeaveCriticalSection(&q->lock);
-#else
-    pthread_mutex_unlock(&q->lock);
-#endif
+    /* Push event (ignore if queue full or gone). Through sys_event, with the
+     * queue pinned against a concurrent destroy (upstream #794). */
+    (void)sys_event_queue_push_periodic_by_id((uint32_t)t->event_queue_id,
+                                              evt.source, evt.data1, evt.data2, evt.data3);
 }
 
 /* ---------------------------------------------------------------------------

@@ -31,6 +31,11 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### Fixes
 - **Frame-time report: loading screens and menus no longer count as gameplay.** With `PORT_FRAMETIME=1` the report counted every present, so loading screens and menus pulled the 1% low and the worst frame down (one R3 report: 1% low 2.5 fps, worst 998 ms, nearly all of it preload). These frames, and the first frame after them, are now left out of the numbers and listed on their own `excluded:` line; real hitches during play (including hangs of 1 s or more) are still shown. The report also says how long the first frame took. `PORT_FT_EXCLUDE=0` restores the old counting. *Not yet tested in game.*
+## Unreleased (after 0.3.2-beta)
+
+### Engine fixes from upstream ps3recomp
+- **Fewer rare hangs and crashes at level changes and loading.** Several fixes from upstream ps3recomp: thread-safe PowerPC atomics (#758, #522), a thread join that waits for the thread to really end (#623), and event queues that are only used once fully created and are destroyed safely while other threads still wait on them (#804, #794; `PS3_EVQ_DESTROY_LEGACY=1` = old). *Not yet tested in game.*
+- **Shorter stalls.** A thread waiting for the SPU memory line lock sleeps after about 1 ms instead of spinning (#666; `SPU_LOCKLINE_SLEEP=0` = old), and a SPURS task whose wake-up was missed waits at most 2 ms instead of 1 s (#894; `PS3RECOMP_SPU_SIGNAL_POLL_MS=1000` = old). Import calls and indirect calls look their targets up through small per-thread caches (#634). *Not yet tested in game.*
 
 ## 0.3.2-beta (2026-11-28)
 

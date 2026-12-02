@@ -677,6 +677,17 @@ Performance switches (defaults are the recommended values; set them before `run.
 
 **SPU wake-ups:** `PORT_SPU_SCHED=0`: an SPU job that waits for another job or the PPU to change a shared memory line (lock-line reservation wait: SPURS job queues and locks) is woken by every write that goes through the runtime's coherence path. A write that bypasses it was only noticed on the next 10 ms poll; such waits now re-check the line every `PORT_SPU_SCHED_MS` (default 1, 1–10), so a missed wake costs at most about 1 ms. Waits only end when their condition holds, as before; other channel waits are unchanged. Logged once as `[spu-sched] PORT_SPU_SCHED=1 ...`, and (with `PORT_DIAG=1`) every 10 s as `[spu-sched] 10s: lost-reservation sleeps=... missed wakes=...` (missed wakes = sleeps that timed out with the line already changed). `=0` restores the 10 ms poll. Shown as `spu-sched(PORT_SPU_SCHED)` in the `[native]` line. Offline test: `ps3recomp\runtime\spu\tests\test_spu_sched_wake.c`.
 
+### ps3recomp upstream fixes (unreleased)
+
+Runtime fixes taken from upstream ps3recomp (upstream PR numbers in brackets). Where one changes timing, an env switch restores the old behaviour:
+
+- **Atomics** (#758, #522): the PPU reservation registry is now thread-safe, and a `stwcx.`/`stdcx.` whose reservation an SPU write broke while it waited for the line lock now fails as on hardware instead of storing. No switch (bug fixes).
+- **Thread join** (#623): joining a thread waits until its host thread has really ended before its slot is freed; joining yourself is `EDEADLK` and a second joiner `EINVAL`. No switch.
+- **Event queues** (#804, #794): a new queue is only visible once it is fully set up, and destroying a queue releases its waiters (`CELL_ECANCELED`) and waits for threads still using it before freeing it, instead of pulling the lock out from under them. `PS3_EVQ_DESTROY_LEGACY=1` = the old immediate destroy.
+- **SPU line lock** (#666): a wait longer than about 1 ms sleeps instead of only yielding, so a lower-priority holder gets a core. `SPU_LOCKLINE_SLEEP=0` = old.
+- **SPURS task signal wait** (#894): a parked task re-checks its signal every 2 ms instead of every second, so a missed wake-up costs 2 ms, not a 1 s freeze. `PS3RECOMP_SPU_SIGNAL_POLL_MS=<ms>` (1 to 1000, `1000` = old).
+- **Faster lookups** (#634): per-thread caches for import (HLE) dispatch, indirect calls and the profiler's call-site lookup. Same results, no switch.
+
 ### GoW Ascension adoptions
 
 Switches taken from the MIT-licensed God of War: Ascension recomp (see `THIRD_PARTY_NOTICES.md`). Each can be set back to the old behaviour.

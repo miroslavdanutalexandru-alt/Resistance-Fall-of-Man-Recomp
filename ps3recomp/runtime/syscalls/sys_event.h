@@ -162,6 +162,11 @@ int sys_event_queue_push_by_id(uint32_t queue_id,
 
 /* Resolve an event queue by its ipc_key; returns queue_id (1-based) or 0. */
 uint32_t sys_event_find_queue_by_key(uint64_t key);
+/* Periodic (sys_timer) push into a queue by id, with the queue pinned against
+ * a concurrent destroy. 0 = pushed, -1 = queue gone or full. */
+int sys_event_queue_push_periodic_by_id(uint32_t queue_id,
+                                        uint64_t source, uint64_t data1,
+                                        uint64_t data2,  uint64_t data3);
 
 /* Create a queue without a guest context (for HLE libs that must hand the
  * game a queue id, e.g. cellAudioCreateNotifyEventQueue). 0 = table full. */

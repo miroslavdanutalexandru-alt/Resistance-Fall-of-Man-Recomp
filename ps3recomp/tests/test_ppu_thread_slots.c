@@ -150,6 +150,21 @@ int main(void)
     }
     g_entry_exits = 0;
 
+    /* 6. Upstream #623: joining yourself is EDEADLK; a thread that already has a joiner is EINVAL to a second one. */
+    {
+        uint64_t tid = 0;
+        EXPECT_EQ(create(1, &tid), 0);
+        settle();
+        ppu_context ctx; memset(&ctx, 0, sizeof(ctx));
+        ctx.thread_id = tid; ctx.gpr[3] = tid;
+        EXPECT_EQ(sys_ppu_thread_join(&ctx), (int64_t)(int32_t)CELL_EDEADLK);
+        ctx.thread_id = 0;
+        g_ppu_threads[tid - 1].joining = 1;      /* as if another thread were in its join */
+        EXPECT_EQ(sys_ppu_thread_join(&ctx), (int64_t)(int32_t)CELL_EINVAL);
+        g_ppu_threads[tid - 1].joining = 0;
+        EXPECT_EQ(sys_ppu_thread_join(&ctx), 0);
+        EXPECT_EQ(used_slots(), 0);
+    }
     free(vm_base);
     if (g_fails) { fprintf(stderr, "%d check(s) failed\n", g_fails); return 1; }
     puts("PASS: non-joinable PPU threads free their slot when they end; joinable ones keep it until joined, "
