@@ -611,6 +611,12 @@ static void live_cheat_god(const std::string& v) { cheat_row(0, v); }
 static void live_cheat_ammo(const std::string& v) { cheat_row(1, v); }
 static void live_cheat_gren(const std::string& v) { cheat_row(2, v); }
 static void live_cheat_keys(const std::string& v) { s_cheat_keys = v == "1"; }
+extern "C" int rfom_unlock_set(int on);   /* rfom_cheats.cpp: PORT_CHEAT_UNLOCK; new state, -1 benchmark run, -2 online */
+static void live_cheat_unlock(const std::string& v)
+{
+    const int on = rfom_unlock_set(v == "1");
+    if (on < 0 && v == "1") rfpf_toast("Unlock all extras", on == -2 ? "Off while online (PS3_NET_ONLINE)" : "Off in a benchmark run", 0);
+}
 extern "C" void cellpad_set_glyph_pref(const char* v);
 static void opt_add(const wchar_t* title, const wchar_t* help, const char* ini, const char* env, int restart,
                     std::vector<XChoice> ch, const char* def, void (*live)(const std::string&))
@@ -753,6 +759,9 @@ static void opts_init(void)
             "cheat_grenades", "PORT_CHEAT_GRENADES", 0, offon, "", live_cheat_gren);
     opt_add(L"Cheat hotkeys", L"Ctrl+F1 toggles God mode, Ctrl+F2 Infinite ammo and grenades (not while F1 / F2 is bound in controls.txt).",
             "cheat_keys", "PORT_CHEAT_KEYS", 0, offon, "", live_cheat_keys);
+    opt_add(L"Unlock all extras", L"Every skill point counts as earned: Superhuman difficulty, the skins and every Extras reward. "
+            L"New skill points are not recorded while it is on. A menu that is already open shows it once you open it again. "
+            L"Trophies are off until the game is restarted.", "cheat_unlock", "PORT_CHEAT_UNLOCK", 0, offon, "", live_cheat_unlock);
 }
 enum { PG_MAIN, PG_KEYS, PG_PAD };
 static int s_open = 0, s_page = PG_MAIN, s_sel = 0, s_top = 0, s_capture = 0, s_release = 0;
