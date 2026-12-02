@@ -40,6 +40,7 @@ char* rsx_getenv(const char* name);
 #include <sched.h>   /* sched_yield */
 #endif
 #include <time.h>
+#include <intrin.h>  /* __rdtsc: SPU_JOB_TIMING */
 #include "../platform/win32_compat.h"
 #include "ps3emu/log_first.h"
 #include "../ps3_log.h"      /* ps3_log_verbose: PS3_VERBOSE=1 */
@@ -2948,8 +2949,93 @@ static SPU_THREAD_LOCAL uint64_t t_ft_job0; static SPU_THREAD_LOCAL uint32_t t_f
 /* The job's end: its return reaches the policy module's loop at 0x2AA0, either
  * as an indirect branch or as the return of the host call that ran it
  * (spu_drain_call(ctx, 0x2AA0), spu_drain.c). */
+/* Resistance port: [spu-jobs] per-job profiler, SPU_JOB_TIMING=1 (off by
+ * default). Every WWS job (entry from the policy module with r0 = 0x2AA0, end
+ * on its return to 0x2AA0) is timed per job image -- the overlay that was
+ * resident at entry (Fall of Man's jobmods are images 200..214, named in
+ * project\spu\jobmods_register.c) -- and every 5 s one line per image that ran
+ * gives runs/s, average and max ms per run, the share of one core it used
+ * ("core %"), and how much of its wall time its thread was actually on a CPU
+ * ("on-cpu %", thread cycles / wall cycles; low = preempted or blocked). The
+ * pick list for native job kernels. Off = one predicted branch per job. */
+typedef struct { volatile LONG64 runs, tsc, cyc, tmax; volatile LONG pc; } sjp_stat;
+static sjp_stat s_sjp[257];   /* [image id & 255], [256] = no overlay resident */
+static int s_sjp_on = -1;
+static volatile LONG64 s_sjp_last;   /* QPC of the last report */
+static volatile LONG64 s_sjp_lost;   /* jobs whose end was never seen (dropped) */
+static LONG64 s_sjp_q0, s_sjp_t0, s_sjp_qf;
+static SPU_THREAD_LOCAL uint64_t t_sjp_t0, t_sjp_c0; static SPU_THREAD_LOCAL uint32_t t_sjp_ix;
+static int sjp_on(void)
+{
+    int on = s_sjp_on;
+    if (__builtin_expect(on < 0, 0)) {
+        const char* e = getenv("SPU_JOB_TIMING");
+        on = (e && atoi(e) > 0) ? 1 : 0;
+        if (on) {
+            LARGE_INTEGER f, q; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&q);
+            s_sjp_qf = f.QuadPart; s_sjp_q0 = q.QuadPart; s_sjp_t0 = (LONG64)__rdtsc(); s_sjp_last = q.QuadPart;
+            fprintf(stderr, "[spu-jobs] SPU_JOB_TIMING=1: per-job-image timing, report every 5 s%c", 10);
+        }
+        s_sjp_on = on;
+    }
+    return on;
+}
+static void sjp_report(LONG64 now, LONG64 last)
+{
+    static sjp_stat prev[257];
+    const double secs = (now - last) / (double)s_sjp_qf;
+    const double tsc_per_ms = (double)((LONG64)__rdtsc() - s_sjp_t0) / ((now - s_sjp_q0) * 1000.0 / (double)s_sjp_qf);
+    if (secs <= 0 || tsc_per_ms <= 0) return;
+    double tot_ms = 0; long long tot_runs = 0;
+    char line[160];
+    for (int i = 0; i < 257; i++) {
+        const LONG64 runs = s_sjp[i].runs, tsc = s_sjp[i].tsc, cyc = s_sjp[i].cyc;
+        const LONG64 r = runs - prev[i].runs;
+        const LONG64 tmax = InterlockedExchange64(&s_sjp[i].tmax, 0);
+        if (r > 0) {
+            const double ms = (tsc - prev[i].tsc) / tsc_per_ms;
+            const double c = (double)(cyc - prev[i].cyc);
+            snprintf(line, sizeof line, "[spu-jobs] %.1fs img %d (entry 0x%05lX): %.0f runs/s, %.3f ms/run, max %.3f ms, core %.1f%%, on-cpu %.0f%%",
+                     secs, i < 256 ? i : -1, (unsigned long)s_sjp[i].pc, r / secs, ms / r, tmax / tsc_per_ms,
+                     100.0 * ms / (secs * 1000.0), ms > 0 ? 100.0 * c / (tsc - prev[i].tsc) : 0.0);
+            fprintf(stderr, "%s%c", line, 10);
+            tot_ms += ms; tot_runs += r;
+        }
+        prev[i].runs = runs; prev[i].tsc = tsc; prev[i].cyc = cyc;
+    }
+    fprintf(stderr, "[spu-jobs] %.1fs total: %.0f jobs/s, %.1f ms/s = %.2f cores, %lld unfinished dropped%c",
+            secs, tot_runs / secs, tot_ms / secs, tot_ms / (secs * 1000.0), (long long)InterlockedExchange64(&s_sjp_lost, 0), 10);
+}
+static void sjp_begin(spu_context* ctx, uint32_t jp)
+{
+    const int ovl = ctx->resident_ovl;
+    t_sjp_ix = (ovl > 0 && ovl < 256) ? (uint32_t)ovl : 256u;
+    s_sjp[t_sjp_ix].pc = (LONG)jp;
+    ULONG64 c = 0; QueryThreadCycleTime(GetCurrentThread(), &c);
+    t_sjp_c0 = c;
+    t_sjp_t0 = __rdtsc();
+}
+static void sjp_end(void)
+{
+    const uint64_t t1 = __rdtsc();
+    ULONG64 c = 0; QueryThreadCycleTime(GetCurrentThread(), &c);
+    sjp_stat* st = &s_sjp[t_sjp_ix];
+    const LONG64 dt = (LONG64)(t1 - t_sjp_t0);
+    t_sjp_t0 = 0;
+    InterlockedIncrement64(&st->runs);
+    InterlockedExchangeAdd64(&st->tsc, dt);
+    InterlockedExchangeAdd64(&st->cyc, (LONG64)(c - t_sjp_c0));
+    { LONG64 m = st->tmax; while (dt > m && InterlockedCompareExchange64(&st->tmax, dt, m) != m) m = st->tmax; }
+    LARGE_INTEGER q; QueryPerformanceCounter(&q);
+    const LONG64 last = s_sjp_last;
+    if (q.QuadPart - last >= 5 * s_sjp_qf && InterlockedCompareExchange64(&s_sjp_last, q.QuadPart, last) == last) {
+        sjp_report(q.QuadPart, last);
+    }
+}
 void spu_ft_job_end(spu_context* ctx)
 {
+    (void)ctx;
+    if (t_sjp_t0) sjp_end();
     if (!t_ft_job0) return;
     ps3_ft_span(PS3_FT_SPU_BUSY, 16u + spu_ft_lane(), t_ft_job_ovl, t_ft_job_pc, t_ft_job0, ps3_ft_now());
     t_ft_job0 = 0;
@@ -3122,7 +3208,11 @@ static void spu_indirect_branch_full(spu_context* ctx)
            * the policy module's loop at 0x2AA0 (who = 16 + SPU id, a = job
            * overlay, b = entry pc). */
           if (PS3_FT_ON()) { t_ft_job0 = ps3_ft_now(); t_ft_job_pc = (jp & 0xFFFFFu) | ((uint32_t)(ctx->ls[0x1CB] & 15u) << 20) | ((uint32_t)ctx->ls[0x1DF] << 24); t_ft_job_ovl = (uint32_t)ctx->resident_ovl; }
-      } else if (t_ft_job0 && jp == 0x2AA0u && ctx->policy_mode) {
+          if (__builtin_expect(s_sjp_on != 0, 0) && sjp_on()) {
+              if (t_sjp_t0) InterlockedIncrement64(&s_sjp_lost);   /* previous job never returned to the PM loop: dropped */
+              sjp_begin(ctx, jp);
+          }
+      } else if ((t_ft_job0 || t_sjp_t0) && jp == 0x2AA0u && ctx->policy_mode) {
           spu_ft_job_end(ctx);
       } }
     /* Resistance port: SPU_JOB_INTERP=1 (or a comma list of overlay ids) runs

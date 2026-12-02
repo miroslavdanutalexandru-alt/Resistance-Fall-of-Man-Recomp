@@ -720,7 +720,7 @@ int main(int argc, char** argv)
         const int pcore_on = !pcore.why_off;
         port_pcore_label(pcore_sw, sizeof pcore_sw, pcore_on, pcore.why_off);
         const port_native_feature k_native[] = {
-            { "texdec", "RSX_NATIVE_TEXDEC", 1 }, { "wccopy", "RSX_NATIVE_WCCOPY", 1 }, { "srv-cache", "RSX_SRV_CACHE", 0 },
+            { "texdec", "RSX_NATIVE_TEXDEC", 1 }, { "wccopy", "RSX_NATIVE_WCCOPY", 1 }, { "srv-cache", "RSX_SRV_CACHE", 0, 1 },   /* level: 2 = validate */
                         { "ssao", "RSX_SSAO", 0 },   /* rsx_ssao.inc (D3D12 post pass) */
                         { "hd-ui", "RSX_HD_UI", 0 },
                         { "pcore-pin", pcore_sw, pcore_on },
