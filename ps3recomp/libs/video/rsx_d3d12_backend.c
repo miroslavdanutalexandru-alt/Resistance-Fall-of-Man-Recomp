@@ -2799,6 +2799,9 @@ double rfom_fps_target_default(void) { return 60.0; }
 int rfom_pacing_hold(void);   /* project/stubs.cpp: 1 while the game runs slower on purpose (scripted 30 fps) */
 int rfom_pacing_hold_default(void) { return 0; }
 #pragma comment(linker, "/alternatename:rfom_pacing_hold=rfom_pacing_hold_default")
+int rfom_pacing_limiter_live(void);   /* project/stubs.cpp: 0 = no port frame limiter running (front end) */
+int rfom_pacing_limiter_live_default(void) { return 1; }
+#pragma comment(linker, "/alternatename:rfom_pacing_limiter_live=rfom_pacing_limiter_live_default")
 static HWND pds_game_hwnd(void) { return s_d3d.hwnd; }
 /* frames shown per present: DLSS-G / FSR 3 frame generation at the last present */
 static int fg_out_mult(void) { return s_fg_on ? s_fg_gen + 1 : s_f3_on ? 2 : 1; }
@@ -2820,7 +2823,7 @@ static pds_adapt s_pace_ad;
 
 static void pacing_apply(int movie, int* vs)
 {
-    static int cur = 0, cmult = 0, nlog = 0, said_orig = 0, said_novs = 0, ad_init = 0, ad_log = 0;
+    static int cur = 0, cmult = 0, nlog = 0, said_orig = 0, said_novs = 0, said_fe = 0, ad_init = 0, ad_log = 0;
     static LONG cgen = -1;
     static pds_plan cp;
     static double qms = 0.0;
@@ -2843,6 +2846,15 @@ static void pacing_apply(int movie, int* vs)
     const double tgt = rfom_fps_target();
     if (tgt < 0.0) {   /* RFOM_FPS=orig: the game paces itself (30 fps flips); no refresh / k fits that */
         if (!said_orig++) fprintf(stderr, "[display] fixed-refresh pacing: not with RFOM_FPS=orig (the game's own 30 fps pacing); movies only%c", 10);
+        return;
+    }
+    if (!rfom_pacing_limiter_live()) {
+        /* the front end (title screen, main menu) paces itself at ~33 fps and the port's limiter doesn't run
+         * there: a refresh / k plan would only be a vsync interval, and stepped to k = 2 at 60 Hz it held the
+         * menus at 30 behind interval-2 presents (flicker, issue #43). Vsync every refresh, nothing counted. */
+        pds_adapt_restart(&s_pace_ad);
+        if (*vs == 0) *vs = 1;
+        if (!said_fe++) fprintf(stderr, "[display] fixed-refresh pacing: waits for the port's frame limiter (not running: front end / loading) -- vsync every refresh until then%c", 10);
         return;
     }
     const int mult = fg_out_mult();

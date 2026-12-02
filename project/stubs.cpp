@@ -499,6 +499,15 @@ extern "C" void rfom_reflex_sim_end(void);     /* rfom_reflex.cpp: NVIDIA Reflex
 extern "C" void rfom_reflex_sim_start(void);
 extern "C" unsigned rfom_reflex_limit_us(void);   /* rfom_reflex.cpp: Reflex's frame limit (us), 0 = none */
 static int rfom_frame_wait_impl(uint64_t target, uint32_t last_ea);
+/* rsx_d3d12_backend.c pacing_apply: 1 while the port's frame limiter runs (the game exe's frame-wait hook,
+ * last 1 s). The front end (ResistanceFoM.exe: title screen, main menu) has no such hook and paces itself,
+ * so a refresh / k plan there is only a vsync interval it can't keep (issue #43). */
+static volatile unsigned long long s_rf_wait_ms;
+extern "C" int rfom_pacing_limiter_live(void)
+{
+    const unsigned long long t = s_rf_wait_ms;
+    return t && GetTickCount64() - t < 1000;
+}
 /* PORT_STATS_LOG=1: periodic statistics lines in run.log (off by default). Also used by the game hooks. */
 extern "C" int rfom_stats_log(void)
 {
@@ -556,6 +565,7 @@ static void ct_frame(double idle_ms)
 }
 static int rfom_frame_wait_impl(uint64_t target, uint32_t last_ea)
 {
+    s_rf_wait_ms = GetTickCount64();
     if (s_ct_on < 0) { const char* e = getenv("RFOM_GPU_TIMING"); s_ct_on = (e && atoi(e) > 0) ? 1 : 0;
                        if (s_ct_on) rfom_mw_set_main_thread(); }
     const double ct0 = s_ct_on ? ct_now_ms() : 0.0;
