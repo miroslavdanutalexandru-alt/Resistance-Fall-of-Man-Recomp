@@ -2130,6 +2130,11 @@ extern "C" int rfom_is_zoomed(void)
 {
     return g_rfom_game_fov < 81.5 && g_rfom_game_fov > 1.0;
 }
+/* cellPad.c PAD_AIM_HOLD: no zoom clicks while a scripted sequence has the player (input locked). */
+extern "C" int rfom_zoom_hold_blocked(void)
+{
+    return g_rfom_scripted;
+}
 /* Resistance port (v152): on-screen button prompts for keyboard & mouse.
  * The game's text ("Press <glyph> to jump") marks buttons with private-use
  * characters U+0A09..U+0A26, drawn as PS3 button icons by the font. When a
