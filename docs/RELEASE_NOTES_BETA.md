@@ -8,6 +8,11 @@ A native PC port of *Resistance: Fall of Man* (PS3) built by static recompilatio
 
 This is a **beta**. The campaign has been played up to Cheddar Gorge. Later levels haven't been tested. Please report what you find (see *Reporting problems*).
 
+## Unreleased
+
+### Fixes
+- **Ultrawide HUD no longer stretched.** With an ultrawide aspect (`RFOM_ASPECT`, e.g. 21:9 or 32:9) the HUD and menus are now drawn in a centred 16:9 area at their normal shape, while the 3D view still fills the screen. Full-screen layers (fades, the damage tint, the scope surround, letterbox bars) still cover the whole width: the renderer checks where each small HUD draw lands and keeps the side that reaches the screen edge there. Launcher: Display › Screen *Ultrawide HUD* = *Centred 16:9* (new default) or *Stretched*. `RSX_HUD_FIX=0` = stretched as before; `RFOM_HUD_EDGES=0` = squeeze every HUD draw (the old experimental mode). *Not yet tested* in game.
+
 ## 0.3.2-beta (2026-11-28)
 
 An update on top of 0.3.1: real surround sound, a choice of ambient occlusion, game files on another drive, steadier ultrawide menus, Frame Generation at twice the real frame rate with less ghosting, and fixes for zoom on Hold and fixed-refresh pacing. Online play on a community server is in the launcher as an experiment (off by default). Run Setup over your install (or use *Update now* in the launcher); your settings, saves and game copy are kept. **This update changes the generated game code, so Setup / *Update now* regenerates the PowerPC code once: expect 10 to 25 minutes before the build itself starts.** Tested in game for this release: Frame Generation at twice the real frame rate, the Frame Generation real camera and zoom on Hold (#37). Items marked *Not yet tested* are new and have not been played with yet; please report how they work.
