@@ -205,6 +205,63 @@ static void lx_register()
            "example a Superhuman run) stays in that save. Not online or in a benchmark run. Trophies are off until "
            "the game is restarted.",
            "PORT_CHEAT_UNLOCK", { {"Off", ""}, {"On", "1"} });
+    // Advanced > TESTING (NEW FIXES) / TESTING (LOGS): the not-yet-tested fixes, each with an explicit value so a
+    // test .bat run earlier cannot leave an old value behind (settings.bat runs after it)
+    lx_add(6, "t_surfindex", "Faster render-target lookups",
+           "Performance fix. The renderer finds its render targets through a small index instead of checking all 256 "
+           "slots several times per draw; less work in effect-heavy scenes, same picture. Off: the old full search. "
+           "On + self-check also runs the old search and writes any difference to logs\\run.log (slower; testing only).",
+           "RSX_SURF_INDEX", { {"On", "1"}, {"Off", "0"}, {"On + self-check (log)", "2"} });
+    lx_add(6, "t_spinrelax", "Gentler waits for the SPUs",
+           "Performance fix. While the main game thread waits for an SPU job it pauses the CPU briefly on each check "
+           "instead of spinning flat out, leaving room for the threads that do the work. Off: the old flat-out wait.",
+           "PORT_SPIN_RELAX", { {"On", "4"}, {"Off", "0"} });
+    lx_add(6, "t_shadowtaps", "Shadow flicker fix",
+           "Shadow edges read only inside their own shadow map, with the game's own edge rule. Fixes shadows that "
+           "flickered or flashed at their edges from frame to frame. Off: the old behaviour (flicker can come back).",
+           "RFOM_SHADOW_TAPS", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_rtvtxskip", "Water stray-triangle fix (experimental)",
+           "Skips draws that would read geometry the PS3 GPU had rendered but the PC never copied back; these cause the "
+           "stray triangles on far-off water. Experimental: if it is the cause, the triangles vanish, but a real object "
+           "could go missing too. Off (default): drawn as before.",
+           "RFOM_RTVTX_SKIP", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_hudedges", "Ultrawide HUD: full-screen layers",
+           "With Ultrawide HUD = Centred 16:9: fades, the damage tint, the scope surround and letterbox bars still "
+           "cover the whole wide screen. Off: every HUD piece is squeezed into the centre (the old experiment; edges "
+           "of those layers stop short).",
+           "RFOM_HUD_EDGES", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_evqdestroy", "Safer event queues (engine fix)",
+           "Engine fix from upstream ps3recomp: event queues are closed safely while other threads still wait on "
+           "them, against rare hangs or crashes at level changes and loading. Off: the old immediate close.",
+           "PS3_EVQ_DESTROY_LEGACY", { {"On", "0"}, {"Off", "1"} });
+    lx_add(6, "t_locksleep", "SPU lock waits sleep (engine fix)",
+           "Engine fix from upstream ps3recomp: a thread that waits longer than about 1 ms for an SPU memory lock "
+           "sleeps instead of spinning, so the thread holding the lock gets a CPU core. Off: always spin.",
+           "SPU_LOCKLINE_SLEEP", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_sigpoll", "Missed SPU wake-up recovery (engine fix)",
+           "Engine fix from upstream ps3recomp: an SPU task whose wake-up signal was missed checks again after 2 ms "
+           "instead of 1 second, against short freezes. Off: the old 1 second.",
+           "PS3RECOMP_SPU_SIGNAL_POLL_MS", { {"On  (2 ms)", "2"}, {"Off  (1 s)", "1000"} });
+    lx_add(6, "t_frametime", "Frame-time report",
+           "Log. Writes logs\\frametimes_<date>.txt when the game closes: average fps, 1% lows, the worst spikes and "
+           "hitches (Scroll Lock marks a moment). Useful for the York / Grimsby performance test. Off: nothing written.",
+           "PORT_FRAMETIME", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_ftexclude", "Frame-time report: skip loading and menus",
+           "Fix for the report above: shader preload, loading screens and menus are left out of the numbers and "
+           "listed on their own, so they no longer drag the 1% low down. Off: every frame counts (the old report).",
+           "PORT_FT_EXCLUDE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_statslog", "Statistics log",
+           "Log. Every few seconds writes fps, present timing and renderer counters to logs\\run.log. Makes the log "
+           "big; only for a test run. Off: no statistics.",
+           "PORT_STATS_LOG", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_fgdiag", "Frame generation log",
+           "Log. Records every real frame (timing, Reflex, DLSS-G / FSR 3 state) to logs\\fgdiag.txt until the game "
+           "closes (up to 512 MB). Pause marks a moment. Only for frame generation problems. Off: nothing written.",
+           "RFOM_FG_DIAG", { {"Off", "0"}, {"On  (every frame)", "3"} });
+    lx_add(6, "t_rtvtxdbg", "Water stray-triangle log",
+           "Log. Names the draws that read geometry the GPU had rendered (the suspected cause of the stray triangles "
+           "on far-off water) in logs\\run.log. Off: nothing written.",
+           "RFOM_RTVTX_DBG", { {"Off", "0"}, {"On", "1"} });
     // "MORE MOUSE OPTIONS" options
     lx_add(7, "aimassist", "Aim assist",
            "The game's aim assist: your aim slows down when it passes over an enemy and is pulled toward it. Auto turns "

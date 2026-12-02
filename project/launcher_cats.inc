@@ -37,6 +37,12 @@ static const CatGroup g_cat[] = {
     { P_UI,       "MOVIES",                       "cutscene_skip cutscene_skip_all skiphint", nullptr },
     { P_UI,       "OVERLAYS",                     "overlay overlay_pos ovgraph uiscale benchkey", nullptr },
     { P_UI,       "PHOTO MODE AND DISCORD",       "photo discord", nullptr },
+    { P_ADVANCED, "TESTING (NEW FIXES)",          "t_surfindex t_spinrelax t_shadowtaps hudfix t_hudedges t_rtvtxskip "
+                                                  "t_evqdestroy t_locksleep t_sigpoll t_ftexclude cheat_unlock",
+      "Untested fixes in this build, all On (Unlock all extras is a cheat, Off). If something breaks, set its row Off "
+      "and report which." },
+    { P_ADVANCED, "TESTING (LOGS)",               "t_frametime t_statslog t_fgdiag t_rtvtxdbg",
+      "Logs for bug reports, all Off. Turn one on only for a test run; they are written to the logs folder." },
     { P_ADVANCED, "START-UP AND QUITTING",        "skipintro quit", nullptr },
     { P_ADVANCED, "GAMEPLAY",                     "gore dyndiff", nullptr },
     { P_ADVANCED, "CHEATS (SINGLE PLAYER)",       "cheat_god cheat_ammo cheat_grenades cheat_keys cheat_unlock", nullptr },
