@@ -27,7 +27,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 
-- **Launcher › Advanced › *Testing (new fixes)* and *Testing (logs)*.** One row for each fix above (all On; set one Off to get the old behaviour) and for the logs a tester may need (frame-time report, statistics log, frame generation log, water stray-triangle log; all Off). The rows write the same variables as the switches named above, so no test `.bat` is needed.
+- **Launcher › Advanced › *Testing (new fixes)* and *Testing (logs)*.** One row for each fix above (all On, the texture-view cache in its check mode; set one Off to get the old behaviour) and for the logs a tester may need (frame-time report, statistics log, frame generation log, water stray-triangle log, renderer draw-cost log, SPU job timing; all Off). The rows write the same variables as the switches named above, so no test `.bat` is needed.
 - **Unlock all extras (cheat, off by default).** Launcher > Advanced > *Cheats (single player)* > *Unlock all extras*, also in F9 (`PORT_CHEAT_UNLOCK=1`). Like the RPCS3 patch *Unlock All Extras*: every skill point reads as earned, so Superhuman difficulty, the extra skins and every Extras reward are open. The skill points are not written to your save, but new skill points are not recorded while it is on, and **anything the game saves while it is on (for example a level finished on Superhuman) stays in that save for good**; use a separate save slot if you care. Not online or in a benchmark run. Trophies are off until the game is restarted. `tools\hooks\eboot.json` and `tools\hooks\game.json` changed, so the PowerPC code is regenerated once on update. *Not yet tested in game.*
 
 ### Diagnostics

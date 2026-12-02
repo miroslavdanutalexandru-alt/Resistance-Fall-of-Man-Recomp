@@ -242,6 +242,15 @@ static void lx_register()
            "Engine fix from upstream ps3recomp: an SPU task whose wake-up signal was missed checks again after 2 ms "
            "instead of 1 second, against short freezes. Off: the old 1 second.",
            "PS3RECOMP_SPU_SIGNAL_POLL_MS", { {"On  (2 ms)", "2"}, {"Off  (1 s)", "1000"} });
+    lx_add(6, "t_wccopycb", "Faster per-draw constant writes",
+           "Performance fix. The per-draw shader constants are copied to the GPU with the same fast streaming copy as "
+           "the vertex data. Same bytes, same picture. Off: the old copy.",
+           "RSX_NATIVE_WCCOPY_CB", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_srvcache", "Texture-view cache",
+           "Performance experiment: texture views are reused instead of made again for every draw. On + check (this "
+           "test build's default) also compares each reused view with a fresh one and writes a line to logs\\run.log "
+           "only if they differ, plus one summary when the game closes; please send run.log. Off: no cache.",
+           "RSX_SRV_CACHE", { {"On + check (logs mismatches)", "2"}, {"Off", "0"}, {"On", "1"} });
     lx_add(6, "t_frametime", "Frame-time report",
            "Log. Writes logs\\frametimes_<date>.txt when the game closes: average fps, 1% lows, the worst spikes and "
            "hitches (Scroll Lock marks a moment). Useful for the York / Grimsby performance test. Off: nothing written.",
@@ -262,6 +271,14 @@ static void lx_register()
            "Log. Names the draws that read geometry the GPU had rendered (the suspected cause of the stray triangles "
            "on far-off water) in logs\\run.log. Off: nothing written.",
            "RFOM_RTVTX_DBG", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_recprof", "Renderer draw-cost log",
+           "Log. Every 5 s writes how long the renderer thread spends recording each draw, step by step, to "
+           "logs\\run.log. For performance reports. Off: nothing written.",
+           "RSX_RECPROF", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_spujobs", "SPU job timing log",
+           "Log. Every 5 s writes each SPU job's runs per second, time per run and CPU share to logs\\run.log. For "
+           "performance reports. Off: nothing written.",
+           "SPU_JOB_TIMING", { {"Off", "0"}, {"On", "1"} });
     // "MORE MOUSE OPTIONS" options
     lx_add(7, "aimassist", "Aim assist",
            "The game's aim assist: your aim slows down when it passes over an enemy and is pulled toward it. Auto turns "
