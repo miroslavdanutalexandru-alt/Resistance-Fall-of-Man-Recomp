@@ -1077,11 +1077,22 @@
 "        if (rfom_cheat_ammo((uint32_t)R_3)) ctx->gpr[0] = R_0 = R_9;   /* cheats: Infinite ammo, alt fire */"
 ]
 }
+],
+"func_00050DA8": [
+{
+"at": 2,
+"ctx": "        uint64_t R_31 = ctx->gpr[31];",
+"rm": [],
+"add": [
+"        rfom_spin_relax(); /* Resistance port: PORT_SPIN_RELAX */"
+]
+}
 ]
 },
 "preamble": [
 "extern \"C\" unsigned long long rfom_ftw_now(void);",
 "extern \"C\" void rfom_ftw_span(unsigned tag, unsigned long long t0, ppu_context* ctx);",
+"extern \"C\" void rfom_spin_relax(void);",
 "extern \"C\" void rfom_flagwait_begin(void);",
 "extern \"C\" int rfom_flagwait_timeout(const char* where);",
 "extern \"C\" void rfom_ld_open(uint32_t job);",

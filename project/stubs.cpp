@@ -342,6 +342,20 @@ extern "C" int rfom_flagwait_timeout(const char* where)
     s_fw_n = 0;
     return 1;
 }
+/* Resistance port: func_00050DA8 is the game's spin delay -- 32 `or r31,r31,r31`
+ * (Cell's "lower my priority" no-op) called on every turn of its SPU-flag wait
+ * loops (func_000513C0 and its neighbours). Lifted, it is an empty function: the
+ * main thread re-reads the flag word as fast as it can, competing with its
+ * hyper-thread sibling and pulling the cache line away from the SPU thread that
+ * writes it. PORT_SPIN_RELAX=<n> runs n PAUSE instructions there instead
+ * (default 4, a fraction of a microsecond); 0 = the old empty delay. */
+#include <immintrin.h>
+extern "C" void rfom_spin_relax(void)
+{
+    static int n = -1;
+    if (n < 0) { const char* e = getenv("PORT_SPIN_RELAX"); n = e && *e ? atoi(e) : 4; if (n < 0 || n > 64) n = 4; }
+    for (int i = 0; i < n; i++) _mm_pause();
+}
 /* ---------------------------------------------------------------------------
  * Resistance port (v126): frame rate.
  *

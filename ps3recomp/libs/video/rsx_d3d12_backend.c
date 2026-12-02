@@ -512,6 +512,50 @@ typedef struct {
     float                 sc;          /* render scale of the resource (surf_pass_scale) */
 } OffRT;
 #define MAX_OFF_RTS  256 /* v171: 64 -> 256. York packs dozens of small shadow maps per frame at changing offsets and sizes; with 64 slots ~26 surfaces a frame were destroyed and re-created (30-40 fps). Slots must stay < 256: tex_rt packs them as 0x1000|slot etc. and unpacks with & 0xFF. Was: demosaic: 6-surface chain x2; Fall of Man: ~20 shadow/FX surfaces a frame, plus their size variants (v126: 48 -> 64) */
+/* RSX_SURF_INDEX (default 1; 0 = the old full scans; 2 = run both and log any
+ * difference): offset -> slot index for the render-target (off_rt) and depth
+ * surface (s_zt) pools. Every texture unit that samples a render target, and
+ * every draw into one, used to walk all 256 slots (twice for colour variants,
+ * and zeta_dsv twice per draw), ~16 KB of slot data per lookup. A bucket holds a
+ * bit per slot that was given an offset hashing there; bits are added wherever
+ * a slot gets an offset (the same points that feed rt_bloom) and the buckets
+ * are rebuilt from the slots every batch. A stale bit only costs one check:
+ * callers still test res/off themselves, and visit slots in ascending order,
+ * so the result is the scan's result. */
+typedef struct { u64 m[64][4]; } SurfIx;
+static inline u32 surfix_h(u32 off) { return (off * 2654435761u) >> 26; }
+static inline void surfix_add(SurfIx* x, int slot, u32 off)
+{
+    if (slot >= 0 && slot < 256) x->m[surfix_h(off)][slot >> 6] |= 1ull << (slot & 63);
+}
+/* The slots that may hold `off`, ascending; returns the count. */
+static int surfix_get(const SurfIx* x, u32 off, u8 out[256])
+{
+    const u64* m = x->m[surfix_h(off)];
+    int n = 0;
+    for (int w = 0; w < 4; w++)
+        for (u64 b = m[w]; b; b &= b - 1) {
+            unsigned long bit; _BitScanForward64(&bit, b);
+            out[n++] = (u8)(w * 64 + (int)bit);
+        }
+    return n;
+}
+static int surf_index_mode(void)
+{
+    static int e = -1;
+    if (e < 0) {
+        const char* v = getenv("RSX_SURF_INDEX");
+        e = (v && *v) ? atoi(v) : 1;
+        if (e < 0 || e > 2) e = 1;
+        if (e == 2) fprintf(stderr, "[surfix] RSX_SURF_INDEX=2: index and full scan both run, differences logged%c", 10);
+    }
+    return e;
+}
+static void surfix_mismatch(const char* what, u32 off, int ix, int scan)
+{
+    static int n = 0;
+    if (n < 32) { n++; fprintf(stderr, "[surfix] MISMATCH %s off=0x%08X index=%d scan=%d%c", what, off, ix, scan, 10); }
+}
 #define RT_SRV_BASE  5   /* SRV heap slots 5..(5+MAX_OFF_RTS-1) hold offscreen-RT SRVs */
 /* Per-draw SRV windows: each VP draw gets 4 consecutive descriptors (t0-t3)
  * so multi-unit fragment programs see all their textures (demosaic's
@@ -9769,20 +9813,40 @@ static u64 s_rt_bloom[1024];
 static inline u32 rt_bloom_h(u32 off) { return (off * 2654435761u) >> 16; }
 static inline void rt_bloom_add(u32 off) { const u32 h = rt_bloom_h(off); s_rt_bloom[h >> 6] |= 1ull << (h & 63u); }
 static inline int rt_bloom_has(u32 off) { const u32 h = rt_bloom_h(off); return (int)((s_rt_bloom[h >> 6] >> (h & 63u)) & 1u); }
+static SurfIx s_rt_ix;   /* RSX_SURF_INDEX: off -> off_rt slots */
+/* Slot `slot` now sits at `off`: the bloom filter and the slot index. */
+static inline void rt_slot_index(int slot, u32 off) { rt_bloom_add(off); surfix_add(&s_rt_ix, slot, off); }
 static void rt_bloom_rebuild(void)
 {
     memset(s_rt_bloom, 0, sizeof s_rt_bloom);
-    for (int i = 0; i < MAX_OFF_RTS; i++) if (s_d3d.off_rt[i].res) rt_bloom_add(s_d3d.off_rt[i].off);
+    memset(&s_rt_ix, 0, sizeof s_rt_ix);
+    for (int i = 0; i < MAX_OFF_RTS; i++) if (s_d3d.off_rt[i].res) rt_slot_index(i, s_d3d.off_rt[i].off);
 }
-static int off_rt_find(u32 off)
+static int off_rt_find_scan(u32 off)
 {
-    if (!off || !rt_bloom_has(off)) return -1;
     int best = -1;
     for (int i = 0; i < MAX_OFF_RTS; i++)
         if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off) {
             if (!rt_variants()) return i;
             if (best < 0 || s_d3d.off_rt[i].last > s_d3d.off_rt[best].last) best = i;
         }
+    return best;
+}
+static int off_rt_find(u32 off)
+{
+    if (!off || !rt_bloom_has(off)) return -1;
+    const int mode = surf_index_mode();
+    if (!mode) return off_rt_find_scan(off);
+    u8 c[256]; const int nc = surfix_get(&s_rt_ix, off, c);
+    int best = -1;
+    for (int k = 0; k < nc; k++) {
+        const int i = c[k];
+        if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off) {
+            if (!rt_variants()) { best = i; break; }
+            if (best < 0 || s_d3d.off_rt[i].last > s_d3d.off_rt[best].last) best = i;
+        }
+    }
+    if (mode == 2) { const int s = off_rt_find_scan(off); if (s != best) surfix_mismatch("rt", off, best, s); return s; }
     return best;
 }
 /* v189: the variant at `off` whose COLOUR was written most recently. A pass
@@ -9797,10 +9861,22 @@ static int off_rt_find_col(u32 off)
     static int en = -1;
     if (en < 0) { const char* e = getenv("RSX_RT_COLOUR"); en = e ? atoi(e) : 1; }
     if (!off || !en || !rt_bloom_has(off)) return -1;
+    const int mode = surf_index_mode();
     int best = -1;
+    if (mode) {
+        u8 c[256]; const int nc = surfix_get(&s_rt_ix, off, c);
+        for (int k = 0; k < nc; k++) {
+            const int i = c[k];
+            if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off && s_d3d.off_rt[i].clast &&
+                (best < 0 || s_d3d.off_rt[i].clast > s_d3d.off_rt[best].clast)) best = i;
+        }
+        if (mode == 1) return best;
+    }
+    const int ix = best; best = -1;
     for (int i = 0; i < MAX_OFF_RTS; i++)
         if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off && s_d3d.off_rt[i].clast &&
             (best < 0 || s_d3d.off_rt[i].clast > s_d3d.off_rt[best].clast)) best = i;
+    if (mode == 2 && ix != best) surfix_mismatch("rt-colour", off, ix, best);
     return best;
 }
 /* Mark slot `slot` as the one its offset now resolves to (record order). */
@@ -9831,12 +9907,24 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, float sc)
     if (slot >= 0 && rt_variants()) {
         /* the exact variant, else a new slot for it (the others stay) */
         slot = -1;
+        const int mode = surf_index_mode();
+        int ix = -1;
+        if (mode) {
+            u8 c[256]; const int nc = surfix_get(&s_rt_ix, off, c);
+            for (int k = 0; k < nc; k++) {
+                const OffRT* q = &s_d3d.off_rt[c[k]];
+                if (q->res && q->off == off && q->w == w && q->h == h && q->dxgi == (u32)want_fmt && q->sc == sc) { ix = c[k]; break; }
+            }
+            if (mode == 1 && ix >= 0) { s_d3d.off_rt[ix].used = 1; return ix; }
+        }
         for (int i = 0; i < MAX_OFF_RTS; i++) {
             OffRT* q = &s_d3d.off_rt[i];
             if (q->res && q->off == off && q->w == w && q->h == h && q->dxgi == (u32)want_fmt && q->sc == sc) {
+                if (mode == 2 && ix != i) surfix_mismatch("rt-get", off, ix, i);
                 q->used = 1; return i;
             }
         }
+        if (mode == 2 && ix >= 0) surfix_mismatch("rt-get", off, ix, -1);
     }
     if (rt_variants() && slot < 0) {
         for (int i = 0; i < MAX_OFF_RTS; i++)
@@ -9861,7 +9949,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, float sc)
             }
             if (same >= 0) {
                 OffRT* q = &s_d3d.off_rt[same];
-                q->off = off; q->used = 1; q->last = 0; q->clast = 0; rt_bloom_add(off);
+                q->off = off; q->used = 1; q->last = 0; q->clast = 0; rt_slot_index(same, off);
                 s_rt_reused++;
                 return same;
             }
@@ -9917,7 +10005,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, float sc)
             D3D12_RESOURCE_STATE_COPY_DEST, &cv,
             &IID_ID3D12Resource, (void**)&r->res)))
         return -1;
-    r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt; r->sc = sc; rt_bloom_add(off);
+    r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt; r->sc = sc; rt_slot_index(slot, off);
     r->st = D3D12_RESOURCE_STATE_COPY_DEST;
     r->used = 1;
     s_rt_created++;
@@ -10243,6 +10331,12 @@ static D3D12_CPU_DESCRIPTOR_HANDLE rt_dsv(int slot, D3D12_CPU_DESCRIPTOR_HANDLE 
  * and draw order. RSX_ZETA_KEYED=0 restores per-colour-target depth. */
 #define MAX_ZETA 256   /* v171: 64 -> 256 (see MAX_OFF_RTS); must stay <= 256 (& 0xFF) */
 static struct { u32 off, w, h; ID3D12Resource* res; D3D12_RESOURCE_STATES st; u64 last; float sc; } s_zt[MAX_ZETA];
+static SurfIx s_zt_ix;   /* RSX_SURF_INDEX: off -> s_zt slots (stale bits only cost a check) */
+static void zt_ix_rebuild(void)
+{
+    memset(&s_zt_ix, 0, sizeof s_zt_ix);
+    for (int z = 0; z < MAX_ZETA; z++) if (s_zt[z].res) surfix_add(&s_zt_ix, z, s_zt[z].off);
+}
 /* v129: the batch (s_submit_no + 1 while recording) that last targeted or
  * sampled each depth surface -- only one this batch never touched may be
  * retargeted in place. */
@@ -10337,11 +10431,23 @@ static void zt_transition(int z, D3D12_RESOURCE_STATES to)
  * exact-size buffer at the same address holds a previous frame's map. */
 static int zt_find_tex(u32 off, u32 w, u32 h)
 {
+    const int mode = surf_index_mode();
     int best = -1;
+    if (mode) {
+        u8 c[256]; const int nc = surfix_get(&s_zt_ix, off, c);
+        for (int k = 0; k < nc; k++) {
+            const int z = c[k];
+            if (!s_zt[z].res || s_zt[z].off != off || s_zt[z].w < w || s_zt[z].h < h) continue;
+            if (best < 0 || s_zt[z].last > s_zt[best].last) best = z;
+        }
+        if (mode == 1) return best;
+    }
+    const int ix = best; best = -1;
     for (int z = 0; z < MAX_ZETA; z++) {
         if (!s_zt[z].res || s_zt[z].off != off || s_zt[z].w < w || s_zt[z].h < h) continue;
         if (best < 0 || s_zt[z].last > s_zt[best].last) best = z;
     }
+    if (mode == 2 && ix != best) surfix_mismatch("zt-tex", off, ix, best);
     return best;
 }
 static D3D12_CPU_DESCRIPTOR_HANDLE zeta_dsv(u32 zoff, u32 w, u32 h, float sc, D3D12_CPU_DESCRIPTOR_HANDLE shared, int* out_z)
@@ -10361,6 +10467,19 @@ static D3D12_CPU_DESCRIPTOR_HANDLE zeta_dsv(u32 zoff, u32 w, u32 h, float sc, D3
     }
     int z = -1, freez = -1, lru = -1, same = -1, lru_any = -1, same_any = -1;
     const u32 cur_batch = s_submit_no + 1u;
+    const int ixmode = surf_index_mode();
+    int ixz = -1;
+    if (ixmode) {
+        /* the loop below stops at the first exact match; its other results
+         * only matter when there is none */
+        u8 c[256]; const int nc = surfix_get(&s_zt_ix, zoff, c);
+        for (int k = 0; k < nc; k++) {
+            const int i = c[k];
+            if (s_zt[i].res && s_zt[i].off == zoff && s_zt[i].w == w && s_zt[i].h == h && s_zt[i].sc == sc) { ixz = i; break; }
+        }
+    }
+    if (ixmode == 1 && ixz >= 0) z = ixz;
+    else
     for (int i = 0; i < MAX_ZETA; i++) {
         if (s_zt[i].res && s_zt[i].off == zoff && s_zt[i].w == w && s_zt[i].h == h && s_zt[i].sc == sc) { z = i; break; }
         if (!s_zt[i].res) { if (freez < 0) freez = i; }
@@ -10378,6 +10497,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE zeta_dsv(u32 zoff, u32 w, u32 h, float sc, D3
             }
         }
     }
+    if (ixmode == 2 && ixz != z) surfix_mismatch("zt-dsv", zoff, ixz, z);
     if (!zt_lru_safe()) { lru = lru_any; same = same_any; }
     else if (z < 0 && freez < 0 && (same_any >= 0 && same < 0)) s_sd_protect++;
     /* v129: full, and a surface of this size that this batch has not touched
@@ -10389,6 +10509,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE zeta_dsv(u32 zoff, u32 w, u32 h, float sc, D3
         if (zt_protected(z) || (s_zt_frame_b[1] && s_zt_used[z] >= s_zt_frame_b[1])) s_sd_reuse_hot++;
         s_sd_reuse++;
         s_zt[z].off = zoff;
+        surfix_add(&s_zt_ix, z, zoff);
         s_zt_slast[z] = 0;
         zt_transition(z, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, zt_handle(z),
@@ -10427,6 +10548,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE zeta_dsv(u32 zoff, u32 w, u32 h, float sc, D3
         dv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
         s_d3d.device->lpVtbl->CreateDepthStencilView(s_d3d.device, s_zt[z].res, &dv, zt_handle(z));
         s_zt[z].off = zoff; s_zt[z].w = w; s_zt[z].h = h; s_zt[z].sc = sc;
+        surfix_add(&s_zt_ix, z, zoff);
         s_zt[z].st = D3D12_RESOURCE_STATE_DEPTH_WRITE;
         s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, zt_handle(z),
             D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
@@ -10477,13 +10599,27 @@ static int zc_enabled(void)
  * sample grid, our buffers are at pixel size), the one stamped last. */
 static int zc_find(u32 raw, u32 tw, u32 th)
 {
+    const int mode = surf_index_mode();
     int best = -1;
+    if (mode) {
+        u8 c[256]; const int nc = surfix_get(&s_zt_ix, raw, c);
+        for (int k = 0; k < nc; k++) {
+            const int z = c[k];
+            if (!s_zt[z].res || s_zt[z].off != raw) continue;
+            if (s_zt[z].w != tw && s_zt[z].w * 2u != tw) continue;
+            if (s_zt[z].h != th && s_zt[z].h * 2u != th) continue;
+            if (best < 0 || s_zt[z].last > s_zt[best].last) best = z;
+        }
+        if (mode == 1) return best;
+    }
+    const int ix = best; best = -1;
     for (int z = 0; z < MAX_ZETA; z++) {
         if (!s_zt[z].res || s_zt[z].off != raw) continue;
         if (s_zt[z].w != tw && s_zt[z].w * 2u != tw) continue;
         if (s_zt[z].h != th && s_zt[z].h * 2u != th) continue;
         if (best < 0 || s_zt[z].last > s_zt[best].last) best = z;
     }
+    if (mode == 2 && ix != best) surfix_mismatch("zt-colour", raw, ix, best);
     return best;
 }
 static int zc_prepare(int z)
@@ -12039,6 +12175,7 @@ static void render_frame_impl(void)
      * texture can resolve to it below, whatever the op order). */
     for (int _i = 0; _i < MAX_OFF_RTS; _i++) s_d3d.off_rt[_i].used = 0;
     rt_bloom_rebuild();   /* v189 */
+    zt_ix_rebuild();
     /* RFOM_SHADOW_SCALE: before any surface of this frame is resolved, pin the
      * surfaces a WPOS-reading program draws into (see aux_scale). */
     if (aux_scale() != rs_scale())

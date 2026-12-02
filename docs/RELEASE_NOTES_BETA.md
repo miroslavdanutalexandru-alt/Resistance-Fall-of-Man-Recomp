@@ -8,6 +8,13 @@ A native PC port of *Resistance: Fall of Man* (PS3) built by static recompilatio
 
 This is a **beta**. The campaign has been played up to Cheddar Gorge. Later levels haven't been tested. Please report what you find (see *Reporting problems*).
 
+## Unreleased
+
+### Performance
+
+- **Faster render-target lookups (*Not yet tested*).** The renderer used to check all 256 slots of its render-target and depth-surface pools whenever a draw rendered into or sampled one of them, several times per draw. It now finds them through a small address index, which takes less work on the render thread in effect-heavy scenes. The same surfaces are picked as before, so the picture is unchanged. `RSX_SURF_INDEX=0` turns it off; `RSX_SURF_INDEX=2` runs both ways and logs any difference (`[surfix] MISMATCH`).
+- **Gentler main-thread waits on the SPUs (*Not yet tested*).** While the main thread waits for an SPU job it no longer re-reads the job's flag flat out: each turn of the wait now includes a short CPU pause, as the PS3 code intended. That leaves more room for the thread sharing its CPU core and for the SPU thread that sets the flag. `PORT_SPIN_RELAX=0` turns it off. **This changes the generated game code, so Setup / *Update now* regenerates the PowerPC code once.**
+
 ## 0.3.2-beta (2026-11-28)
 
 An update on top of 0.3.1: real surround sound, a choice of ambient occlusion, game files on another drive, steadier ultrawide menus, Frame Generation at twice the real frame rate with less ghosting, and fixes for zoom on Hold and fixed-refresh pacing. Online play on a community server is in the launcher as an experiment (off by default). Run Setup over your install (or use *Update now* in the launcher); your settings, saves and game copy are kept. **This update changes the generated game code, so Setup / *Update now* regenerates the PowerPC code once: expect 10 to 25 minutes before the build itself starts.** Tested in game for this release: Frame Generation at twice the real frame rate, the Frame Generation real camera and zoom on Hold (#37). Items marked *Not yet tested* are new and have not been played with yet; please report how they work.
