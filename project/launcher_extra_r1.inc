@@ -256,6 +256,11 @@ static void lx_register()
            "toggle the crouch key (brake / reverse in the Lynx) is never latched while you drive, so reverse can't "
            "stick. Controllers are unchanged. Off: as before.",
            "RFOM_KBM_DRIVE_FIX", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_pmstub", "Stalker stutter fix (physics worker repair)",
+           "Fixes the heavy stutter at the first Stalker (about one frame every 2 seconds): a broken helper in the SPU "
+           "job manager stopped a physics worker for good, so every physics batch waited 2 seconds. The helper is "
+           "repaired before it can run. Off: as before (the stutter can come back).",
+           "SPU_PM_STUB_REPAIR", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_srvcache", "Texture-view cache",
            "Performance experiment: texture views are reused instead of made again for every draw. On + check (this "
            "test build's default) also compares each reused view with a fresh one and writes a line to logs\\run.log "
@@ -289,6 +294,11 @@ static void lx_register()
            "Log. Every 5 s writes each SPU job's runs per second, time per run and CPU share to logs\\run.log. For "
            "performance reports. Off: nothing written.",
            "SPU_JOB_TIMING", { {"Off", "0"}, {"On", "1"} });
+    // SPU_PM_STUB_LOG is on whenever the variable is set (even to 0), so Off writes no line
+    lx_add(6, "t_pmstublog", "Physics worker repair log",
+           "Log. Writes a [pm-stub] line to logs\\run.log each time the Stalker stutter fix repairs the physics "
+           "worker. Off: nothing written.",
+           "SPU_PM_STUB_LOG", { {"Off", ""}, {"On", "1"} });
     // "MORE MOUSE OPTIONS" options
     lx_add(7, "aimassist", "Aim assist",
            "The game's aim assist: your aim slows down when it passes over an enemy and is pulled toward it. Auto turns "
