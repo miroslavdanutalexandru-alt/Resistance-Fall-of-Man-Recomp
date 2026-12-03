@@ -252,9 +252,9 @@ static void lx_register()
            "Off: as before.",
            "RFOM_SCRIPT_WALK_FIX", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_kbmdrivefix", "Jeep keyboard fix",
-           "Lynx with the keyboard: W/S/A/D keep driving right after pressing E (throttle), and with crouch set to "
-           "toggle the crouch key (brake / reverse in the Lynx) is never latched while you drive, so reverse can't "
-           "stick. Controllers are unchanged. Off: as before.",
+           "Lynx driver seat with the keyboard: W = gas, S = brake / reverse, A / D steer (Space and C still work: "
+           "they are the game's own gas and brake buttons). With crouch set to toggle, reverse can't stick. On foot, "
+           "turrets, gunner seats and controllers are unchanged. Off: the old mapping (W pressed R2, which is not gas).",
            "RFOM_KBM_DRIVE_FIX", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_pmstub", "Stalker stutter fix (physics worker repair)",
            "Fixes the heavy stutter at the first Stalker (about one frame every 2 seconds): a broken helper in the SPU "

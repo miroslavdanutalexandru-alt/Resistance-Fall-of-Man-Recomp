@@ -8,6 +8,9 @@
  * menus. So the jeep steered with the mouse but only moved on the weapon-wheel
  * key (E = R2). While the player is driving, W / S now also press R2 / L2 and
  * A / D also push the right stick left / right.
+ * Correction (RFOM_KBM_DRIVE_FIX, cellPad.c): in-game testing showed the Lynx's
+ * gas is Cross (the Jump key) and its brake / reverse L2 (Crouch); R2 is not
+ * gas. cellPad.c now passes CROSS / L2 as accel_bit / brake_bit.
  *
  * "Driving" is not just "the look code is off" -- that is also true during a
  * hitch, a load, a cutscene or with the weapon wheel (R2) open, and on foot R2
