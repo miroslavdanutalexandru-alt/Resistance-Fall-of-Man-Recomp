@@ -3529,6 +3529,32 @@ static void spu_indirect_branch_full(spu_context* ctx)
                   g_spu_trampoline_fn = spu_indirect_branch;
                   return;
               } }
+            /* Resistance port: the WWS job manager's interrupt handler (lr 0xA90
+             * save stub, 0xAE0 restore stub) calls a stub it has just built on the
+             * stack from a template quad in its own code (spurs_policy.c,
+             * spurs_pm_stub_tmpl_repair). A clobbered template builds a `stop`
+             * there and halting stranded the lane's job. Restore the template,
+             * rebuild the 19 stub rows exactly as the handler does, and run it. */
+            { const uint32_t lr3 = ctx->gpr[0]._u32[0] & SPU_LS_MASK;
+              extern int spurs_pm_stub_tmpl_repair(spu_context*, const char*);
+              if (ctx->policy_mode && (lr3 == 0xA90u || lr3 == 0xAE0u) &&
+                  p0 >= 0x30000u && p0 + 0x140u <= SPU_LS_SIZE && (p0 & 15u) == 0u &&
+                  ctx->ls[p0 + 0x130] == 0x35u &&
+                  spurs_pm_stub_tmpl_repair(ctx, "interrupt stub")) {
+                  const uint32_t tmpl = (lr3 == 0xA90u) ? 0xA40u : 0xAE0u;
+                  for (uint32_t j = 0; j < 19u; j++)
+                      for (uint32_t k = 0; k < 4u; k++) {
+                          const uint8_t* s = ctx->ls + tmpl + 4u * k;
+                          uint32_t v = ((uint32_t)s[0] << 24) | ((uint32_t)s[1] << 16) |
+                                       ((uint32_t)s[2] << 8) | s[3];
+                          v += (19u - j) * 0x10004u;
+                          uint8_t* d = ctx->ls + p0 + 16u * j + 4u * k;
+                          d[0] = (uint8_t)(v >> 24); d[1] = (uint8_t)(v >> 16);
+                          d[2] = (uint8_t)(v >> 8);  d[3] = (uint8_t)v;
+                      }
+                  if (spu_smc_microstep(ctx))
+                      return;
+              } }
             if ((w >> 21) == 0u) {                 /* stop / stopd */
                 ctx->stop_code = w & 0x3FFFu;
                 static int _n = 0;

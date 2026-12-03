@@ -163,6 +163,56 @@ void spurs_policy_release_instance(uint32_t ea)
     ReleaseSRWLockExclusive(&s_pm_directory_lock);
 }
 
+/* Resistance port: the WWS job manager's interrupt handler builds its register
+ * save/restore stubs on the stack at run time from two template quads in its
+ * own code (LS 0xA40 = 4x stqd, 0xAE0 = 4x lqd), adding 0x10004 per row. The
+ * lifted handler still READS those quads from local store. Because the PM's
+ * LS is persistent, one stray write over them (seen as `stop 0x4C` built on
+ * the stack = zeroed template + 19 * 0x10004) breaks every later interrupt:
+ * the lane halts each run, its claimed physics job never finishes, and every
+ * physics batch waits out the game's 2 s timeout (Fall of Man level42, first
+ * Stalker). The pristine image is known, so restore the two quads.
+ * SPU_PM_STUB_REPAIR=0 disables; SPU_PM_STUB_LOG=1 logs each repair. */
+SPU_THREAD_LOCAL const uint8_t* g_spurs_pm_cur_host = NULL;
+SPU_THREAD_LOCAL uint32_t g_spurs_pm_cur_size = 0;
+
+int spurs_pm_stub_repair_enabled(void)
+{
+    static int en = -1;
+    if (en < 0) { const char* e = getenv("SPU_PM_STUB_REPAIR"); en = e ? atoi(e) : 1; }
+    return en;
+}
+
+int spurs_pm_stub_tmpl_repair(spu_context* ctx, const char* where)
+{
+    static const uint32_t offs[2] = { 0x40u, 0xE0u };   /* LS 0xA40 stqd, 0xAE0 lqd */
+    static const uint8_t ops[2] = { 0x24u, 0x34u };
+    const uint8_t* host = g_spurs_pm_cur_host;
+    int fixed = 0;
+    if (!ctx || !host || g_spurs_pm_cur_size < 0xF0u || !spurs_pm_stub_repair_enabled())
+        return 0;
+    for (int i = 0; i < 2; i++) {
+        const uint8_t* src = host + offs[i];
+        uint8_t* dst = ctx->ls + 0xA00u + offs[i];
+        int sig = 1;
+        for (int k = 0; k < 16; k += 4) if (src[k] != ops[i]) sig = 0;
+        if (!sig || memcmp(dst, src, 16) == 0) continue;
+        { static int s_log = -1;
+          if (s_log < 0) s_log = getenv("SPU_PM_STUB_LOG") ? 1 : 0;
+          if (s_log) {
+              static volatile LONG _n = 0;
+              if (InterlockedIncrement(&_n) <= 32)
+                  fprintf(stderr, "[pm-stub] %s: LS 0x%03X template corrupt "
+                          "(%02X%02X%02X%02X %02X%02X%02X%02X ...) -- restored\n", where,
+                          0xA00u + offs[i], dst[0], dst[1], dst[2], dst[3],
+                          dst[4], dst[5], dst[6], dst[7]);
+          } }
+        memcpy(dst, src, 16);
+        fixed |= 1 << i;
+    }
+    return fixed;
+}
+
 int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
                           const uint8_t* pm_host, uint32_t pm_size,
                           uint64_t wkl_data, uint32_t wid, uint32_t spurs_ea,
@@ -171,6 +221,7 @@ int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
     if (!entry || !pm_host || !pm_size || pm_size > SPU_LS_SIZE - 0xA00)
         return -1;
     g_spurs_pm_cur_wid = wid; g_spurs_pm_cur_ea = spurs_ea; g_spurs_pm_cur_spu = spu_num;
+    g_spurs_pm_cur_host = pm_host; g_spurs_pm_cur_size = pm_size;
 
     /* Reuse one context per thread: this runs per policy dispatch (thousands
      * per second with the SPURS workload churn live), and a fresh 260KB
@@ -251,6 +302,8 @@ int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
     /* PM image at its load base (first entry only -- LS persists). */
     if (first)
         memcpy(ctx->ls + 0xA00, pm_host, pm_size);
+    else
+        spurs_pm_stub_tmpl_repair(ctx, "dispatch");
 
     /* SpursKernelContext at LS 0x100 (fields big-endian, like all guest data). */
     uint8_t* ls = ctx->ls;
