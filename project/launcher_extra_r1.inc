@@ -261,6 +261,12 @@ static void lx_register()
            "job manager stopped a physics worker for good, so every physics batch waited 2 seconds. The helper is "
            "repaired before it can run. Off: as before (the stutter can come back).",
            "SPU_PM_STUB_REPAIR", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_fghudlost", "Frame generation: pause when the HUD vanishes",
+           "Ghosting fix for DLSS Frame Generation. When the HUD disappears during a level (scripted moments, death "
+           "camera, overlays) and the camera stands completely still, generated frames are paused until the HUD comes "
+           "back or the view moves, so the picture can't ghost there. Stronger: also pause whenever the HUD has been "
+           "gone for 2 seconds, even while the camera moves. Off: generated anyway (the ghosting can come back).",
+           "RFOM_FG_HUD_LOST_PAUSE", { {"On", "1"}, {"Off", "0"}, {"Stronger", "2"} });
     lx_add(6, "t_srvcache", "Texture-view cache",
            "Performance experiment: texture views are reused instead of made again for every draw. On + check (this "
            "test build's default) also compares each reused view with a fresh one and writes a line to logs\\run.log "

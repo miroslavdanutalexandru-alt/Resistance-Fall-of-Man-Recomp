@@ -459,6 +459,16 @@ static void test_unsure_pause()
     off = 1;
     while (rfom_fg_upause_step(&s, 0, 3, 15)) ++off;
     CHECK(off == 10);
+    // RFOM_FG_HUD_LOST_PAUSE (r1_run1 s235-243): HUD gone after one was seen, camera frozen 6 frames -> pause
+    CHECK(rfom_fg_hudlost_frame(1, 0, 0, 0, 1, 6, 6, 0, 2000));
+    CHECK(!rfom_fg_hudlost_frame(1, 0, 0, 0, 1, 5, 6, 5000, 2000));   // camera moving: mode 1 keeps FG
+    CHECK(rfom_fg_hudlost_frame(2, 0, 0, 0, 1, 0, 6, 2000, 2000));    // mode 2: gone 2 s even while moving
+    CHECK(!rfom_fg_hudlost_frame(2, 0, 0, 0, 1, 0, 6, 1999, 2000));
+    CHECK(!rfom_fg_hudlost_frame(1, 0, 0, 0, 0, 60, 6, 9000, 2000));  // no HUD seen yet (menus, cutscenes)
+    CHECK(!rfom_fg_hudlost_frame(1, 2, 0, 0, 1, 60, 6, 9000, 2000));  // HUD runs present
+    CHECK(!rfom_fg_hudlost_frame(1, 0, 1, 0, 1, 60, 6, 9000, 2000));  // HUD separated
+    CHECK(!rfom_fg_hudlost_frame(1, 0, 0, 1, 1, 60, 6, 9000, 2000));  // unsure: the unsure pause handles it
+    CHECK(!rfom_fg_hudlost_frame(0, 0, 0, 0, 1, 60, 6, 9000, 2000));  // off
 }
 
 // RFOM_DLSS_FG_HUD_HOLD: a frame without a separated HUD keeps the last separated area for < 2 s

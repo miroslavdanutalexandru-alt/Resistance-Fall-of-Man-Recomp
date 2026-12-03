@@ -407,7 +407,9 @@ static float fsr_dbg_scale(void)
 /* Camera-only previous constants for a draw: its own rows, except those no two
  * draws of the program have ever differed in (camera, projection, lights), which
  * come from the previous frame's bank. Written to a spare history slot of this
- * frame; returns its byte offset, or ~0 when the program can't be split. */
+ * frame; returns its byte offset, or ~0 when the program can't be split.
+ * s_fsr_cp_still: set when ~0 means "the shared rows did not change" (FIFO thread). */
+static int s_fsr_cp_still;
 static u64 fsr_cam_prev(int vs_idx, const char* csrc, const float* epi, const u32* rows, u32 nr, u32 fr, u32 ring)
 {
     /* 16+ repeat draws seen: enough to have learned which rows are per instance */
@@ -418,7 +420,7 @@ static u64 fsr_cam_prev(int vs_idx, const char* csrc, const float* epi, const u3
     const float* pb = s_fsr_bank[(fr - 1u) & 1u][vs_idx];
     int any = 0;
     for (u32 i = 0; i < nr; i++) if (!vy[rows[i]] && memcmp(pb + rows[i] * 4, csrc + (size_t)rows[i] * 16, 16)) { any = 1; break; }
-    if (!any) return ~0ull;   /* shared rows unchanged: camera still, zero motion is exact */
+    if (!any) { s_fsr_cp_still = 1; return ~0ull; }   /* shared rows unchanged: camera still, zero motion is exact */
     const u32 slot = s_fsr_hist_n++;
     const u64 off = ((u64)ring * s_fsr_slots + slot) * FSR_HIST_STRIDE;
     u8* hp = s_fsr_hist_mapped + off;
@@ -1249,8 +1251,10 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
         fsr_va_still(vs_idx, csrc, epi, fr, kn)) {   /* RSX_DLSS_MV_VIEWSTILL: followed the view, zero screen motion */
         dr->fsr_mt = 7; s_mvr_st[MVR_VA_STILL]++;
     } else if (prev_off == cur_off && objmv != 2) {   /* no previous-frame match: camera motion, not "did not move" */
+        s_fsr_cp_still = 0;
         const u64 co = fsr_cam_prev(vs_idx, csrc, epi, rows, nr, fr, ring);
         if (co != ~0ull) { prev_off = co; dr->fsr_mt = 4; s_fsr_st_cam++; }
+        else if (s_fsr_cp_still) dr->fsr_chain |= 0x8000u;   /* diag: camera-only motion is exactly zero (camera still) */
     }
     if ((dr->fsr_mt == 0 || dr->fsr_mt == 4) && objmv == 1 && (port_stats_log() || s_r1l_on)) {   /* what is still camera-only */
         s_mvr_st[dr->fsr_mt == 4 ? MVR_CAM_SPLIT : MVR_CAM_FILL]++;
@@ -3190,7 +3194,7 @@ static void fsr_dispatch(void)
     static rfom_fgcam_hold_t hold;       /* RFOM_DLSS_FG_CAM_HOLD */
     static rfom_fgcam_latch_t fgc_latch; /* RFOM_DLSS_FG_CAM_RESET: the last solved camera's motion */
     int fg_cam = PFG_CAM_TRUSTED; double fg_cam_px = 0.0;
-    if (!s_cf_armed) hold.has = 0;
+    if (!s_cf_armed) { hold.has = 0; s_fg_cam_still = 0; }
     if (s_cf_armed) {
         double M[16]; float j[2] = { 0.0f, 0.0f };
         const u32 plur0 = s_cf_plur;
@@ -3209,6 +3213,8 @@ static void fsr_dispatch(void)
                   InterlockedIncrement(&s_rm_mseq); memcpy(s_rm_M, hM, sizeof s_rm_M); s_rm_mframe = s_fsr_frame_r;
                   InterlockedIncrement(&s_rm_mseq); }
         if (cs == 2 && hM) s_cf_held++;
+        { static const double I1[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };   /* RFOM_FG_HUD_LOST_PAUSE */
+          s_fg_cam_still = cs == 1 && vpcpu_mdist(M, I1) < 1e-6 ? s_fg_cam_still + (s_fg_cam_still < 1000000) : 0; }
         fg_cam = rfom_fgcam_untrusted(&fgc_latch, s_fsr_frame_r, cs, hgap, cam_cut, s_cf_plur != plur0,
                                       cs == 1 ? fgc_px(M, rw, rh) : 0.0, cs == 2 && hM ? fgc_px(hM, rw, rh) : -1.0, &fg_cam_px);
         { static u32 run;   /* fallback streak lengths: why the hold (max hold_max frames) leaves frames uncovered */
