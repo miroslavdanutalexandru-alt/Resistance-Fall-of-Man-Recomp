@@ -26,6 +26,9 @@
  *                     Game program only (the front end has no frame generation). See port_fgdiag.h.
  *   RFOM_FG_UNSURE_PAUSE 1 (default): with the HUD split on, 3 consecutive frames whose HUD could not be
  *                     separated pause generation (for at least 15 frames) | 0: generate anyway.
+ *   RFOM_FG_HUD_LOST_PAUSE 1 (default): with the HUD split on, a level that showed a HUD and now has none while the
+ *                     camera has been frozen for 6 frames (scripted / death-cam / overlay moments) pauses generation
+ *                     (for at least 15 frames) | 2: also after 2 s without HUD at any camera | 0: generate anyway.
  *   RFOM_DLSSG_MENU_DETECT unset: DLSS-G menu detection off while the HUD split runs, on otherwise (HDR,
  *                     HUDSPLIT=0) | 0 / 1: force off / on.
  *   RFOM_FG_SLLOG     1: verbose Streamline log (streamline logs go to stderr / run.log as "[DLSS-G]").
@@ -58,6 +61,7 @@ int (*volatile g_pc_fg_limit)(unsigned us) = 0;
 volatile int g_pc_fg_diag = 0;
 volatile long long g_pc_fg_sleep_us = 0;
 static int s_fgd_on;                 /* RFOM_FG_DIAG > 0 (fg_load); every hook tests only this */
+static int s_fg_cam_still;           /* rsx_fsr.inc fsr_dispatch: frames in a row whose solved camera did not move (RFOM_FG_HUD_LOST_PAUSE) */
 static volatile u32 s_fgd_common;    /* rsx_fsr.inc (FIFO thread): common-camera-term matches kept, never reset */
 /* this present's diagnostics, filled by fsr_dispatch / fg_tag_scene / fg_present / f3_present / the draw batches,
  * sent and cleared by fg_diag_frame after the Present (render thread) */
@@ -678,11 +682,27 @@ static void fg_present(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D3D12_CPU
         static rfom_fg_upause_t upause;
         if (unsure_pause < 0) { const char* e = getenv("RFOM_FG_UNSURE_PAUSE"); unsure_pause = !(e && *e == '0'); }
         const int truly_unsure = rfom_fg_unsure_frame(s_fgh.unsure, s_fgh.runs, s_fgh.open);
-        const int paused = unsure_pause && ui_on && split && rfom_fg_upause_step(&upause, truly_unsure, 3, 15);
+        const int upaused = unsure_pause && ui_on && split && rfom_fg_upause_step(&upause, truly_unsure, 3, 15);
+        int paused = upaused;
         if (!(unsure_pause && ui_on && split)) upause.bad_run = upause.off_left = 0;
+        /* RFOM_FG_HUD_LOST_PAUSE (default 1; 2 = also after 2 s without HUD at any camera; 0 = off): a level that
+         * showed a HUD and now shows none while the camera is frozen (rfom_fg_hudlost_frame) -- scripted / death-cam /
+         * overlay moments ghosted with every pixel generated. Off for at least 15 frames after the last such frame. */
+        { static int lost_mode = -1; static rfom_fg_upause_t lpause; static int seen; static unsigned long long vms;
+          if (lost_mode < 0) { const char* e = getenv("RFOM_FG_HUD_LOST_PAUSE"); lost_mode = e && *e ? atoi(e) : 1;
+                               if (lost_mode < 0 || lost_mode > 2) lost_mode = 1;
+                               fprintf(stderr, "[DLSS-G] HUD gone while the camera is frozen: %s (RFOM_FG_HUD_LOST_PAUSE)%c",
+                                       lost_mode == 2 ? "generation paused (also after 2 s without HUD)" : lost_mode ? "generation paused" : "generated anyway", 10); }
+          const unsigned long long now = GetTickCount64();
+          if (!split) seen = 0;
+          else if (valid) { seen = 1; vms = now; }
+          const int lost = ui_on && split && rfom_fg_hudlost_frame(lost_mode, (int)s_fgh.runs, valid, truly_unsure, seen,
+                                                                   s_fg_cam_still, 6, now - vms, 2000ull);
+          if (ui_on && split && lost_mode && rfom_fg_upause_step(&lpause, lost, 1, 15)) paused = 1;
+          else if (!(ui_on && split && lost_mode)) lpause.bad_run = lpause.off_left = 0; }
         paused_out = paused;
         const int ui_ok = !ui_on || (split && !paused);
-        if (paused && s_fg_on) {
+        if (upaused && s_fg_on) {
             static unsigned n = 0;
             if (n < 10) { n++; fprintf(stderr, "[DLSS-G] frame generation paused: HUD not separated for 3 frames (present %u, RFOM_FG_UNSURE_PAUSE=0 keeps it on)%c", s_fg_presents, 10); }
         }

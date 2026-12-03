@@ -100,7 +100,10 @@ static void fg_hud_mv_dump(const D3D12DrawRecord* draws, u32 nd)
     }
     if (s_fgd_on && (s_fg_ready || s_f3_ready))   /* RFOM_FG_DIAG: this present's matching counts */
         for (u32 d = 0; d < nd && d < MAX_DRAWS; d++)
-            if (draws[d].fsr == 1) s_fgdf.m[draws[d].fsr_mt < 6 ? draws[d].fsr_mt : draws[d].fsr_mt <= 8 ? 3 : 0]++;   /* 6-8: re-matched nearest */
+            if (draws[d].fsr == 1) {
+                const u32 mt = draws[d].fsr_mt;   /* 6-8: re-matched nearest; unmatched with the camera still: camera-split (zero) */
+                s_fgdf.m[mt == 0 && (draws[d].fsr_chain & 0x8000u) ? 4 : mt < 6 ? mt : mt <= 8 ? 3 : 0]++;
+            }
     if (!s_fg_hmv_pend) return;
     u32 c[9] = {0}, ns = 0;
     for (u32 d = 0; d < nd && d < MAX_DRAWS; d++)

@@ -239,6 +239,19 @@ static inline int rfom_fg_upause_step(rfom_fg_upause_t* s, int unsure, int n_on,
     return 0;
 }
 
+/* HUD-lost pause (rsx_dlssg.inc, RFOM_FG_HUD_LOST_PAUSE). Gameplay always draws a HUD (crosshair, health, ammo); a
+ * frame of a level that HAD a separated HUD (seen) but now has none (no runs, not unsure) is a scripted / death-cam /
+ * overlay moment whose screen the split can't vouch for (log r1_run1 s236-242: HUD 71 -> 0 draws, camera frozen at
+ * 1e-14, generated frames ghosted for 7 s). mode 1: such a frame counts once the camera has been exactly still for
+ * still_n frames (still = frames in a row); mode 2: also once the HUD has been gone for gone_ms. 1 = pause-worthy. */
+static inline int rfom_fg_hudlost_frame(int mode, int runs, int valid, int unsure, int seen, int still, int still_n,
+                                        unsigned long long gone_ms, unsigned long long gone_max)
+{
+    if (mode <= 0 || valid || unsure || runs > 0 || !seen) return 0;
+    if (still >= still_n) return 1;
+    return mode >= 2 && gone_ms >= gone_max;
+}
+
 /* HUD hold (rsx_dlssg_ghost.inc, RFOM_DLSS_FG_HUD_HOLD; the R2 port's R2_DLSS_FG_HUD_HOLD). Per present with the
  * HUD split running (split): a frame whose HUD was separated (valid) records its HUD area and the time; a frame
  * whose HUD was not separated keeps that area as UI while the last separated frame is less than max_ms old. Only
