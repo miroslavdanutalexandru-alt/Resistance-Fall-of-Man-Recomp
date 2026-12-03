@@ -1808,6 +1808,24 @@ static int ptrace_key_start() {
 }
 static int s_ptrace_key_init = ptrace_key_start();
 static ULONGLONG s_ml_script_until;   /* v169: scripted camera active until (ms) */
+/* GitHub #38: the game takes the player's control away with the word at
+ * player+0x3F04 (func_002AC784): 1 = a script turns the view, 2 = a script
+ * walks Hale (level openings, after cutscenes) with the look input zeroed.
+ * The game itself ignores the stick unless it is 0 (func_002918A8), but the
+ * mouse code only knew state 1: during state 2 it kept turning Hale while the
+ * script walked him, and the direction auto-detect, fed the script's turns,
+ * flipped the mouse axes. RFOM_SCRIPT_WALK_FIX=0 = old check (state 1 only). */
+static ULONGLONG s_ml_lock_ms;   /* last frame the player's control was locked */
+static int ml_player_locked(uint32_t player)
+{
+    static int en = -1;
+    if (en < 0) { const char* e = getenv("RFOM_SCRIPT_WALK_FIX"); en = e ? atoi(e) != 0 : 1; }
+    if (!en) return vm_read8(player + 0x3F07) == 1;
+    if (vm_read32(player + 0x3F04) == 0) return 0;
+    const uint32_t g = vm_read32(0x006BD648u - 0x77E4u);   /* func_002918A8's override: control given back */
+    const uint32_t p = g ? vm_read32(g - 0x7F5Cu) : 0;
+    return !(p && vm_read32(p) == 1);
+}
 extern "C" volatile long g_rfom_split;   /* rsx_fsr.inc: split-screen co-op on (rfom_split_update) */
 /* Split-screen co-op (GitHub #13): the look hooks run once per local player
  * object, and all the mouse state was global -- the mouse counts went to
@@ -2061,8 +2079,15 @@ extern "C" void rfom_mouselook_pre(uint32_t player)
     ml_load();
     if (!ml_stick_is_mouse()) return;   /* controller / look keys: the stick turns the view as on PS3 */
     if (!ml_own) return;   /* split screen: another player's view, or the mouse player not known yet */
+    { static int en = -1; if (en < 0) { const char* e = getenv("RFOM_SCRIPT_WALK_FIX"); en = e ? atoi(e) != 0 : 1; }
+      if (en) {
+          const ULONGLONG t = GetTickCount64();
+          if (ml_player_locked(player)) { s_ml_lock_ms = t; return; }   /* #38: the script owns the view */
+          if (t - s_ml_lock_ms < 500 || t < s_ml_script_until) goto ml_skip_check;   /* no axis auto-detect on script turns */
+      } }
     ml_check(g_ml_fed_rx, ml_rdf(player + 980), &s_ml_sx, &s_ml_bad_x, "yaw");
     ml_check(g_ml_fed_ry, ml_rdf(player + 976), &s_ml_sy, &s_ml_bad_y, "pitch");
+    ml_skip_check:
     /* v169: scripted sequences (a chapter's opening walk) turn the camera by
      * writing these look rates themselves while the player's input is locked.
      * Zeroing them froze the scripted camera (and the script, waiting for its
@@ -2076,7 +2101,7 @@ extern "C" void rfom_mouselook_pre(uint32_t player)
           s_ml_script_until = GetTickCount64() + 400;
           return;
       } }
-    if (GetTickCount64() < s_ml_script_until || vm_read8(player + 0x3F07) == 1) return;   /* v176: also the lock flag */
+    if (GetTickCount64() < s_ml_script_until || ml_player_locked(player)) return;   /* v176: also the lock flag */
     ml_wrf(player + 976, 0.0f);
     ml_wrf(player + 980, 0.0f);
 }
@@ -2097,11 +2122,11 @@ extern "C" void rfom_mouselook(uint32_t player)
      * cutscenes, a vehicle) are dropped, not applied in one jump */
     if (now - s_ml_last > 150 || !g_kbm_capture || !ml_stick_is_mouse()) dx = dy = 0;
     if (now < s_ml_script_until) dx = dy = 0;   /* v169: scripted camera */
-    if (g_rfom_scripted || vm_read8(player + 0x3F07) == 1) dx = dy = 0;   /* v176: input-locked sequence (player +0x3F07) */
+    if (g_rfom_scripted || ml_player_locked(player)) dx = dy = 0;   /* v176: input-locked sequence (player +0x3F07) */
     s_ml_last = now;
     double gyx = 0.0, gyy = 0.0;   /* gyro: camera degrees (+ = right / down) */
     if (!ml_stick_is_mouse() && cellpad_gyro_take(&gyx, &gyy) &&
-        (now < s_ml_script_until || g_rfom_scripted || vm_read8(player + 0x3F07) == 1)) gyx = gyy = 0.0;
+        (now < s_ml_script_until || g_rfom_scripted || ml_player_locked(player))) gyx = gyy = 0.0;
     /* v150: the game's controller sensitivity (options 0-9, stored as
      * setting/9 at [[player+16016]+6848]+68) scales the mouse the way it
      * scales the stick's turn speed (func_0029ADF8: speed * (0.5 + s), i.e.
