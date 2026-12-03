@@ -83,6 +83,7 @@ static int rfom_guest_exit(const char* via, int32_t* code, int code_known)
     return 1;
 }
 
+extern "C" void ps3_exit_hook_register(void (*fn)(void));   /* ps3emu/milestone.h */
 static void rfom_crash_init(void)
 {
     static char exe[64] = "game";
@@ -119,6 +120,8 @@ static void rfom_crash_init(void)
         return port_ft::play_tick(&in, a > b ? a : b, g_kbm_mouse_abs, g_ml_fed_rx, g_ml_fed_ry, GetTickCount64());
     };
     port_ft_init(f);
+    /* sys_process_exit's fast exit (ExitProcess) skips atexit; it runs these hooks */
+    ps3_exit_hook_register(port_ft_exit);
 }
 #else
 static void rfom_crash_init(void) {}
