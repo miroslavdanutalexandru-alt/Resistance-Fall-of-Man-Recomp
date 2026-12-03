@@ -246,6 +246,16 @@ static void lx_register()
            "Performance fix. The per-draw shader constants are copied to the GPU with the same fast streaming copy as "
            "the vertex data. Same bytes, same picture. Off: the old copy.",
            "RSX_NATIVE_WCCOPY_CB", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_scriptwalk", "Scripted walk fix (mouse)",
+           "When the game walks Hale for you (level openings, after cutscenes) the mouse no longer turns him, and the "
+           "mouse direction auto-detect no longer flips the mouse axes at level starts. Controllers are unchanged. "
+           "Off: as before.",
+           "RFOM_SCRIPT_WALK_FIX", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_kbmdrivefix", "Jeep keyboard fix",
+           "Lynx with the keyboard: W/S/A/D keep driving right after pressing E (throttle), and with crouch set to "
+           "toggle the crouch key (brake / reverse in the Lynx) is never latched while you drive, so reverse can't "
+           "stick. Controllers are unchanged. Off: as before.",
+           "RFOM_KBM_DRIVE_FIX", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_srvcache", "Texture-view cache",
            "Performance experiment: texture views are reused instead of made again for every draw. On + check (this "
            "test build's default) also compares each reused view with a fresh one and writes a line to logs\\run.log "
