@@ -996,27 +996,47 @@ static void pad_poll_keyboard(void)
         lx = ly = 0;   /* the stick would fight the d-pad on some screens */
         menu_raw = 1;  /* v162b: menus read raw buttons -- the controller-screen swap (e.g. crouch <-> d-pad up) must not apply */
       }
-      /* Issue #14: W/S also press R2/L2 and A/D steer, but only while driving
-       * (kbm_drive_active: the vehicle driver input code ran in the last 200 ms).
+      /* Issue #14: W/S drive and A/D steer, but only while driving
+       * (kbm_drive_active: the Lynx driver input code ran in the last 200 ms).
        * Added after s_r2_ms / menu were decided, so it never extends menu mode.
        * RFOM_KBM_DRIVE=0: W/S/A/D only press the d-pad here, as before.
-       * RFOM_KBM_DRIVE_FIX (default 1; 0 = as before): use "the look code is off"
-       * without the 300 ms R2 grace -- E (R2) is also the throttle, and W/S/A/D
-       * went dead for 300 ms after every E press -- and in the jeep the crouch
-       * key (L2 = brake / reverse) is never latched by PAD_CROUCH_MODE=toggle. */
+       * RFOM_KBM_DRIVE_FIX (default 1; 0 = the 0.3.x mapping below):
+       *  - W / S press the Lynx's own gas / brake-reverse buttons, Cross and L2
+       *    (the Jump and Crouch keys: players drive with Space and reverse with
+       *    C). The old mapping pressed R2 / L2, but R2 is not gas -- W did nothing.
+       *  - it does not depend on the look code being off (the driver seat test
+       *    alone decides), so W/S/A/D also drive right after an E press and when
+       *    the look code keeps running in the seat; while driving W/S no longer
+       *    press d-pad up / down (the game reads those as gas / brake too) and
+       *    the left stick is released.
+       *  - the crouch key (L2) is never latched by PAD_CROUCH_MODE=toggle there. */
       { static int dv = -1, dfix = -1;
         if (dv < 0) { const char* e = getenv("RFOM_KBM_DRIVE"); dv = (e && atoi(e) == 0) ? 0 : 1; }
         if (dfix < 0) { const char* e = getenv("RFOM_KBM_DRIVE_FIX"); dfix = (e && atoi(e) == 0) ? 0 : 1; }
-        const int look_off = dfix ? s_menu_last : menu;
-        const int act = kbm_drive_active(dv, now, g_rfom_drive_ms, look_off, g_rfom_pause_ui, g_rfom_space_start);
-        if (dfix && kbm_drive_active(1, now, g_rfom_drive_ms, look_off, g_rfom_pause_ui, g_rfom_space_start)) kbm_driving = 1;
-        if (look_off) {
-          #define KD(vk) ((GetAsyncKeyState(vk) & 0x8000) != 0)
-          btns |= (u16)kbm_drive_map(act, KD('W'), KD('S'), KD('A'), KD('D'),
+        #define KD(vk) ((GetAsyncKeyState(vk) & 0x8000) != 0)
+        if (dfix) {
+          const int act = kbm_drive_active(dv, now, g_rfom_drive_ms, 1, g_rfom_pause_ui, g_rfom_space_start);
+          if (kbm_drive_active(1, now, g_rfom_drive_ms, 1, g_rfom_pause_ui, g_rfom_space_start)) kbm_driving = 1;
+          if (act) {
+            if (menu) {   /* menu mode added W/S/A/D as the d-pad: keep only the arrow keys' */
+              if (!KD(VK_UP)) btns &= (u16)~CELL_PAD_CTRL_UP;
+              if (!KD(VK_DOWN)) btns &= (u16)~CELL_PAD_CTRL_DOWN;
+              if (!KD(VK_LEFT)) btns &= (u16)~CELL_PAD_CTRL_LEFT;
+              if (!KD(VK_RIGHT)) btns &= (u16)~CELL_PAD_CTRL_RIGHT;
+            }
+            btns |= (u16)kbm_drive_map(act, KD('W'), KD('S'), KD('A'), KD('D'),
+                                       CELL_PAD_CTRL_CROSS, CELL_PAD_CTRL_L2, &drive_steer);
+            lx = ly = 0;
+            { static int said = 0;
+              if (!said) { said = 1; printf("[controls] Lynx driver seat: W/S = gas / brake-reverse (Cross / L2), A/D steer (RFOM_KBM_DRIVE_FIX)\n"); } }
+          }
+        } else if (menu) {
+          btns |= (u16)kbm_drive_map(kbm_drive_active(dv, now, g_rfom_drive_ms, menu, g_rfom_pause_ui, g_rfom_space_start),
+                                     KD('W'), KD('S'), KD('A'), KD('D'),
                                      CELL_PAD_CTRL_R2, CELL_PAD_CTRL_L2, &drive_steer);
-          #undef KD
-          if (act) lx = ly = 0;
-        } } }
+        }
+        #undef KD
+      } }
     /* v191 (experimental, RFOM_MP_PAUSE_KEYS=1; off by default): the pause menu of
      * an online match (front end, s_fe_level). The match keeps running, so the
      * v162 menu test (the look code stopped) never fires and the menu, which only
