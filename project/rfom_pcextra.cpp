@@ -594,6 +594,7 @@ static void live_outerdz(const std::string& v) { cellpad_set_pad_opt("PAD_OUTER_
 static void live_antidz(const std::string& v) { cellpad_set_pad_opt("PAD_ANTI_DEADZONE", v.c_str()); }
 static void live_trigdz(const std::string& v) { cellpad_set_pad_opt("PAD_TRIGGER_DEADZONE", v.c_str()); }
 static void live_turnboost(const std::string& v) { cellpad_set_pad_opt("PAD_TURN_BOOST", v.c_str()); }
+static void live_modernaim(const std::string& v) { cellpad_set_pad_opt("PAD_MODERN_AIM", v.c_str()); }
 static void live_crouch(const std::string& v) { cellpad_set_pad_opt("PAD_CROUCH_MODE", v.c_str()); }
 extern "C" void rfom_aim_assist_set(const char* v);   /* stubs.cpp (issue #26) */
 extern "C" void rfom_aim_assist_init(void);
@@ -739,6 +740,9 @@ static void opts_init(void)
             { {L"Off", ""}, {L"10%", "10"}, {L"20%", "20"}, {L"30%", "30"} }, "", live_trigdz);
     opt_add(L"Turn boost", L"Look acceleration: holding the right stick at the edge adds turn speed after a moment (not while aiming).",
             "turnboost", "PAD_TURN_BOOST", 0, { {L"Off", ""}, {L"90 deg/s", "90"}, {L"180 deg/s", "180"}, {L"270 deg/s", "270"} }, "", live_turnboost);
+    opt_add(L"Modern aiming", L"Round (radial) right stick aiming, like Halo MCC: diagonals turn as fast as straight "
+            L"movements and in the direction you push. Off: the game's own aiming.", "modernaim", "PAD_MODERN_AIM", 0,
+            { {L"Off", ""}, {L"On", "1"} }, "", live_modernaim);
     opt_add(L"Crouch button (L2 / C)", L"Hold or toggle. Experimental: L2 is also sprint with some layouts.", "crouchmode",
             "PAD_CROUCH_MODE", 0, { {L"As the game", ""}, {L"Toggle", "toggle"}, {L"Hold", "hold"} }, "", live_crouch);
     rfom_aim_assist_init();   /* normalises PORT_AIM_ASSIST (RFOM_AIM_ASSIST alias, 1 / 0) for the row below */

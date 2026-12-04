@@ -10,6 +10,10 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ## Unreleased
 
+### New options
+
+- **Modern aiming for controllers (issue #36, off by default, *Not yet tested in game*).** Launcher > Controls > Controller > *Modern aiming* (also in F9, applies at once; `PAD_MODERN_AIM=1`). The game turns left/right and up/down separately with a squared response, so pushing the right stick diagonally turns slowly and drifts toward straight lines. With this on the right stick aims radially, like Halo MCC: the view turns in the direction you push, as fast diagonally as straight. Your stick deadzone, response curve, outer and anti-deadzone settings still apply. `PAD_MODERN_AIM_EXP=1..3` (default 2) matches it to a different game curve.
+
 ### Performance
 
 - **Faster render-target lookups (*Not yet tested*).** The renderer used to check all 256 slots of its render-target and depth-surface pools whenever a draw rendered into or sampled one of them, several times per draw. It now finds them through a small address index, which takes less work on the render thread in effect-heavy scenes. The same surfaces are picked as before, so the picture is unchanged. `RSX_SURF_INDEX=0` turns it off; `RSX_SURF_INDEX=2` runs both ways and logs any difference (`[surfix] MISMATCH`).
