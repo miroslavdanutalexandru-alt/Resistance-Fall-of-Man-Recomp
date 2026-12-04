@@ -2060,10 +2060,45 @@ static void aim_assist_apply(uint32_t player)
     }
 }
 extern "C" void rfom_cheats_player(uint32_t player);   /* rfom_cheats.cpp */
+/* RFOM_KBM_DUAL_PISTOL_RMB (cellPad.c): note while the keyboard player holds
+ * the Reapers. The held weapon is the moby behind the handle at [hero+0x608]
+ * (func_002964B8: index = low 16 bits into the moby array [[0x67C340]] of
+ * 0x180-byte mobys, valid while moby+0x64 == handle). Its class (moby+0x52)
+ * 0x784 / 0x788 is weapon type 11 in func_002660D8 -- the class of the York
+ * "2A_DualPistols_SecondPlaythrough" pickup (level20). */
+extern "C" volatile unsigned long long g_rfom_dualpistol_ms;
+static void dualpistol_watch(uint32_t hero)
+{
+    static int en = -1;
+    if (en < 0) { const char* e = getenv("RFOM_KBM_DUAL_PISTOL_RMB"); en = (e && atoi(e) == 0) ? 0 : 1; }
+    if (!en || !hero || hero >= 0xF0000000u) return;
+    const uint32_t ctrl = vm_read32(hero + 0x3E90);
+    if (!ctrl || ctrl >= 0xF0000000u) return;
+    if (g_rfom_split) {   /* split screen: the mouse player only (owner test as aim_assist_apply; unknown = skip) */
+        const uint32_t opts = vm_read32(ctrl + 0x1AC0);
+        if (!opts || opts >= 0xF0000000u) return;
+        if (g_rfom_opts_ea) { if (opts != g_rfom_opts_ea) return; }
+        else {
+            if (!s_ml_owner_scored || !s_ml_owner || s_ml_owner >= 0xF0000000u) return;
+            const uint32_t oc = vm_read32(s_ml_owner + 0x3E90);
+            if (!oc || oc >= 0xF0000000u || vm_read32(oc + 0x1AC0) != opts) return;
+        }
+    }
+    const uint32_t h = vm_read32(hero + 0x608), idx = h & 0xFFFFu;
+    const uint32_t tbl = vm_read32(0x0067C340u);
+    if (!tbl || tbl >= 0xF0000000u || idx > vm_read32(tbl + 0x10)) return;
+    const uint32_t base = vm_read32(tbl);
+    if (!base || base >= 0xF0000000u) return;
+    const uint32_t moby = base + idx * 0x180u;
+    if (vm_read32(moby + 0x64) != h) return;
+    const uint32_t cls = vm_read16(moby + 0x52);
+    if (cls == 0x784u || cls == 0x788u) g_rfom_dualpistol_ms = GetTickCount64();
+}
 extern "C" void rfom_mouselook_pre(uint32_t player)
 {
     fall_watch(player);   /* v168 */
     rfom_cheats_player(player);   /* local hero for the cheats; God mode top-up */
+    dualpistol_watch(player);
     aim_assist_apply(player);
     { static int en = -1; if (en < 0) { const char* e = getenv("RFOM_SCRIPT30"); en = e ? atoi(e) : 1; }
       const int sc = en && player && vm_read8(player + 0x3F07) == 1;
