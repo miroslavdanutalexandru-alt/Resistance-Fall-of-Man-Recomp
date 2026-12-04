@@ -42,6 +42,30 @@ int main(void)
     /* factor 0: unchanged */
     sx = 0.5; sy = 0.5; pad_squircle(&sx, &sy, 0);         CHECK(sx == 0.5 && sy == 0.5);
 
+    /* modern aiming: after the game's per-axis |v|^p the turn keeps the stick's direction
+     * and its speed depends on the magnitude only */
+    {
+        const double ps[2] = { 1.0, 2.0 }, angs[3] = { 0.0, 0.3, 0.785398 }, u = 0.70710678;
+        for (int i = 0; i < 2; i++)
+            for (int a = 0; a < 3; a++) {
+                const double ux = cos(angs[a]), uy = sin(angs[a]);
+                double ox, oy;
+                pad_modern_aim(ux, uy, 0.8, 1.5, ps[i], &ox, &oy);
+                CHECK(fabs(ox) <= 1.0 && fabs(oy) <= 1.0);
+                const double gx = (ox < 0 ? -1 : 1) * pow(fabs(ox), ps[i]), gy = (oy < 0 ? -1 : 1) * pow(fabs(oy), ps[i]);
+                CHECK(fabs(sqrt(gx * gx + gy * gy) - pow(0.8, 1.5)) < 1e-9);    /* speed: t^q, any direction */
+                CHECK(fabs(atan2(gy, gx) - angs[a]) < 1e-9);                   /* no snapping toward an axis */
+            }
+        double ox, oy;
+        pad_modern_aim(u, -u, 1.0, 2.0, 2.0, &ox, &oy);    /* full diagonal, squared game: ~0.84 per axis */
+        CHECK(fabs(ox - 0.8409) < 1e-3 && fabs(oy + 0.8409) < 1e-3);
+        pad_modern_aim(1.0, 0.0, 1.0, 2.0, 2.0, &ox, &oy); CHECK(ox == 1.0 && oy == 0.0);   /* pure axis: full */
+        pad_modern_aim(u, u, 0.0, 1.0, 2.0, &ox, &oy);     CHECK(ox == 0.0 && oy == 0.0);   /* inside the deadzone */
+        CHECK(pad_modern_curve_parse(NULL, 2.0) == 2.0 && pad_modern_curve_parse("classic", 2.0) == 2.0);
+        CHECK(pad_modern_curve_parse("linear", 2.0) == 1.0 && pad_modern_curve_parse("1.5", 2.0) == 1.5);
+        CHECK(pad_modern_curve_parse("9", 1.0) == 1.0);
+    }
+
     /* merge */
     PadHostState s[3] = { 0 }, m;
     for (int i = 0; i < 3; i++) s[i].analog_lx = s[i].analog_ly = s[i].analog_rx = s[i].analog_ry = 128;

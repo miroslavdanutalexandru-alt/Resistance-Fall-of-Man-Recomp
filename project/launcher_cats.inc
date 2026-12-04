@@ -21,7 +21,7 @@ static const CatGroup g_cat[] = {
     { P_PERF,     "SHADER CACHE",                 "precompile shaderthreads", nullptr },
     { P_CONTROLS, "MOUSE",                        "@mouse msensy adssens aimhold aimassist grab_mouse crosshair xhair_color xhair_size", nullptr },
     { P_CONTROLS, "CONTROLLER",                   "@padint deadzone curve padbackend padglyphs nswap lightbar "
-                                                  "pad_disconnect_pause pad_southpaw p1pad rumble enterbtn padbg outerdz antidz trigdz turnboost crouchmode",
+                                                  "pad_disconnect_pause pad_southpaw p1pad rumble enterbtn padbg outerdz antidz trigdz turnboost modernaim moderncurve moderndz crouchmode",
       "Controllers work automatically. Their buttons are set in the game's own Options \xE2\x80\xBA Controls screen." },
     { P_CONTROLS, "LOCAL CO-OP",                  "coop p2pad", nullptr },
     { P_CONTROLS, "GYRO",                         "gyro gyrosens gyroinvy gyrospace gyrocal", nullptr },

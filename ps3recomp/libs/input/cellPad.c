@@ -416,6 +416,16 @@ static int s_pad_aim_hold = 0, s_pad_feat_init = 0;
  *                                  (auto: only when "Keep running" / "Mute only" keeps the game running) */
 static double s_pad_outer = 0.0, s_pad_anti = 0.0;
 static volatile int s_pad_trig_dz = 0, s_pad_turn_boost = 0, s_pad_crouch_mode = 0;
+/* PORT_PAD_MODERN_AIM=1 (issue #36): radial ("modern", Halo MCC-style) aiming on the right stick.
+ * The game turns each look axis on its own with a roughly squared response (func_0029ADF8:
+ * rate ~ v*|v| per axis, no deadzone of its own), so diagonals are slow and bend toward the
+ * axes. With this on the right stick gets a scaled radial deadzone (PORT_PAD_MODERN_DZ %,
+ * default the usual 24%), PAD_OUTER_DEADZONE / PAD_ANTI_DEADZONE, the PORT_PAD_MODERN_CURVE
+ * response (linear / classic = the game's own squared feel / exponent) and no squircle; each
+ * axis is pre-shaped against the game's curve (pad_modern_aim, game exponent 2, override
+ * PORT_PAD_MODERN_GAME_EXP) so the turn follows the stick's direction. */
+static volatile int s_pad_modern_aim = 0;
+static volatile double s_pad_modern_curve = 2.0, s_pad_modern_dz = -1.0, s_pad_modern_game = 2.0;
 static volatile int s_pad_bg_mode = -1, s_pad_bg_run = 0;
 /* PS3_ENTER_BUTTON=circle: keyboard Enter / Esc / Backspace keep meaning confirm / back in menus */
 static u16 pad_kb_confirm(u16 m)
@@ -438,6 +448,10 @@ static void pad_feat_init(void)
     s_pad_anti = pcx_parse_pct(getenv("PAD_ANTI_DEADZONE"), 0, 0, 50) / 100.0;
     s_pad_trig_dz = pcx_parse_pct(getenv("PAD_TRIGGER_DEADZONE"), 0, 0, 90);
     s_pad_turn_boost = pcx_parse_pct(getenv("PAD_TURN_BOOST"), 0, 0, 360);
+    if ((e = getenv("PORT_PAD_MODERN_AIM")) && *e && *e != '0') s_pad_modern_aim = 1;
+    if ((e = getenv("PORT_PAD_MODERN_GAME_EXP")) && *e) { double v = atof(e); if (v >= 1.0 && v <= 3.0) s_pad_modern_game = v; }
+    s_pad_modern_curve = pad_modern_curve_parse(getenv("PORT_PAD_MODERN_CURVE"), s_pad_modern_game);
+    if ((e = getenv("PORT_PAD_MODERN_DZ")) && *e) s_pad_modern_dz = pcx_parse_pct(e, 24, 0, 50) / 100.0;
     s_pad_crouch_mode = pcx_btn_mode(getenv("PAD_CROUCH_MODE"));
     s_pad_bg_mode = pcx_bg_mode(getenv("PAD_BACKGROUND_INPUT"));
     { const char* fp = getenv("RSX_FOCUS_PAUSE");   /* launcher "Keep running" or "Mute only": the game keeps running */
@@ -450,6 +464,9 @@ static void pad_feat_init(void)
     printf("[controls] PC options: vertical mouse x%.2f, stick deadzone %s%.2f, curve %.2f, zoom %s\n", g_ml_sens_y,
            s_pad_dz < 0.0 ? "per-axis " : "radial ", s_pad_dz < 0.0 ? 7849.0 / 32767.0 : s_pad_dz, s_pad_curve,
            s_pad_aim_hold ? "hold" : "toggle (game)");
+    if (s_pad_modern_aim)
+        printf("[controls] modern (radial) stick aiming on: curve %.2f, deadzone %.0f%%, game exponent %.2f\n",
+               s_pad_modern_curve, (s_pad_modern_dz >= 0.0 ? s_pad_modern_dz : 7849.0 / 32767.0) * 100.0, s_pad_modern_game);
 }
 /* Hold-to-zoom on top of the game's R3 toggle (pcx_aim_hold). `src` 0 keyboard, 1 controller; reset != 0
  * (menus) sends no clicks. Whenever R3 is up while the game is zoomed (stubs.cpp rfom_is_zoomed: the FOV it
@@ -1190,6 +1207,24 @@ static void pad_stick_radial(short rx, short ry, u8* ox, u8* oy)
     vx = vx < 0 ? 0 : vx > 255 ? 255 : vx; vy = vy < 0 ? 0 : vy > 255 ? 255 : vy;
     *ox = (u8)vx; *oy = (u8)(256 - vy);
 }
+/* PORT_PAD_MODERN_AIM: see s_pad_modern_aim. Never the squircle. */
+static void pad_stick_modern(short rx, short ry, u8* ox, u8* oy)
+{
+    const double x = rx / 32767.0, y = ry / 32767.0;
+    const double m = sqrt(x * x + y * y);
+    const double dz = s_pad_modern_dz >= 0.0 ? s_pad_modern_dz : PAD_STICK_DEADZONE / 32767.0;
+    double sx = 0.0, sy = 0.0;
+    if (m > dz && m > 1e-6) {
+        double t = pcx_stick_mag((float)m, (float)dz, (float)s_pad_outer, 0.0f, 1.0f);
+        t = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
+        /* anti-deadzone on the final speed, after the curve */
+        const double g = s_pad_anti + (1.0 - s_pad_anti) * pow(t, s_pad_modern_curve);
+        pad_modern_aim(x / m, y / m, g, 1.0, s_pad_modern_game, &sx, &sy);
+    }
+    int vx = (int)lround(sx * 127.0) + 128, vy = (int)lround(sy * 127.0) + 128;
+    vx = vx < 0 ? 0 : vx > 255 ? 255 : vx; vy = vy < 0 ? 0 : vy > 255 ? 255 : vy;
+    *ox = (u8)vx; *oy = (u8)(256 - vy);
+}
 /* One controller's XInput-style state -> PS3 buttons, sticks and pressure.
  * Also runs the remap hook (g_port_xi_hook) on it. */
 static void pad_xgp_to_state(int i, XINPUT_GAMEPAD* gp, PadHostState* x)
@@ -1242,6 +1277,8 @@ static void pad_xgp_to_state(int i, XINPUT_GAMEPAD* gp, PadHostState* x)
     x->analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, PAD_STICK_DEADZONE);
     x->analog_ry = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbRY, PAD_STICK_DEADZONE));
     }
+    if (s_pad_modern_aim)
+        pad_stick_modern(gp->sThumbRX, gp->sThumbRY, &x->analog_rx, &x->analog_ry);
 
     /* Triggers */
     x->trigger_l2 = gp->bLeftTrigger;
@@ -1623,6 +1660,9 @@ void cellpad_set_pad_opt(const char* key, const char* v)
     if (!_stricmp(key, "PAD_RUMBLE")) { s_pad_rumble_pct = pcx_parse_pct(v, 100, 0, 100); return; }
     if (!_stricmp(key, "PAD_TRIGGER_DEADZONE")) { s_pad_trig_dz = pcx_parse_pct(v, 0, 0, 90); return; }
     if (!_stricmp(key, "PAD_TURN_BOOST")) { s_pad_turn_boost = pcx_parse_pct(v, 0, 0, 360); return; }
+    if (!_stricmp(key, "PORT_PAD_MODERN_AIM")) { s_pad_modern_aim = (*v && *v != '0'); return; }
+    if (!_stricmp(key, "PORT_PAD_MODERN_CURVE")) { s_pad_modern_curve = pad_modern_curve_parse(v, s_pad_modern_game); return; }
+    if (!_stricmp(key, "PORT_PAD_MODERN_DZ")) { s_pad_modern_dz = *v ? pcx_parse_pct(v, 24, 0, 50) / 100.0 : -1.0; return; }
     if (!_stricmp(key, "PAD_CROUCH_MODE")) { s_pad_crouch_mode = pcx_btn_mode(v); return; }
     if (!_stricmp(key, "PAD_BACKGROUND_INPUT")) { s_pad_bg_mode = pcx_bg_mode(v); return; }
     if (!_stricmp(key, "background") || !_stricmp(key, "focus")) { s_pad_bg_run = pcx_bg_keeps_running(v); return; }   /* the PC menu's "In the background" (old key: focus) */
