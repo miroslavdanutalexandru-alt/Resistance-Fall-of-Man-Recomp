@@ -347,6 +347,10 @@ static FsEntry* fd_unlink(int fd, bool dir)
  *    the big movies.
  *  - read-ahead: on a bigger file, a read that continues where the previous one
  *    ended warms the next 4 MB (never the same range twice).
+ * The warmer never competes with the game for the disk: it runs at Windows
+ * background priority (low I/O and CPU priority), reads 256 KB at a time, and
+ * before each piece waits while a game read is in progress or ended less than
+ * 3 ms ago.
  * PORT_FS_PREFETCH=0 = off (reads exactly as before). */
 static int fs_prefetch_on(void)
 {
@@ -366,9 +370,28 @@ static std::mutex s_warm_mu;
 static std::condition_variable s_warm_cv;
 static std::deque<FsWarmJob> s_warm_q;
 static std::atomic<uint64_t> s_warm_bytes{0}, s_warm_files{0};
+/* the game's own reads: in flight now, and when the last one ended (steady ns) */
+static std::atomic<int> s_game_reads{0};
+static std::atomic<long long> s_game_read_end{0};
+static long long fs_now_ns(void)
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static void fs_warm_yield(void)
+{
+    for (int i = 0; i < 500; i++) {   /* give up waiting after ~1 s of solid game reads */
+        if (s_game_reads.load(std::memory_order_relaxed) == 0 &&
+            fs_now_ns() - s_game_read_end.load(std::memory_order_relaxed) > 3000000) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
 static void fs_warm_thread(void)
 {
-    const size_t CH = 1u << 20;
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);   /* low I/O + CPU priority */
+#endif
+    const size_t CH = 256u << 10;
     char* buf = (char*)malloc(CH);
     if (!buf) return;
     for (;;) {
@@ -382,6 +405,7 @@ static void fs_warm_thread(void)
         setvbuf(f, nullptr, _IONBF, 0);
         uint64_t left = j.len;
         while (left) {
+            fs_warm_yield();
             const size_t want = left < CH ? (size_t)left : CH;
             const size_t n = fread(buf, 1, want, f);
             s_warm_bytes.fetch_add(n, std::memory_order_relaxed);
@@ -428,7 +452,7 @@ static void fs_warm_on_open(const char* hpath, FILE* f, uint64_t* size_out)
 
 /* PORT_HITCH_LOG: the slowest cellFsRead of the calling thread since the last
  * take (project/stubs.cpp names it on a "[hitch] frame" line). */
-struct FsSlowRead { double ms; uint64_t off, len, got; uint32_t lr; char path[160]; };
+struct FsSlowRead { double ms, lock_ms, fault_ms, io_ms; uint64_t off, len, got; uint32_t lr; int warm_q; char path[160]; };
 static thread_local FsSlowRead t_fs_slow;
 extern "C" int ppu_fs_take_slow_read(char* buf, int cap, double min_ms)
 {
@@ -439,8 +463,9 @@ extern "C" int ppu_fs_take_slow_read(char* buf, int cap, double min_ms)
     if (r.ms < min_ms) return 0;
     const char* p = r.path; const size_t pl = strlen(p);
     if (pl > 72) p += pl - 72;   /* the file name end is what matters */
-    snprintf(buf, (size_t)cap, "slowest read %.1f ms: %s%s at 0x%llX, %llu KB asked, %llu KB read, caller 0x%08X",
-             r.ms, p != r.path ? "..." : "", p, (unsigned long long)r.off, (unsigned long long)(r.len >> 10),
+    snprintf(buf, (size_t)cap, "slowest read %.1f ms (file lock %.1f, memory commit %.1f, read from disk/cache %.1f%s): %s%s at 0x%llX, %llu KB asked, %llu KB read, caller 0x%08X",
+             r.ms, r.lock_ms, r.fault_ms, r.io_ms, r.warm_q ? ", prefetch busy" : "",
+             p != r.path ? "..." : "", p, (unsigned long long)r.off, (unsigned long long)(r.len >> 10),
              (unsigned long long)(r.got >> 10), r.lr);
     return 1;
 }
@@ -687,22 +712,32 @@ static void cellFsRead(ppu_context* ctx)
     uint32_t buf    = (uint32_t)ctx->gpr[4];
     uint64_t nbytes = ctx->gpr[5];
     uint32_t nread_ptr = (uint32_t)ctx->gpr[6];
+    const bool hl = fs_hitch_on();
+    const auto lk0 = hl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     FsRef ref(fd, false);
     if (!ref) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EBADF; return; }
     FILE* const f = ref->f;
     uint64_t raw_nbytes = ctx->gpr[5];
     long fpos_before = ftell(f);
     if (ppu_vm_size && (uint64_t)buf + nbytes > ppu_vm_size) nbytes = ppu_vm_size - buf;
-    const bool hl = fs_hitch_on();
     const bool ra = ref->warm_host != nullptr;
     const int64_t pos64 = (hl || ra) ? FS_TELL64(f) : 0;
     const auto rt0 = hl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     fs_prefault(buf, nbytes);
+    const auto rt1 = hl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    s_game_reads.fetch_add(1, std::memory_order_relaxed);
     size_t n = fread(vm_base + buf, 1, (size_t)nbytes, f);   /* raw bytes, no swap */
+    s_game_reads.fetch_sub(1, std::memory_order_relaxed);
+    s_game_read_end.store(fs_now_ns(), std::memory_order_relaxed);
     if (hl) {
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rt0).count();
+        typedef std::chrono::duration<double, std::milli> Ms;
+        const auto rt2 = std::chrono::steady_clock::now();
+        const double ms = Ms(rt2 - lk0).count();
         if (ms > t_fs_slow.ms) {
-            t_fs_slow.ms = ms; t_fs_slow.off = (uint64_t)pos64; t_fs_slow.len = nbytes; t_fs_slow.got = n;
+            t_fs_slow.ms = ms; t_fs_slow.lock_ms = Ms(rt0 - lk0).count(); t_fs_slow.fault_ms = Ms(rt1 - rt0).count();
+            t_fs_slow.io_ms = Ms(rt2 - rt1).count();
+            { std::lock_guard<std::mutex> g(s_warm_mu); t_fs_slow.warm_q = !s_warm_q.empty(); }
+            t_fs_slow.off = (uint64_t)pos64; t_fs_slow.len = nbytes; t_fs_slow.got = n;
             t_fs_slow.lr = (uint32_t)ctx->lr;
             snprintf(t_fs_slow.path, sizeof t_fs_slow.path, "%s", ref->path);
         }
