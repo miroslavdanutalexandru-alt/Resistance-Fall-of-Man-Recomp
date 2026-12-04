@@ -49,6 +49,9 @@ HRESULT rsx_pso_cache_create(ID3D12Device* dev, const D3D12_GRAPHICS_PIPELINE_ST
 /* Pipelines built with root signature rs get tag mixed into their library names (a root-signature layout
  * change must not reuse blobs built for the old one); tag 0 / no call = names unchanged. */
 void rsx_pso_cache_root_tag(ID3D12RootSignature* rs, uint32_t tag);
+/* The tagged root signature's serialized blob, hashed. RSX_PSO_LIB_ANY_BUILD=1 (default off) mixes it into
+ * the names and keeps the library file across exe builds; call before rsx_pso_cache_init. */
+void rsx_pso_cache_root_content(const void* blob, size_t n);
 /* Writes the file when pipelines were added; 1 = written. Waits for a save already in flight (saver thread), so
  * a save just before ExitProcess always leaves the newest library on disk. */
 int rsx_pso_cache_save(void);

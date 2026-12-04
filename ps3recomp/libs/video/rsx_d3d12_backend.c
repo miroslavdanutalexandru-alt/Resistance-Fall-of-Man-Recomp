@@ -27,6 +27,7 @@
 #include "rsx_prim_assembly.h" /* strip / fan / quad streams across DRAW batches */
 #include "rsx_ext_state.h"     /* A2C, user clip planes, point sprites, guest samplers */
 static void ext_caps(void);
+static void d3d12_caps_log(void);
 static int border_on(void);
 #include "rsx_native_hot.h"   /* RSX_NATIVE_WCCOPY streaming copies into the upload heap */
 #include "rsx_mt_record.h"    /* RSX_MT_RECORD: SRV creation + texture checksums on worker threads */
@@ -3456,6 +3457,7 @@ static int init_d3d12(u32 width, u32 height)
     }
 
     ext_caps();
+    d3d12_caps_log();
 
     /* Create command queue */
     D3D12_COMMAND_QUEUE_DESC queue_desc = {0};
@@ -4202,6 +4204,8 @@ static int init_d3d12(u32 width, u32 height)
             s_d3d.device->lpVtbl->CreateRootSignature(s_d3d.device, 0,
                 sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig),
                 &IID_ID3D12RootSignature, (void**)&s_d3d.vp_root_sig);
+            if (s_gsamp_heap && s_d3d.vp_root_sig)
+                rsx_pso_cache_root_content(sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig));
             sig->lpVtbl->Release(sig);
             if (s_gsamp_heap && s_d3d.vp_root_sig) rsx_pso_cache_root_tag(s_d3d.vp_root_sig, 0x6A5A0001u);
         } else if (err) { printf("[D3D12] VP root sig: %s\n", (const char*)err->lpVtbl->GetBufferPointer(err)); err->lpVtbl->Release(err); }
@@ -5058,6 +5062,59 @@ static int s_stencil2_hw;  /* D3D12_OPTIONS14.IndependentFrontAndBackStencilRefM
 static int s_alphafac_hw;  /* D3D12_OPTIONS13.AlphaBlendFactorSupported (device constant: CONSTANT_ALPHA -> ALPHA_FACTOR) */
 static int s_bc_unaligned_hw;   /* D3D12_OPTIONS8.UnalignedBlockTexturesSupported (Windows 11 runtimes; never on Windows 10) */
 static ID3D12Device2* s_dev2;   /* stream pipelines (ext_caps) */
+/* PORT_D3D12_CAPS_LOG (default on, log only): one [d3d12-caps] line with what the system offers for the
+ * newer D3D12 paths -- hardware-accelerated GPU scheduling (HAGS), the GPU upload heap (needs Resizable
+ * BAR), Enhanced Barriers, the highest shader model and the binding tier -- so a performance report says
+ * which ones are available on that PC. Changes nothing. */
+typedef struct { BOOL ms_prims_tri; BOOL EnhancedBarriersSupported; BOOL RelaxedFormatCastingSupported; } caps_o12;
+typedef struct { BOOL DynamicDepthBiasSupported; BOOL GPUUploadHeapSupported; } caps_o16;
+static const char* caps_hags(ID3D12Device* d)
+{
+    typedef struct { LUID luid; UINT h; } OpenLuid;
+    typedef struct { UINT h; UINT type; void* data; UINT size; } QueryInfo;
+    typedef LONG (APIENTRY* PfnOpen)(OpenLuid*);
+    typedef LONG (APIENTRY* PfnQuery)(const QueryInfo*);
+    typedef LONG (APIENTRY* PfnClose)(const UINT*);
+    HMODULE g = GetModuleHandleA("gdi32.dll");
+    if (!g) g = LoadLibraryA("gdi32.dll");
+    PfnOpen op = g ? (PfnOpen)(void*)GetProcAddress(g, "D3DKMTOpenAdapterFromLuid") : NULL;
+    PfnQuery qa = g ? (PfnQuery)(void*)GetProcAddress(g, "D3DKMTQueryAdapterInfo") : NULL;
+    PfnClose cl = g ? (PfnClose)(void*)GetProcAddress(g, "D3DKMTCloseAdapter") : NULL;
+    if (!op || !qa || !cl) return "unknown";
+    OpenLuid o; memset(&o, 0, sizeof o);
+    d->lpVtbl->GetAdapterLuid(d, &o.luid);
+    if (op(&o) != 0) return "unknown";
+    UINT caps = 0;
+    QueryInfo q = { o.h, 70u /* KMTQAITYPE_WDDM_2_7_CAPS */, &caps, sizeof caps };
+    const LONG st = qa(&q);
+    cl(&o.h);
+    if (st != 0) return "unknown (driver older than WDDM 2.7)";
+    if (!(caps & 1u)) return "not supported";
+    return (caps & 2u) ? "on" : "off (Windows Settings > Display > Graphics)";
+}
+static void d3d12_caps_log(void)
+{
+    if (!port_native_parse_bool(getenv("PORT_D3D12_CAPS_LOG"), 1)) return;
+    ID3D12Device* d = s_d3d.device;
+    if (!d) return;
+    caps_o12 o12; memset(&o12, 0, sizeof o12);
+    caps_o16 o16; memset(&o16, 0, sizeof o16);
+    D3D12_FEATURE_DATA_D3D12_OPTIONS o0; memset(&o0, 0, sizeof o0);
+    const int h12 = SUCCEEDED(d->lpVtbl->CheckFeatureSupport(d, (D3D12_FEATURE)41, &o12, sizeof o12));
+    const int h16 = SUCCEEDED(d->lpVtbl->CheckFeatureSupport(d, (D3D12_FEATURE)45, &o16, sizeof o16));
+    d->lpVtbl->CheckFeatureSupport(d, D3D12_FEATURE_D3D12_OPTIONS, &o0, sizeof o0);
+    /* an older runtime rejects a shader model it does not know: step down until one is accepted */
+    unsigned sm = 0;
+    for (unsigned want = 0x69; want >= 0x60 && !sm; want--) {
+        D3D12_FEATURE_DATA_SHADER_MODEL m; m.HighestShaderModel = (D3D_SHADER_MODEL)want;
+        if (SUCCEEDED(d->lpVtbl->CheckFeatureSupport(d, D3D12_FEATURE_SHADER_MODEL, &m, sizeof m))) sm = (unsigned)m.HighestShaderModel;
+    }
+    fprintf(stderr, "[d3d12-caps] HAGS %s; GPU upload heap (Resizable BAR) %s; enhanced barriers %s; shader model %u.%u; "
+            "resource binding tier %d%c",
+            caps_hags(d), h16 ? (o16.GPUUploadHeapSupported ? "yes" : "no") : "unknown (older D3D12 runtime)",
+            h12 ? (o12.EnhancedBarriersSupported ? "yes" : "no") : "unknown (older D3D12 runtime)",
+            sm >> 4, sm & 15u, (int)o0.ResourceBindingTier, 10);
+}
 static void ext_caps(void)
 {
     ID3D12Device* d = s_d3d.device;
@@ -11256,6 +11313,28 @@ static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to)
     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     r->st = to;
 }
+/* RSX_BARRIER_BATCH=1 (default off): a render-target switch hands the driver its 1-4 colour-target
+ * transitions in one ResourceBarrier call instead of one call each (NVIDIA / Microsoft guidance: batch
+ * barriers). The same transitions in the same order, so the picture cannot change. */
+static int barrier_batch_on(void)
+{
+    static int v = -1;
+    if (v < 0) v = port_native_parse_bool(getenv("RSX_BARRIER_BATCH"), 0);
+    return v;
+}
+static void off_rt_transition_q(int slot, D3D12_RESOURCE_STATES to, D3D12_RESOURCE_BARRIER* q, UINT* n)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    if (r->st == to) return;
+    D3D12_RESOURCE_BARRIER* b = &q[(*n)++];
+    memset(b, 0, sizeof *b);
+    b->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b->Transition.pResource   = r->res;
+    b->Transition.StateBefore = r->st;
+    b->Transition.StateAfter  = to;
+    b->Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    r->st = to;
+}
 
 /* Set by the present entry point: 1 = this batch ends with a swapchain
  * Present, 0 = execute the recorded draws only. An OFFSCREEN-only batch (a
@@ -13286,16 +13365,21 @@ static void render_frame_impl(void)
                     gpt_mark(want < 0 ? GPT_BACKBUF :
                              (g_fsr_scene_off && s_d3d.off_rt[want].off == g_fsr_scene_off) ? GPT_SCENE : GPT_OFFSCREEN);
                     D3D12_VIEWPORT vp = {0, 0, (float)s_d3d.width, (float)s_d3d.height, 0.0f, 1.0f};
+                    D3D12_RESOURCE_BARRIER rtb[4]; UINT nrtb = 0;
+                    const int bb = barrier_batch_on();
                     if (want >= 0) {
-                        off_rt_transition(want, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        if (bb) off_rt_transition_q(want, D3D12_RESOURCE_STATE_RENDER_TARGET, rtb, &nrtb);
+                        else off_rt_transition(want, D3D12_RESOURCE_STATE_RENDER_TARGET);
                         rh[0] = off_rt_rtv(want);
                         vp.Width  = (float)s_d3d.off_rt[want].w;
                         vp.Height = (float)s_d3d.off_rt[want].h;
                     }
                     for (int _m = 0; _m < 3 && wantm[_m] >= 0; _m++) {
-                        off_rt_transition(wantm[_m], D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        if (bb) off_rt_transition_q(wantm[_m], D3D12_RESOURCE_STATE_RENDER_TARGET, rtb, &nrtb);
+                        else off_rt_transition(wantm[_m], D3D12_RESOURCE_STATE_RENDER_TARGET);
                         rh[nrt++] = off_rt_rtv(wantm[_m]);
                     }
+                    if (nrtb) s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, nrtb, rtb);
                     vp_last_w = vp.Width; vp_last_h = vp.Height;
                     { const float _ts = rt_sc(want);
                       vp.Width = (float)SCS(_ts, (u32)vp.Width); vp.Height = (float)SCS(_ts, (u32)vp.Height); }

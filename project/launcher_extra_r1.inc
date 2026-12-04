@@ -430,6 +430,24 @@ static void lx_register()
            "CPU threads used by Compile shaders before playing. Auto uses every logical core but one.",
            "RSX_PSO_PRECOMPILE_THREADS",
            { {"Auto  (all cores but one)", ""}, {"2", "2"}, {"4", "4"}, {"6", "6"}, {"8", "8"}, {"12", "12"}, {"16", "16"} });
+    // D3D12 renderer experiments (wip/r1-d3d12opt; rsx_pso_cache.c, rsx_d3d12_backend.c)
+    lx_add(3, "psolibkeep", "Keep compiled shaders after updates",
+           "Experimental. The pipeline library (shadercache\\pso_library_*.bin) normally starts empty whenever the "
+           "game is rebuilt or updated, so the first play after an update compiles shaders again (start-up wait or "
+           "hitches). On keeps it: a pipeline is reused only if its shaders, settings and root signature are "
+           "byte-for-byte the same, so the picture cannot change. Cons: the file keeps old entries and grows; use "
+           "Rebuild shader cache to trim it. Off: the old behaviour.",
+           "RSX_PSO_LIB_ANY_BUILD", { {"Off", ""}, {"On", "1"} });
+    lx_add(3, "barrierbatch", "Batch render-target barriers",
+           "Experimental. When the game switches render target, the renderer tells the graphics driver about all "
+           "the targets at once instead of one by one, as NVIDIA and Microsoft recommend. The same work in the same "
+           "order, so the picture cannot change; the saving is small (well under 0.1 ms a frame). Off: one by one.",
+           "RSX_BARRIER_BATCH", { {"Off", ""}, {"On", "1"} });
+    lx_add(3, "d3d12caps", "Log graphics capabilities",
+           "Log. At start-up writes one [d3d12-caps] line to logs\\run.log: hardware-accelerated GPU scheduling, "
+           "Resizable BAR (GPU upload heap), enhanced barriers, shader model. Helps performance reports; changes "
+           "nothing else. Off: no line.",
+           "PORT_D3D12_CAPS_LOG", on_def);
     // PC extras (ps3emu/port_pc_extras.h; cellPad.c, cellAudio.c, rfom_pcfeat.cpp); also F10 > More PC Options
     lx_add(2, "rumble", "Vibration", "Controller rumble strength (also in game: F10 \xE2\x80\xBA More PC Options).",
            "PAD_RUMBLE", { {"100%", ""}, {"75%", "75"}, {"50%", "50"}, {"25%", "25"}, {"Off", "0"} });
