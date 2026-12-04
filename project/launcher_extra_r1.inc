@@ -454,7 +454,16 @@ static void lx_register()
            "Round (radial) right stick aiming, like Halo MCC. The game turns left/right and up/down separately, "
            "so pushing diagonally is slow and drifts toward straight lines. On: the view turns in the exact "
            "direction you push, as fast diagonally as straight. Off: the game's own aiming.",
-           "PAD_MODERN_AIM", { {"Off", ""}, {"On", "1"} });
+           "PORT_PAD_MODERN_AIM", { {"Off", ""}, {"On", "1"} });
+    lx_add(2, "moderncurve", "Modern aiming curve",
+           "How turn speed grows with stick travel when Modern aiming is on. Classic: the game's own feel "
+           "(slow near the centre, fine aiming). Linear: speed grows evenly with travel. 1.5 and 3: in between, "
+           "and even finer near the centre.",
+           "PORT_PAD_MODERN_CURVE", { {"Classic", ""}, {"Linear", "linear"}, {"1.5", "1.5"}, {"3", "3"} });
+    lx_add(2, "moderndz", "Modern aiming deadzone",
+           "Round dead zone of the right stick when Modern aiming is on. Smaller: aim responds sooner. "
+           "Cons: a worn stick may make the view drift.",
+           "PORT_PAD_MODERN_DZ", { {"24% (default)", ""}, {"5%", "5"}, {"10%", "10"}, {"15%", "15"} });
     lx_add(2, "crouchmode", "Crouch button  (experimental)",
            "L2 (C on the keyboard) as the game has it, Toggle: press to crouch, press again to stand, or Hold: "
            "crouch only while the button is held. L2 is also sprint in some layouts, so this affects it too.",

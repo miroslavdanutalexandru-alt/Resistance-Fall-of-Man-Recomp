@@ -22,6 +22,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 static inline int pad_squircle_factor(void)
 {
@@ -72,6 +73,35 @@ static inline void pad_stick_squircle_u8(int16_t rx, int16_t ry, double dz, int 
     }
     *ox = pad_axis_u8(sx);
     *oy = (uint8_t)(256 - pad_axis_u8(sy));
+}
+
+/* PORT_PAD_MODERN_AIM ("modern", radial aiming as in Halo MCC). (ux, uy): the stick's
+ * direction (unit vector); t: its shaped magnitude 0..1 (scaled radial deadzone etc.).
+ * The wanted turn is (ux, uy) * t^q. The game afterwards applies roughly |v|^p to each
+ * axis on its own (p = 1: linear), so each axis is pre-shaped to sign * (|u| * t^q)^(1/p):
+ * after the game's curve the turn points where the stick points and its speed depends on
+ * the magnitude only (no diagonal slowdown, no snapping toward the axes). */
+static inline void pad_modern_aim(double ux, double uy, double t, double q, double p, double* ox, double* oy)
+{
+    if (t <= 0.0) { *ox = *oy = 0.0; return; }
+    if (t > 1.0) t = 1.0;
+    if (p < 1.0) p = 1.0;
+    const double g = pow(t, q);
+    const double ax = pow(fabs(ux) * g, 1.0 / p), ay = pow(fabs(uy) * g, 1.0 / p);
+    *ox = ux < 0.0 ? -ax : ax;
+    *oy = uy < 0.0 ? -ay : ay;
+}
+
+/* PORT_PAD_MODERN_CURVE: "linear" (1), "classic" (the game's own curve, `classic`) or an
+ * exponent 0.5..4; anything else (or unset) = classic. */
+static inline double pad_modern_curve_parse(const char* s, double classic)
+{
+    if (!s || !*s || !strcmp(s, "classic")) return classic;
+    if (!strcmp(s, "linear")) return 1.0;
+    {
+        const double v = atof(s);
+        return (v >= 0.5 && v <= 4.0) ? v : classic;
+    }
 }
 
 #endif /* PAD_SQUIRCLE_H */
