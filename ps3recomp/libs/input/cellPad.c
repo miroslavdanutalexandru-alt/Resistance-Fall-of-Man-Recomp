@@ -547,6 +547,7 @@ static int s_fe_level = 0;   /* v185: front end is showing a level (online match
 volatile int g_rfom_fe_level = 0;   /* v185: the same, for rsx_d3d12_backend.c (whole-frame presents) */
 volatile unsigned long long g_rfom_play_ms = 0;   /* v162: last tick the in-play look code ran (stubs.cpp) */
 volatile unsigned long long g_rfom_drive_ms = 0;  /* issue #14: last tick a vehicle's driver input code ran for the keyboard player (stubs.cpp rfom_drive_note) */
+volatile unsigned long long g_rfom_dualpistol_ms = 0;  /* last tick the keyboard player was seen holding the Reapers (stubs.cpp dualpistol_watch) */
 volatile int g_rfom_pause_ui = 0;   /* v162c: the pause menu loaded its text (stubs.cpp); cleared when play resumes */
 volatile double g_rfom_view_fov = 82.0;   /* v190e: the player's view FOV (stubs.cpp rfom_fov_note) */
 volatile int g_rfom_space_start = 0;   /* v160v: set by stubs.cpp while a level intro card waits for Start */
@@ -802,8 +803,30 @@ static void pad_poll_keyboard(void)
     u16 btns = 0; int lx = 0, ly = 0, krx = 0, kry = 0, interact = 0;
     u16 wup_btn = 0;   /* v190e: buttons the wheel-up notch pressed this poll */
     int wheel_key = 0; /* PORT_KBM_WHEEL: a key bound to the weapon wheel button is held (not a mouse-wheel notch) */
+    /* RFOM_KBM_DUAL_PISTOL_RMB (default 1): while the keyboard player holds the
+     * Reapers (two pistols: R1 fires the right one, L1 = alternate fire the left
+     * one), the right mouse button presses what the middle button is bound to
+     * (MOUSE3 = L1 by default) instead of its own binding (MOUSE2 = R3 zoom), so
+     * left / right click fire the right / left gun. The middle button keeps
+     * working. No middle-button binding = no change. Other weapons and vehicles
+     * keep the right button's binding. */
+    int dual_rmb = 0; u16 dual_mmb_btns = 0;
+    { static int en = -1;
+      if (en < 0) { const char* e = getenv("RFOM_KBM_DUAL_PISTOL_RMB"); en = (e && atoi(e) == 0) ? 0 : 1; }
+      const ULONGLONG tn = GetTickCount64();
+      if (en && g_kbm_capture && g_rfom_dualpistol_ms && tn - g_rfom_dualpistol_ms < 250 &&
+          !(g_rfom_drive_ms && tn - g_rfom_drive_ms < 200)) {
+          for (int i = 0; i < s_kbm_n; i++)
+              if (s_kbm[i].vk == VK_MBUTTON && s_kbm[i].act == KA_BTN) dual_mmb_btns |= s_kbm[i].btn;
+          if (dual_mmb_btns) {
+              dual_rmb = 1;
+              static int said = 0;
+              if (!said) { said = 1; printf("[controls] Reapers: right mouse = left gun (RFOM_KBM_DUAL_PISTOL_RMB)\n"); }
+          }
+      } }
     for (int i = 0; i < s_kbm_n; i++) {
         int vk = s_kbm[i].vk, down;
+        if (dual_rmb && vk == VK_RBUTTON) continue;   /* its own binding is replaced below */
         if (vk == KBM_WHEEL_UP) down = wheel_up_frames > 0;
         else if (vk == KBM_WHEEL_DOWN) down = wheel_dn_frames > 0;
         else if ((vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2) && !g_kbm_capture) down = 0;
@@ -819,6 +842,7 @@ static void pad_poll_keyboard(void)
         case KA_INTERACT: interact = 1; break;
         }
     }
+    if (dual_rmb && (GetAsyncKeyState(VK_RBUTTON) & 0x8000)) btns |= dual_mmb_btns;
     if (wheel_up_frames > 0) wheel_up_frames--;
     if (wheel_dn_frames > 0) wheel_dn_frames--;
     /* the weapon wheel button went down in a menu (menu mode before the press) */

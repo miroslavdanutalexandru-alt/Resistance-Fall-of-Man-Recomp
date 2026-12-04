@@ -261,6 +261,12 @@ static void lx_register()
            "they are the game's own gas and brake buttons). With crouch set to toggle, reverse can't stick. On foot, "
            "turrets, gunner seats and controllers are unchanged. Off: the old mapping (W pressed R2, which is not gas).",
            "RFOM_KBM_DRIVE_FIX", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_dualpistolrmb", "Reapers: right mouse = left gun",
+           "While you hold the Reapers (the two pistols), left click fires the right gun and right click fires the "
+           "left gun (right click does what the middle button is set to in controls.txt, alternate fire by default; "
+           "the middle button still works too). Every other weapon keeps right click as it is (zoom). Controllers are "
+           "unchanged. Off: right click zooms with the Reapers too, the left gun is on the middle button.",
+           "RFOM_KBM_DUAL_PISTOL_RMB", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_pmstub", "Stalker stutter fix (physics worker repair)",
            "Fixes the heavy stutter at the first Stalker (about one frame every 2 seconds): a broken helper in the SPU "
            "job manager stopped a physics worker for good, so every physics batch waited 2 seconds. The helper is "
