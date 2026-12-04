@@ -2286,12 +2286,37 @@ static int blit_init(void)
     return 0;
 }
 
+/* RSX_BLIT_WAIT_SLICE (default 1): wait for the present blit in 50 ms slices,
+ * re-reading the fence after each one, still giving up after 2 s. The event is
+ * auto-reset and shared by every blit wait, so a wake that belonged to an
+ * earlier value (or one that never arrives) used to return early or sit out
+ * the whole 2 s; issue #38's level log has two frames of exactly 2.0 s. A wait
+ * that hits the 2 s cap is now reported (first 4 times). 0 = the single 2 s wait.
+ * g_rsx_blit_slow: waits that took 100 ms or more (PORT_HITCH_LOG tags them). */
+volatile long g_rsx_blit_slow = 0;
 static void blit_wait(u64 v)
 {
-    if (v && s_blit_fence->lpVtbl->GetCompletedValue(s_blit_fence) < v) {
-        s_blit_fence->lpVtbl->SetEventOnCompletion(s_blit_fence, v, s_blit_ev);
-        WaitForSingleObject(s_blit_ev, 2000);
+    if (!v || s_blit_fence->lpVtbl->GetCompletedValue(s_blit_fence) >= v) return;
+    static int slice = -1;
+    if (slice < 0) { const char* e = getenv("RSX_BLIT_WAIT_SLICE"); slice = (e && e[0] == '0') ? 0 : 1; }
+    s_blit_fence->lpVtbl->SetEventOnCompletion(s_blit_fence, v, s_blit_ev);
+    if (!slice) { WaitForSingleObject(s_blit_ev, 2000); return; }
+    const ULONGLONG t0 = GetTickCount64();
+    ULONGLONG el = 0;
+    for (;;) {
+        WaitForSingleObject(s_blit_ev, 50);
+        if (s_blit_fence->lpVtbl->GetCompletedValue(s_blit_fence) >= v) break;
+        el = GetTickCount64() - t0;
+        if (el >= 2000) {
+            static volatile LONG n = 0;
+            if (InterlockedIncrement(&n) <= 4)
+                fprintf(stderr, "[D3D12] present blit wait gave up after %llu ms (want %llu got %llu)%c",
+                        (unsigned long long)el, (unsigned long long)v,
+                        (unsigned long long)s_blit_fence->lpVtbl->GetCompletedValue(s_blit_fence), 10);
+            break;
+        }
     }
+    if (GetTickCount64() - t0 >= 100) InterlockedIncrement(&g_rsx_blit_slow);
 }
 
 /* HDR colour space (+ HDR10 metadata) of the swap chain. ResizeBuffers drops both back to the
@@ -11870,6 +11895,7 @@ static void ft_overlay_check(void)
     }
     fflush(stderr);
 }
+static double s_ft_skip5;   /* ms left out of the 5 s window (RSX_STATS_SKIP_PAUSE) */
 static void ft_note_present(void)
 {
     static LARGE_INTEGER fq; static long long t_start = 0, prev = 0;
@@ -11880,8 +11906,18 @@ static void ft_note_present(void)
     if (++n_pres == 600) ft_overlay_check();
     if (prev) {
         const float d = (float)((double)(now.QuadPart - prev) * 1000.0 / (double)fq.QuadPart);
-        if (s_ft_1n < 4096) s_ft_1s[s_ft_1n++] = d;
-        if (s_ft_5n < 16384) s_ft_5s[s_ft_5n++] = d;
+        /* RSX_STATS_SKIP_PAUSE (default 1): a frame that spans a focus / PC-menu
+         * pause is not a hitch -- leave it out of the title-bar and "[present] 5 s"
+         * stats (the frametimes files already did). Reports had 10-38 s "worst
+         * frames" that were the window sitting in the background. 0 = count it. */
+        static int skip_on = -1; static long pgen = 0;
+        if (skip_on < 0) { const char* e = getenv("RSX_STATS_SKIP_PAUSE"); skip_on = (e && e[0] == '0') ? 0 : 1; pgen = g_ps3_host_pause_gen; }
+        const long g = g_ps3_host_pause_gen;
+        const int skip = skip_on && (g != pgen || rsx_focus_paused);
+        pgen = g;
+        if (skip) s_ft_skip5 += d;
+        if (!skip && s_ft_1n < 4096) s_ft_1s[s_ft_1n++] = d;
+        if (!skip && s_ft_5n < 16384) s_ft_5s[s_ft_5n++] = d;
         if (csv_on < 0) {
             const char* e = getenv("RSX_FRAMETIME_CSV"); csv_on = e ? atoi(e) : 0;
             if (csv_on) {
@@ -11902,7 +11938,7 @@ static void ft_note_present(void)
         snprintf(s_ft_title, sizeof s_ft_title, " | frame %.1f ms, 1%% low %.1f ms, worst %.1f ms", a, p, m);
         s_ft_1n = 0; t1 = tk;
     }
-    if (tk - t5 >= 5000 && s_ft_5n && !port_stats_log()) { s_ft_5n = 0; t5 = tk; }
+    if (tk - t5 >= 5000 && s_ft_5n && !port_stats_log()) { s_ft_5n = 0; t5 = tk; s_ft_skip5 = 0; }
     else if (tk - t5 >= 5000 && s_ft_5n) {
         double a, p, m; ft_stats(s_ft_5s, s_ft_5n, &a, &p, &m);
         unsigned o20 = 0, o33 = 0, o50 = 0;
@@ -11912,8 +11948,8 @@ static void ft_note_present(void)
             if (s_ft_5s[i] > 50.0f) o50++;
         }
         fprintf(stderr, "[present] 5 s: %u frames, %.1f fps | frame avg %.2f ms, 1%% low %.2f ms (%.0f fps), worst %.2f ms | over 20 ms: %u, over 33 ms: %u, over 50 ms: %u%c",
-                s_ft_5n, s_ft_5n * 1000.0 / (double)(tk - t5), a, p, p > 0 ? 1000.0 / p : 0.0, m, o20, o33, o50, 10);
-        s_ft_5n = 0; t5 = tk;
+                s_ft_5n, s_ft_5n * 1000.0 / ((double)(tk - t5) - s_ft_skip5 > 1.0 ? (double)(tk - t5) - s_ft_skip5 : 1.0), a, p, p > 0 ? 1000.0 / p : 0.0, m, o20, o33, o50, 10);
+        s_ft_5n = 0; t5 = tk; s_ft_skip5 = 0;
     }
 }
 

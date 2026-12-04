@@ -534,16 +534,108 @@ extern "C" int rfom_stats_log(void)
     return on;
 }
 #include "port_hitchcatch.h"   /* PORT_HITCHCATCH=<ms>: stacks of the key threads on a hitch */
+/* PORT_HITCH_LOG=1 (off by default; Launcher: Advanced > Testing): where the
+ * level program's frame time goes, the Fall of Man counterpart of the R2/R3
+ * "[hitch] 5 s:" line. Every 5 s: frame-time p50 / p99 / max, frames over 25
+ * and 50 ms and of 1 s or more, and the average frame split into game busy
+ * (PPU code), blocked in firmware imports / lv2 syscalls (SPU jobs, sync, the
+ * RSX), and the frame limiter / Reflex wait -- plus raw SPU restarts and slow
+ * present blits in the window. Each frame of PORT_HITCH_MS (default 50) or
+ * more also gets a "[hitch] frame" line (10 per window at most) with its own
+ * split and top waits, and the seconds since the first frame so a frametimes
+ * stall can be found in run.log. Frames that span a focus / PC-menu pause are
+ * left out. */
+extern "C" double rfom_mw_take(char* buf, int cap, int k, double frames);
+extern "C" double rfom_mw_total(void);
+extern "C" void rfom_mw_set_main_thread(void);
+extern "C" void rfx_level_name(char* buf, int cap);   /* rfom_pcextra.cpp */
+extern "C" volatile long g_spu_raw_starts;            /* spu_raw.c */
+extern "C" volatile long g_rsx_blit_slow;             /* rsx_d3d12_backend.c */
+extern "C" volatile int g_ps3_host_paused;            /* sys_ppu_thread.c */
+extern "C" volatile long g_ps3_host_pause_gen;
+static int s_ct_on = -1;   /* RFOM_GPU_TIMING [cputime] owns rfom_mw_take when on */
+static int hitch_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("PORT_HITCH_LOG"); on = (e && atoi(e) > 0) ? 1 : 0; }
+    return on;
+}
+static double hitch_now_ms(void)
+{
+    return (double)std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0;
+}
+static void hitch_frame(double t_end, double wait_ms)
+{
+    static double prev = 0, t_first = 0, t_win = 0, hitch_ms = 50.0, mw_prev = 0;
+    static float iv[8192]; static unsigned n = 0, o25 = 0, o50 = 0, o1s = 0, paused = 0, lines = 0;
+    static double s_busy = 0, s_blk = 0, s_wait = 0, s_sum = 0;
+    static long pgen = 0, spu0 = 0, blit0 = 0, spu_f = 0, blit_f = 0;
+    if (!t_first) {
+        t_first = t_win = prev = t_end;
+        rfom_mw_set_main_thread();
+        const char* e = getenv("PORT_HITCH_MS"); if (e && atof(e) >= 5.0) hitch_ms = atof(e);
+        pgen = g_ps3_host_pause_gen; spu0 = spu_f = g_spu_raw_starts; blit0 = blit_f = g_rsx_blit_slow;
+        mw_prev = rfom_mw_total();
+        fprintf(stderr, "[hitch] on (PORT_HITCH_LOG=1): 5 s breakdown + frames of %.0f ms or more%c", hitch_ms, 10);
+        return;
+    }
+    const double d = t_end - prev; prev = t_end;
+    const double mw = rfom_mw_total(); double blk = mw - mw_prev; mw_prev = mw;
+    char top[256]; top[0] = 0;
+    const int own_mw = s_ct_on <= 0;
+    const int is_hitch = d >= hitch_ms;
+    if (own_mw) rfom_mw_take(top, (int)sizeof top, is_hitch ? 3 : 0, 1.0);   /* per-frame top waits */
+    const long g = g_ps3_host_pause_gen;
+    const long spu = g_spu_raw_starts, blit = g_rsx_blit_slow;
+    if (g != pgen || g_ps3_host_paused) { pgen = g; paused++; spu_f = spu; blit_f = blit; }
+    else {
+        if (blk > d) blk = d;
+        double w = wait_ms; if (w > d - blk) w = d - blk; if (w < 0) w = 0;
+        const double busy = d - blk - w;
+        if (n < sizeof iv / sizeof iv[0]) iv[n] = (float)d;
+        n++; s_sum += d; s_busy += busy; s_blk += blk; s_wait += w;
+        if (d > 25.0) o25++;
+        if (d > 50.0) o50++;
+        if (d >= 1000.0) o1s++;
+        if (is_hitch && lines < 10) {
+            lines++;
+            char lv[32]; rfx_level_name(lv, (int)sizeof lv);
+            fprintf(stderr, "[hitch] frame %.1f ms at %.1f s%s%s%s: game busy %.1f, blocked in imports/syscalls %.1f%s%s%s, limiter wait %.1f ms%s%s%c",
+                    d, (t_end - t_first) / 1000.0, lv[0] ? " (" : "", lv, lv[0] ? ")" : "",
+                    busy, blk, top[0] ? " (" : "", top, top[0] ? ")" : "", w,
+                    spu != spu_f ? " | raw SPU restarted" : "", blit != blit_f ? " | slow present blit" : "", 10);
+        }
+        spu_f = spu; blit_f = blit;
+    }
+    if (t_end - t_win < 5000.0) return;
+    if (n) {
+        const unsigned m = n < sizeof iv / sizeof iv[0] ? n : (unsigned)(sizeof iv / sizeof iv[0]);
+        std::sort(iv, iv + m);
+        const double p50 = iv[m / 2], p99 = iv[(m * 99u) / 100u < m ? (m * 99u) / 100u : m - 1], mx = iv[m - 1];
+        char lv[32]; rfx_level_name(lv, (int)sizeof lv);
+        fprintf(stderr, "[hitch] 5 s: %u frames%s%s%s, %.1f fps | frame p50 %.1f, p99 %.1f, max %.1f ms | over 25 ms: %u, over 50 ms: %u, 1 s+: %u"
+                        " | per frame: game busy %.2f, blocked in imports/syscalls %.2f, limiter wait %.2f ms"
+                        " | raw SPU restarts %ld, slow present blits %ld, paused frames left out %u%s%c",
+                n, lv[0] ? " (" : "", lv, lv[0] ? ")" : "", s_sum > 0 ? n * 1000.0 / s_sum : 0.0, p50, p99, mx, o25, o50, o1s,
+                s_busy / n, s_blk / n, s_wait / n, spu - spu0, blit - blit0, paused,
+                lines >= 10 ? " (more hitch frames not listed)" : "", 10);
+    }
+    t_win = t_end; n = o25 = o50 = o1s = paused = lines = 0; s_busy = s_blk = s_wait = s_sum = 0;
+    spu0 = spu; blit0 = blit;
+}
 /* NVIDIA Reflex (RFOM_REFLEX): SIMULATION_END on entry; after the limiter's
  * wait, NvAPI_D3D_Sleep and SIMULATION_START of the next frame. Without frame
  * generation Reflex never paces the game by itself -- its sleep follows this
  * limiter; with it, Reflex's frame limit is the cap (RFOM_REFLEX_LIMIT, rfom_reflex.cpp). */
 extern "C" int rfom_frame_wait(uint64_t target, uint32_t last_ea)
 {
+    const double hw0 = hitch_on() ? hitch_now_ms() : 0.0;
     rfom_reflex_sim_end();
     const int r = rfom_frame_wait_impl(target, last_ea);
     port_hitchcatch_frame(-1, 0);   /* frame numbers / pauses: hitchcatch counts and watches g_ps3_host_paused */
     rfom_reflex_sim_start();
+    if (hw0 > 0.0) { const double t = hitch_now_ms(); hitch_frame(t, t - hw0); }
     return r;
 }
 /* RFOM_GPU_TIMING=1 (CPU half; the renderer prints "[gputime]"): every
@@ -551,9 +643,6 @@ extern "C" int rfom_frame_wait(uint64_t target, uint32_t last_ea)
  * thread's frame into limiter idle, time blocked inside firmware imports and
  * lv2 syscalls (waiting on SPU jobs, sync objects, the RSX), and the rest
  * (PPU busy). ppu_hle.cpp keeps the per-import totals. */
-extern "C" void rfom_mw_set_main_thread(void);
-extern "C" double rfom_mw_take(char* buf, int cap, int k, double frames);
-static int s_ct_on = -1;
 static double s_ct_idle = 0;
 static double ct_now_ms()
 {

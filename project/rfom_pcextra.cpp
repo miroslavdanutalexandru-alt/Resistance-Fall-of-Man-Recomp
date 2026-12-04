@@ -243,6 +243,13 @@ static void vfs_hook(char* path, size_t cap, int writing)
     std::lock_guard<std::mutex> g(s_lvl_mu);
     if (lv != s_level) { s_level = lv; s_level_gen++; LOG("level: %s", lv.c_str()); }
 }
+/* The level id last seen loading ("level20"), for PORT_HITCH_LOG (stubs.cpp); "" = not known yet. */
+extern "C" void rfx_level_name(char* buf, int cap)
+{
+    if (cap <= 0) return;
+    std::lock_guard<std::mutex> g(s_lvl_mu);
+    snprintf(buf, (size_t)cap, "%s", s_level.c_str());
+}
 static void movie_tick(void)
 {
     if (!s_movie_on) return;
