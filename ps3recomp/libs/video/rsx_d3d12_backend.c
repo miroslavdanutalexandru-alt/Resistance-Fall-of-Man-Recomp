@@ -5041,6 +5041,35 @@ static int s_stencil2_hw;  /* D3D12_OPTIONS14.IndependentFrontAndBackStencilRefM
 static int s_alphafac_hw;  /* D3D12_OPTIONS13.AlphaBlendFactorSupported (device constant: CONSTANT_ALPHA -> ALPHA_FACTOR) */
 static int s_bc_unaligned_hw;   /* D3D12_OPTIONS8.UnalignedBlockTexturesSupported (Windows 11 runtimes; never on Windows 10) */
 static ID3D12Device2* s_dev2;   /* stream pipelines (ext_caps) */
+/* RSX_GPU_UPLOAD budget check. Windows rarely fails a GPU_UPLOAD allocation when video memory is short: it
+ * demotes the heap (or the game's textures and render targets) to system memory, which is slower than
+ * not using ReBAR at all. So the mode is chosen up front from the adapter's LOCAL budget: the rings must
+ * fit in Budget - CurrentUsage with room left for everything the game creates later (render targets,
+ * textures, DLSS / frame generation): max(1.5 GB, 25% of the budget). Mode 2 that does not fit tries
+ * mode 1; mode 1 that does not fit is off. No query (old DXGI, no adapter) = off. Silent. */
+static int gpu_upload_fit(int want)
+{
+    ID3D12Device* d = s_d3d.device;
+    if (!d) return 0;
+    LUID luid; d->lpVtbl->GetAdapterLuid(d, &luid);
+    IDXGIFactory4* f = NULL;
+    if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void**)&f)) || !f) return 0;
+    IDXGIAdapter3* a = NULL;
+    DXGI_QUERY_VIDEO_MEMORY_INFO vi; memset(&vi, 0, sizeof vi);
+    const int ok = SUCCEEDED(f->lpVtbl->EnumAdapterByLuid(f, luid, &IID_IDXGIAdapter3, (void**)&a)) && a
+                   && SUCCEEDED(a->lpVtbl->QueryVideoMemoryInfo(a, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vi));
+    if (a) a->lpVtbl->Release(a);
+    f->lpVtbl->Release(f);
+    if (!ok || vi.Budget <= vi.CurrentUsage) return 0;
+    const u64 avail = vi.Budget - vi.CurrentUsage;
+    u64 margin = vi.Budget / 4u;
+    if (margin < (1536ull << 20)) margin = 1536ull << 20;
+    const u64 cb = (u64)(VP_CB_STRIDE + VP_FPCB_STRIDE) * MAX_DRAWS * NPAR;
+    const u64 all = cb + (u64)VP_MAX_INDICES * 4u * NPAR + (gf_enabled() ? (u64)GF_CAP * NPAR : 0u);
+    if (want >= 2 && all + margin <= avail) return 2;
+    if (cb + margin <= avail) return 1;
+    return 0;
+}
 /* RSX_GPU_UPLOAD (Resizable BAR): put the per-frame rings the CPU only WRITES into CPU-visible video
  * memory (D3D12_HEAP_TYPE_GPU_UPLOAD) instead of system memory, so the GPU reads constants / indices /
  * raw vertex data from its own VRAM rather than across PCIe. The bytes written are identical; only
@@ -5064,6 +5093,7 @@ static int gpu_upload_mode(void)
                 || !o16.GPUUploadHeapSupported)
                 want = 0;
         }
+        if (want > 0) want = gpu_upload_fit(want);
         m = want;
     }
     return m;

@@ -448,7 +448,9 @@ static void lx_register()
            "the graphics card every frame in the card's own memory instead of in system memory, so the GPU reads "
            "it locally rather than over the PCIe bus. The same bytes, so the picture cannot change. Constants: the "
            "per-draw shader constants (about 300 MB of video memory). All: also indices and raw vertex data "
-           "(about 970 MB). Without Resizable BAR, or if video memory is short, it silently stays Off. Off: system memory.",
+           "(about 970 MB). It checks free video memory at start-up and keeps 1.5 GB (or a quarter) spare for the game: "
+           "if All does not fit it uses Constants, if that does not fit it stays Off. Without Resizable BAR it stays Off. "
+           "Off: system memory.",
            "RSX_GPU_UPLOAD", { {"Off", ""}, {"Constants", "1"}, {"All", "2"} });
     // PC extras (ps3emu/port_pc_extras.h; cellPad.c, cellAudio.c, rfom_pcfeat.cpp); also F10 > More PC Options
     lx_add(2, "rumble", "Vibration", "Controller rumble strength (also in game: F10 \xE2\x80\xBA More PC Options).",
