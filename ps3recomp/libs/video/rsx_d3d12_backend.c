@@ -27,6 +27,7 @@
 #include "rsx_prim_assembly.h" /* strip / fan / quad streams across DRAW batches */
 #include "rsx_ext_state.h"     /* A2C, user clip planes, point sprites, guest samplers */
 static void ext_caps(void);
+static int gpu_upload_mode(void);
 static int border_on(void);
 #include "rsx_native_hot.h"   /* RSX_NATIVE_WCCOPY streaming copies into the upload heap */
 #include "rsx_mt_record.h"    /* RSX_MT_RECORD: SRV creation + texture checksums on worker threads */
@@ -63,6 +64,7 @@ extern volatile int g_port_user_quit;   /* sysPrxForUser.c: the player closed th
 #include <d3d12.h>
 #include <d3d12sdklayers.h>   /* ID3D12Debug / ID3D12InfoQueue */
 #include "rsx_d3d12_compat.h" /* OPTIONS8/13/14, DEPTH_STENCIL_DESC2 on SDKs older than 10.0.26100 */
+static void* dyn_ring_create(u64 size, int gpu_upload, ID3D12Resource** out);
 #include <dxgi1_4.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
@@ -4202,6 +4204,8 @@ static int init_d3d12(u32 width, u32 height)
             s_d3d.device->lpVtbl->CreateRootSignature(s_d3d.device, 0,
                 sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig),
                 &IID_ID3D12RootSignature, (void**)&s_d3d.vp_root_sig);
+            if (s_gsamp_heap && s_d3d.vp_root_sig)
+                rsx_pso_cache_root_content(sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig));
             sig->lpVtbl->Release(sig);
             if (s_gsamp_heap && s_d3d.vp_root_sig) rsx_pso_cache_root_tag(s_d3d.vp_root_sig, 0x6A5A0001u);
         } else if (err) { printf("[D3D12] VP root sig: %s\n", (const char*)err->lpVtbl->GetBufferPointer(err)); err->lpVtbl->Release(err); }
@@ -4234,25 +4238,11 @@ static int init_d3d12(u32 width, u32 height)
             fprintf(stderr, "[VPVB] ALLOCATION FAILED -- no VP geometry will render%c", 10);
         /* Resistance port: index buffer for deduplicated indexed draws. */
         { static int en = -1; if (en < 0) { const char* e = getenv("VP_INDEXED"); en = e ? atoi(e) : 1; }
-          u64 w0 = bd.Width; bd.Width = (u64)VP_MAX_INDICES * 4 * NPAR;
-          if (en && SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
-                  D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                  &IID_ID3D12Resource, (void**)&s_vp_ib))) {
-              void* m = NULL; s_vp_ib->lpVtbl->Map(s_vp_ib, 0, &nr, &m); s_vp_ib_mapped = (u32*)m;
-              if (!m) { s_vp_ib->lpVtbl->Release(s_vp_ib); s_vp_ib = NULL; }
-          }
-          bd.Width = w0; }
+          if (en) s_vp_ib_mapped = (u32*)dyn_ring_create((u64)VP_MAX_INDICES * 4 * NPAR, gpu_upload_mode() >= 2, &s_vp_ib); }
         /* Resistance port: GPU vertex fetch raw-data buffer, x2 parity. */
         if (gf_enabled()) {
-          u64 w0 = bd.Width; bd.Width = (u64)GF_CAP * NPAR;
-          if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
-                  D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                  &IID_ID3D12Resource, (void**)&s_gf_buf))) {
-              void* m = NULL; s_gf_buf->lpVtbl->Map(s_gf_buf, 0, &nr, &m); s_gf_mapped = (u8*)m;
-              if (!m) { s_gf_buf->lpVtbl->Release(s_gf_buf); s_gf_buf = NULL; }
-          }
-          fprintf(stderr, "[GPUFETCH] raw vertex buffer %s (%u MB x2)%c", s_gf_mapped ? "ready" : "FAILED", GF_CAP >> 20, 10);
-          bd.Width = w0; }
+          s_gf_mapped = (u8*)dyn_ring_create((u64)GF_CAP * NPAR, gpu_upload_mode() >= 2, &s_gf_buf);
+          fprintf(stderr, "[GPUFETCH] raw vertex buffer %s (%u MB x2)%c", s_gf_mapped ? "ready" : "FAILED", GF_CAP >> 20, 10); }
 
         bd.Width = (u64)VP_CB_STRIDE * MAX_DRAWS * NPAR;   /* per-draw constant slots, x2 parity */
         /* A failure here is silent and catastrophic: vp_record_cb returns early,
@@ -4260,16 +4250,9 @@ static int init_d3d12(u32 width, u32 height)
          * zeros -- indistinguishable from a broken vertex program. Say so. */
         fprintf(stderr, "[VPCB] per-draw constant buffer: %llu MB (%d draws)%c",
                 (unsigned long long)(bd.Width >> 20), MAX_DRAWS, 10);
-        if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
-                D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                &IID_ID3D12Resource, (void**)&s_d3d.vp_cb)))
-            s_d3d.vp_cb->lpVtbl->Map(s_d3d.vp_cb, 0, &nr, &s_d3d.vp_cb_mapped);
-
-        bd.Width = (u64)VP_FPCB_STRIDE * MAX_DRAWS * NPAR;  /* per-draw FP slots (b1), x2 parity */
-        if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
-                D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                &IID_ID3D12Resource, (void**)&s_d3d.vp_fpcb)))
-            s_d3d.vp_fpcb->lpVtbl->Map(s_d3d.vp_fpcb, 0, &nr, &s_d3d.vp_fpcb_mapped);
+        s_d3d.vp_cb_mapped = dyn_ring_create(bd.Width, gpu_upload_mode() >= 1, &s_d3d.vp_cb);
+        /* per-draw FP slots (b1), x2 parity */
+        s_d3d.vp_fpcb_mapped = dyn_ring_create((u64)VP_FPCB_STRIDE * MAX_DRAWS * NPAR, gpu_upload_mode() >= 1, &s_d3d.vp_fpcb);
 
         printf("[D3D12] VP path resources: rootsig=%p vb=%p cb=%p\n",
                (void*)s_d3d.vp_root_sig, (void*)s_d3d.vp_vb, (void*)s_d3d.vp_cb);
@@ -5058,6 +5041,87 @@ static int s_stencil2_hw;  /* D3D12_OPTIONS14.IndependentFrontAndBackStencilRefM
 static int s_alphafac_hw;  /* D3D12_OPTIONS13.AlphaBlendFactorSupported (device constant: CONSTANT_ALPHA -> ALPHA_FACTOR) */
 static int s_bc_unaligned_hw;   /* D3D12_OPTIONS8.UnalignedBlockTexturesSupported (Windows 11 runtimes; never on Windows 10) */
 static ID3D12Device2* s_dev2;   /* stream pipelines (ext_caps) */
+/* RSX_GPU_UPLOAD budget check. Windows rarely fails a GPU_UPLOAD allocation when video memory is short: it
+ * demotes the heap (or the game's textures and render targets) to system memory, which is slower than
+ * not using ReBAR at all. So the mode is chosen up front from the adapter's LOCAL budget: the rings must
+ * fit in Budget - CurrentUsage with room left for everything the game creates later (render targets,
+ * textures, DLSS / frame generation): max(1.5 GB, 25% of the budget). Mode 2 that does not fit tries
+ * mode 1; mode 1 that does not fit is off. No query (old DXGI, no adapter) = off. Silent. */
+static int gpu_upload_fit(int want)
+{
+    ID3D12Device* d = s_d3d.device;
+    if (!d) return 0;
+    LUID luid; d->lpVtbl->GetAdapterLuid(d, &luid);
+    IDXGIFactory4* f = NULL;
+    if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void**)&f)) || !f) return 0;
+    IDXGIAdapter3* a = NULL;
+    DXGI_QUERY_VIDEO_MEMORY_INFO vi; memset(&vi, 0, sizeof vi);
+    const int ok = SUCCEEDED(f->lpVtbl->EnumAdapterByLuid(f, luid, &IID_IDXGIAdapter3, (void**)&a)) && a
+                   && SUCCEEDED(a->lpVtbl->QueryVideoMemoryInfo(a, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vi));
+    if (a) a->lpVtbl->Release(a);
+    f->lpVtbl->Release(f);
+    if (!ok || vi.Budget <= vi.CurrentUsage) return 0;
+    const u64 avail = vi.Budget - vi.CurrentUsage;
+    u64 margin = vi.Budget / 4u;
+    if (margin < (1536ull << 20)) margin = 1536ull << 20;
+    const u64 cb = (u64)(VP_CB_STRIDE + VP_FPCB_STRIDE) * MAX_DRAWS * NPAR;
+    const u64 all = cb + (u64)VP_MAX_INDICES * 4u * NPAR + (gf_enabled() ? (u64)GF_CAP * NPAR : 0u);
+    if (want >= 2 && all + margin <= avail) return 2;
+    if (cb + margin <= avail) return 1;
+    return 0;
+}
+/* RSX_GPU_UPLOAD (Resizable BAR): put the per-frame rings the CPU only WRITES into CPU-visible video
+ * memory (D3D12_HEAP_TYPE_GPU_UPLOAD) instead of system memory, so the GPU reads constants / indices /
+ * raw vertex data from its own VRAM rather than across PCIe. The bytes written are identical; only
+ * where they live changes. 0 = off (default), 1 = the per-draw constant buffers (vp_cb + vp_fpcb,
+ * ~300 MB VRAM), 2 = those plus the index ring and the GPU-vertex-fetch raw buffer (~970 MB VRAM).
+ * vp_vb stays in system memory: the HUD extent pass (RFOM_HUD_EDGES) reads it back on the CPU, and a
+ * CPU read of BAR memory is an uncached PCIe round trip. Needs OPTIONS16.GPUUploadHeapSupported
+ * (Resizable BAR on + a Windows 11 D3D12 runtime); anything missing or a failed allocation silently
+ * uses the normal upload heap. */
+static int gpu_upload_mode(void)
+{
+    static int m = -1;
+    if (m < 0) {
+        const char* e = getenv("RSX_GPU_UPLOAD");
+        int want = (e && *e >= '0' && *e <= '9') ? atoi(e) : 0;
+        if (want > 2) want = 2;
+        if (want > 0) {
+            rsx_d3d12_options16 o16; memset(&o16, 0, sizeof o16);
+            ID3D12Device* d = s_d3d.device;
+            if (!d || FAILED(d->lpVtbl->CheckFeatureSupport(d, RSX_D3D12_FEATURE_OPTIONS16, &o16, sizeof o16))
+                || !o16.GPUUploadHeapSupported)
+                want = 0;
+        }
+        if (want > 0) want = gpu_upload_fit(want);
+        m = want;
+    }
+    return m;
+}
+/* A persistently mapped, CPU-write-only buffer in GENERIC_READ: GPU_UPLOAD when asked for and
+ * possible, else the normal upload heap. Returns the mapped pointer (NULL = no buffer). */
+static void* dyn_ring_create(u64 size, int gpu_upload, ID3D12Resource** out)
+{
+    D3D12_HEAP_PROPERTIES hp; memset(&hp, 0, sizeof hp);
+    D3D12_RESOURCE_DESC bd; memset(&bd, 0, sizeof bd);
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = size; bd.Height = 1;
+    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12_RANGE nr = {0, 0};
+    *out = NULL;
+    for (int pass = gpu_upload ? 0 : 1; pass < 2; pass++) {
+        hp.Type = pass == 0 ? RSX_D3D12_HEAP_TYPE_GPU_UPLOAD : D3D12_HEAP_TYPE_UPLOAD;
+        ID3D12Resource* r = NULL;
+        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &bd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&r)) || !r)
+            continue;
+        void* m = NULL;
+        if (FAILED(r->lpVtbl->Map(r, 0, &nr, &m)) || !m) { r->lpVtbl->Release(r); continue; }
+        *out = r;
+        return m;
+    }
+    return NULL;
+}
 static void ext_caps(void)
 {
     ID3D12Device* d = s_d3d.device;
@@ -11256,6 +11320,28 @@ static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to)
     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     r->st = to;
 }
+/* RSX_BARRIER_BATCH=1 (default off): a render-target switch hands the driver its 1-4 colour-target
+ * transitions in one ResourceBarrier call instead of one call each (NVIDIA / Microsoft guidance: batch
+ * barriers). The same transitions in the same order, so the picture cannot change. */
+static int barrier_batch_on(void)
+{
+    static int v = -1;
+    if (v < 0) v = port_native_parse_bool(getenv("RSX_BARRIER_BATCH"), 0);
+    return v;
+}
+static void off_rt_transition_q(int slot, D3D12_RESOURCE_STATES to, D3D12_RESOURCE_BARRIER* q, UINT* n)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    if (r->st == to) return;
+    D3D12_RESOURCE_BARRIER* b = &q[(*n)++];
+    memset(b, 0, sizeof *b);
+    b->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b->Transition.pResource   = r->res;
+    b->Transition.StateBefore = r->st;
+    b->Transition.StateAfter  = to;
+    b->Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    r->st = to;
+}
 
 /* Set by the present entry point: 1 = this batch ends with a swapchain
  * Present, 0 = execute the recorded draws only. An OFFSCREEN-only batch (a
@@ -13286,16 +13372,21 @@ static void render_frame_impl(void)
                     gpt_mark(want < 0 ? GPT_BACKBUF :
                              (g_fsr_scene_off && s_d3d.off_rt[want].off == g_fsr_scene_off) ? GPT_SCENE : GPT_OFFSCREEN);
                     D3D12_VIEWPORT vp = {0, 0, (float)s_d3d.width, (float)s_d3d.height, 0.0f, 1.0f};
+                    D3D12_RESOURCE_BARRIER rtb[4]; UINT nrtb = 0;
+                    const int bb = barrier_batch_on();
                     if (want >= 0) {
-                        off_rt_transition(want, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        if (bb) off_rt_transition_q(want, D3D12_RESOURCE_STATE_RENDER_TARGET, rtb, &nrtb);
+                        else off_rt_transition(want, D3D12_RESOURCE_STATE_RENDER_TARGET);
                         rh[0] = off_rt_rtv(want);
                         vp.Width  = (float)s_d3d.off_rt[want].w;
                         vp.Height = (float)s_d3d.off_rt[want].h;
                     }
                     for (int _m = 0; _m < 3 && wantm[_m] >= 0; _m++) {
-                        off_rt_transition(wantm[_m], D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        if (bb) off_rt_transition_q(wantm[_m], D3D12_RESOURCE_STATE_RENDER_TARGET, rtb, &nrtb);
+                        else off_rt_transition(wantm[_m], D3D12_RESOURCE_STATE_RENDER_TARGET);
                         rh[nrt++] = off_rt_rtv(wantm[_m]);
                     }
+                    if (nrtb) s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, nrtb, rtb);
                     vp_last_w = vp.Width; vp_last_h = vp.Height;
                     { const float _ts = rt_sc(want);
                       vp.Width = (float)SCS(_ts, (u32)vp.Width); vp.Height = (float)SCS(_ts, (u32)vp.Height); }

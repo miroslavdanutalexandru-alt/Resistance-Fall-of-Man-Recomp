@@ -430,6 +430,28 @@ static void lx_register()
            "CPU threads used by Compile shaders before playing. Auto uses every logical core but one.",
            "RSX_PSO_PRECOMPILE_THREADS",
            { {"Auto  (all cores but one)", ""}, {"2", "2"}, {"4", "4"}, {"6", "6"}, {"8", "8"}, {"12", "12"}, {"16", "16"} });
+    // D3D12 renderer experiments (wip/r1-d3d12opt; rsx_pso_cache.c, rsx_d3d12_backend.c)
+    lx_add(3, "psolibkeep", "Keep compiled shaders after updates",
+           "Experimental. The pipeline library (shadercache\\pso_library_*.bin) normally starts empty whenever the "
+           "game is rebuilt or updated, so the first play after an update compiles shaders again (start-up wait or "
+           "hitches). On keeps it: a pipeline is reused only if its shaders, settings and root signature are "
+           "byte-for-byte the same, so the picture cannot change. Cons: the file keeps old entries and grows; use "
+           "Rebuild shader cache to trim it. Off: the old behaviour.",
+           "RSX_PSO_LIB_ANY_BUILD", { {"Off", ""}, {"On", "1"} });
+    lx_add(3, "barrierbatch", "Batch render-target barriers",
+           "Experimental. When the game switches render target, the renderer tells the graphics driver about all "
+           "the targets at once instead of one by one, as NVIDIA and Microsoft recommend. The same work in the same "
+           "order, so the picture cannot change; the saving is small (well under 0.1 ms a frame). Off: one by one.",
+           "RSX_BARRIER_BATCH", { {"Off", ""}, {"On", "1"} });
+    lx_add(3, "gpuupload", "Use Resizable BAR for per-frame data",
+           "Experimental. Needs Resizable BAR (on most recent laptops and desktops). Puts the data the game sends "
+           "the graphics card every frame in the card's own memory instead of in system memory, so the GPU reads "
+           "it locally rather than over the PCIe bus. The same bytes, so the picture cannot change. Constants: the "
+           "per-draw shader constants (about 300 MB of video memory). All: also indices and raw vertex data "
+           "(about 970 MB). It checks free video memory at start-up and keeps 1.5 GB (or a quarter) spare for the game: "
+           "if All does not fit it uses Constants, if that does not fit it stays Off. Without Resizable BAR it stays Off. "
+           "Off: system memory.",
+           "RSX_GPU_UPLOAD", { {"Off", ""}, {"Constants", "1"}, {"All", "2"} });
     // PC extras (ps3emu/port_pc_extras.h; cellPad.c, cellAudio.c, rfom_pcfeat.cpp); also F10 > More PC Options
     lx_add(2, "rumble", "Vibration", "Controller rumble strength (also in game: F10 \xE2\x80\xBA More PC Options).",
            "PAD_RUMBLE", { {"100%", ""}, {"75%", "75"}, {"50%", "50"}, {"25%", "25"}, {"Off", "0"} });

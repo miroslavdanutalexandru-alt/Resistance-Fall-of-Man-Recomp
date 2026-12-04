@@ -119,11 +119,15 @@ static void nh_stencil(NameHash* h, const D3D12_DEPTH_STENCILOP_DESC* s)
 }
 static ID3D12RootSignature* volatile s_tag_rs;
 static volatile uint32_t s_tag;
+static uint64_t s_rs_content;   /* FNV-1a of the tagged root signature's serialized blob (0 = not given) */
+static int s_any_build;         /* RSX_PSO_LIB_ANY_BUILD: names carry s_rs_content, file not tied to the exe */
 void rsx_pso_cache_root_tag(ID3D12RootSignature* rs, uint32_t tag) { s_tag = tag; s_tag_rs = rs; }
+void rsx_pso_cache_root_content(const void* blob, size_t n) { s_rs_content = (blob && n) ? rsx_pso_lib_hash(blob, n, 0) : 0; }
 static void pso_name(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, WCHAR* name, uint64_t* stripe)
 {
     NameHash h = { 1469598103934665603ull, 0x84222325CBF29CE4ull };
     if (s_tag && d->pRootSignature && d->pRootSignature == s_tag_rs) nh_u(&h, s_tag);
+    if (s_any_build) nh(&h, &s_rs_content, sizeof s_rs_content);
     nh_code(&h, d->VS); nh_code(&h, d->PS); nh_code(&h, d->DS); nh_code(&h, d->HS); nh_code(&h, d->GS);
     nh_u(&h, d->StreamOutput.NumEntries);
     for (UINT i = 0; d->StreamOutput.pSODeclaration && i < d->StreamOutput.NumEntries; i++) {
@@ -191,7 +195,8 @@ HRESULT rsx_pso_cache_create(ID3D12Device* dev, const D3D12_GRAPHICS_PIPELINE_ST
                              ID3D12PipelineState** out)
 {
     *out = NULL;
-    if (!s_lib) return dev->lpVtbl->CreateGraphicsPipelineState(dev, pd, &IID_ID3D12PipelineState, (void**)out);
+    if (!s_lib || (s_any_build && pd->pRootSignature != s_tag_rs))   /* any-build: only the content-named root signature */
+        return dev->lpVtbl->CreateGraphicsPipelineState(dev, pd, &IID_ID3D12PipelineState, (void**)out);
     WCHAR name[40]; uint64_t sh;
     pso_name(pd, name, &sh);
     SRWLOCK* st = &s_stripe[sh % STRIPES];
@@ -307,6 +312,20 @@ int rsx_pso_cache_init_ex(ID3D12Device* dev, const char* path, const char* gpu_s
     snprintf(s_path, sizeof s_path, "%s", path);
     s_gpu_hash = rsx_pso_lib_hash(gpu_stamp ? gpu_stamp : "", gpu_stamp ? strlen(gpu_stamp) : 0, 0);
     s_build_hash = build_hash;
+    /* RSX_PSO_LIB_ANY_BUILD=1: keep the file across builds of the exe. Safe because a pipeline's name already
+     * hashes its shader bytecode and every fixed-function state; the one thing a new build could change
+     * behind the same name, the root signature, is added by content. Pipelines on other root signatures are
+     * then created without the library. Needs the backend's rsx_pso_cache_root_content. */
+    s_any_build = 0;
+    if (port_native_parse_bool(getenv("RSX_PSO_LIB_ANY_BUILD"), 0)) {
+        if (s_tag_rs && s_rs_content) {
+            s_any_build = 1;
+            s_build_hash = rsx_pso_lib_hash("R1PSO-any-build", 15, 0) ^ 0x1ull;   /* the same in every build */
+            fprintf(stderr, "[shaders] pipeline library: kept across game builds (RSX_PSO_LIB_ANY_BUILD=1, root signature %016llx)\n",
+                    (unsigned long long)s_rs_content);
+        } else
+            fprintf(stderr, "[shaders] pipeline library: RSX_PSO_LIB_ANY_BUILD ignored (no tagged root signature)\n");
+    }
     s_luid = luid;
     LARGE_INTEGER q0; QueryPerformanceCounter(&q0);
     size_t n = 0;
