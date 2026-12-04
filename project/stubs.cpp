@@ -2074,7 +2074,16 @@ static void dualpistol_watch(uint32_t hero)
     if (!en || !hero || hero >= 0xF0000000u) return;
     const uint32_t ctrl = vm_read32(hero + 0x3E90);
     if (!ctrl || ctrl >= 0xF0000000u) return;
-    if (g_rfom_opts_ea && vm_read32(ctrl + 0x1AC0) != g_rfom_opts_ea) return;   /* split screen: the mouse player only */
+    if (g_rfom_split) {   /* split screen: the mouse player only (owner test as aim_assist_apply; unknown = skip) */
+        const uint32_t opts = vm_read32(ctrl + 0x1AC0);
+        if (!opts || opts >= 0xF0000000u) return;
+        if (g_rfom_opts_ea) { if (opts != g_rfom_opts_ea) return; }
+        else {
+            if (!s_ml_owner_scored || !s_ml_owner || s_ml_owner >= 0xF0000000u) return;
+            const uint32_t oc = vm_read32(s_ml_owner + 0x3E90);
+            if (!oc || oc >= 0xF0000000u || vm_read32(oc + 0x1AC0) != opts) return;
+        }
+    }
     const uint32_t h = vm_read32(hero + 0x608), idx = h & 0xFFFFu;
     const uint32_t tbl = vm_read32(0x0067C340u);
     if (!tbl || tbl >= 0xF0000000u || idx > vm_read32(tbl + 0x10)) return;
