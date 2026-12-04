@@ -10,7 +10,9 @@
  * A / D also push the right stick left / right.
  * Correction (RFOM_KBM_DRIVE_FIX, cellPad.c): in-game testing showed the Lynx's
  * gas is Cross (the Jump key) and its brake / reverse L2 (Crouch); R2 is not
- * gas. cellPad.c now passes CROSS / L2 as accel_bit / brake_bit.
+ * gas. cellPad.c now passes CROSS / L2 as accel_bit / brake_bit. The right
+ * stick is not enough to steer it either: A/D keep their left stick X /
+ * d-pad left / right input there, and the right stick push is only an extra.
  *
  * "Driving" is not just "the look code is off" -- that is also true during a
  * hitch, a load, a cutscene or with the weapon wheel (R2) open, and on foot R2

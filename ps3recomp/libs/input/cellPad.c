@@ -1008,7 +1008,10 @@ static void pad_poll_keyboard(void)
        *    alone decides), so W/S/A/D also drive right after an E press and when
        *    the look code keeps running in the seat; while driving W/S no longer
        *    press d-pad up / down (the game reads those as gas / brake too) and
-       *    the left stick is released.
+       *    no longer push the left stick up / down. A/D steering is unchanged
+       *    from 0.3.x (left stick X, d-pad left / right in menu mode, plus the
+       *    right stick via kbm_drive_rx): the Lynx does not steer from the right
+       *    stick alone, so releasing the rest broke steering.
        *  - the crouch key (L2) is never latched by PAD_CROUCH_MODE=toggle there. */
       { static int dv = -1, dfix = -1;
         if (dv < 0) { const char* e = getenv("RFOM_KBM_DRIVE"); dv = (e && atoi(e) == 0) ? 0 : 1; }
@@ -1018,15 +1021,13 @@ static void pad_poll_keyboard(void)
           const int act = kbm_drive_active(dv, now, g_rfom_drive_ms, 1, g_rfom_pause_ui, g_rfom_space_start);
           if (kbm_drive_active(1, now, g_rfom_drive_ms, 1, g_rfom_pause_ui, g_rfom_space_start)) kbm_driving = 1;
           if (act) {
-            if (menu) {   /* menu mode added W/S/A/D as the d-pad: keep only the arrow keys' */
+            if (menu) {   /* menu mode added W/S as d-pad up / down: keep only the arrow keys' */
               if (!KD(VK_UP)) btns &= (u16)~CELL_PAD_CTRL_UP;
               if (!KD(VK_DOWN)) btns &= (u16)~CELL_PAD_CTRL_DOWN;
-              if (!KD(VK_LEFT)) btns &= (u16)~CELL_PAD_CTRL_LEFT;
-              if (!KD(VK_RIGHT)) btns &= (u16)~CELL_PAD_CTRL_RIGHT;
             }
             btns |= (u16)kbm_drive_map(act, KD('W'), KD('S'), KD('A'), KD('D'),
                                        CELL_PAD_CTRL_CROSS, CELL_PAD_CTRL_L2, &drive_steer);
-            lx = ly = 0;
+            ly = 0;   /* W/S must not push the stick; A/D steering (lx, d-pad left / right) stays as in 0.3.x */
             { static int said = 0;
               if (!said) { said = 1; printf("[controls] Lynx driver seat: W/S = gas / brake-reverse (Cross / L2), A/D steer (RFOM_KBM_DRIVE_FIX)\n"); } }
           }
