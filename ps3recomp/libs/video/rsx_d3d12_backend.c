@@ -27,7 +27,7 @@
 #include "rsx_prim_assembly.h" /* strip / fan / quad streams across DRAW batches */
 #include "rsx_ext_state.h"     /* A2C, user clip planes, point sprites, guest samplers */
 static void ext_caps(void);
-static void d3d12_caps_log(void);
+static int gpu_upload_mode(void);
 static int border_on(void);
 #include "rsx_native_hot.h"   /* RSX_NATIVE_WCCOPY streaming copies into the upload heap */
 #include "rsx_mt_record.h"    /* RSX_MT_RECORD: SRV creation + texture checksums on worker threads */
@@ -64,6 +64,7 @@ extern volatile int g_port_user_quit;   /* sysPrxForUser.c: the player closed th
 #include <d3d12.h>
 #include <d3d12sdklayers.h>   /* ID3D12Debug / ID3D12InfoQueue */
 #include "rsx_d3d12_compat.h" /* OPTIONS8/13/14, DEPTH_STENCIL_DESC2 on SDKs older than 10.0.26100 */
+static void* dyn_ring_create(u64 size, int gpu_upload, ID3D12Resource** out);
 #include <dxgi1_4.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
@@ -3457,7 +3458,6 @@ static int init_d3d12(u32 width, u32 height)
     }
 
     ext_caps();
-    d3d12_caps_log();
 
     /* Create command queue */
     D3D12_COMMAND_QUEUE_DESC queue_desc = {0};
@@ -4238,25 +4238,11 @@ static int init_d3d12(u32 width, u32 height)
             fprintf(stderr, "[VPVB] ALLOCATION FAILED -- no VP geometry will render%c", 10);
         /* Resistance port: index buffer for deduplicated indexed draws. */
         { static int en = -1; if (en < 0) { const char* e = getenv("VP_INDEXED"); en = e ? atoi(e) : 1; }
-          u64 w0 = bd.Width; bd.Width = (u64)VP_MAX_INDICES * 4 * NPAR;
-          if (en && SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
-                  D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                  &IID_ID3D12Resource, (void**)&s_vp_ib))) {
-              void* m = NULL; s_vp_ib->lpVtbl->Map(s_vp_ib, 0, &nr, &m); s_vp_ib_mapped = (u32*)m;
-              if (!m) { s_vp_ib->lpVtbl->Release(s_vp_ib); s_vp_ib = NULL; }
-          }
-          bd.Width = w0; }
+          if (en) s_vp_ib_mapped = (u32*)dyn_ring_create((u64)VP_MAX_INDICES * 4 * NPAR, gpu_upload_mode() >= 2, &s_vp_ib); }
         /* Resistance port: GPU vertex fetch raw-data buffer, x2 parity. */
         if (gf_enabled()) {
-          u64 w0 = bd.Width; bd.Width = (u64)GF_CAP * NPAR;
-          if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
-                  D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                  &IID_ID3D12Resource, (void**)&s_gf_buf))) {
-              void* m = NULL; s_gf_buf->lpVtbl->Map(s_gf_buf, 0, &nr, &m); s_gf_mapped = (u8*)m;
-              if (!m) { s_gf_buf->lpVtbl->Release(s_gf_buf); s_gf_buf = NULL; }
-          }
-          fprintf(stderr, "[GPUFETCH] raw vertex buffer %s (%u MB x2)%c", s_gf_mapped ? "ready" : "FAILED", GF_CAP >> 20, 10);
-          bd.Width = w0; }
+          s_gf_mapped = (u8*)dyn_ring_create((u64)GF_CAP * NPAR, gpu_upload_mode() >= 2, &s_gf_buf);
+          fprintf(stderr, "[GPUFETCH] raw vertex buffer %s (%u MB x2)%c", s_gf_mapped ? "ready" : "FAILED", GF_CAP >> 20, 10); }
 
         bd.Width = (u64)VP_CB_STRIDE * MAX_DRAWS * NPAR;   /* per-draw constant slots, x2 parity */
         /* A failure here is silent and catastrophic: vp_record_cb returns early,
@@ -4264,16 +4250,9 @@ static int init_d3d12(u32 width, u32 height)
          * zeros -- indistinguishable from a broken vertex program. Say so. */
         fprintf(stderr, "[VPCB] per-draw constant buffer: %llu MB (%d draws)%c",
                 (unsigned long long)(bd.Width >> 20), MAX_DRAWS, 10);
-        if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
-                D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                &IID_ID3D12Resource, (void**)&s_d3d.vp_cb)))
-            s_d3d.vp_cb->lpVtbl->Map(s_d3d.vp_cb, 0, &nr, &s_d3d.vp_cb_mapped);
-
-        bd.Width = (u64)VP_FPCB_STRIDE * MAX_DRAWS * NPAR;  /* per-draw FP slots (b1), x2 parity */
-        if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
-                D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                &IID_ID3D12Resource, (void**)&s_d3d.vp_fpcb)))
-            s_d3d.vp_fpcb->lpVtbl->Map(s_d3d.vp_fpcb, 0, &nr, &s_d3d.vp_fpcb_mapped);
+        s_d3d.vp_cb_mapped = dyn_ring_create(bd.Width, gpu_upload_mode() >= 1, &s_d3d.vp_cb);
+        /* per-draw FP slots (b1), x2 parity */
+        s_d3d.vp_fpcb_mapped = dyn_ring_create((u64)VP_FPCB_STRIDE * MAX_DRAWS * NPAR, gpu_upload_mode() >= 1, &s_d3d.vp_fpcb);
 
         printf("[D3D12] VP path resources: rootsig=%p vb=%p cb=%p\n",
                (void*)s_d3d.vp_root_sig, (void*)s_d3d.vp_vb, (void*)s_d3d.vp_cb);
@@ -5062,58 +5041,56 @@ static int s_stencil2_hw;  /* D3D12_OPTIONS14.IndependentFrontAndBackStencilRefM
 static int s_alphafac_hw;  /* D3D12_OPTIONS13.AlphaBlendFactorSupported (device constant: CONSTANT_ALPHA -> ALPHA_FACTOR) */
 static int s_bc_unaligned_hw;   /* D3D12_OPTIONS8.UnalignedBlockTexturesSupported (Windows 11 runtimes; never on Windows 10) */
 static ID3D12Device2* s_dev2;   /* stream pipelines (ext_caps) */
-/* PORT_D3D12_CAPS_LOG (default on, log only): one [d3d12-caps] line with what the system offers for the
- * newer D3D12 paths -- hardware-accelerated GPU scheduling (HAGS), the GPU upload heap (needs Resizable
- * BAR), Enhanced Barriers, the highest shader model and the binding tier -- so a performance report says
- * which ones are available on that PC. Changes nothing. */
-typedef struct { BOOL ms_prims_tri; BOOL EnhancedBarriersSupported; BOOL RelaxedFormatCastingSupported; } caps_o12;
-typedef struct { BOOL DynamicDepthBiasSupported; BOOL GPUUploadHeapSupported; } caps_o16;
-static const char* caps_hags(ID3D12Device* d)
+/* RSX_GPU_UPLOAD (Resizable BAR): put the per-frame rings the CPU only WRITES into CPU-visible video
+ * memory (D3D12_HEAP_TYPE_GPU_UPLOAD) instead of system memory, so the GPU reads constants / indices /
+ * raw vertex data from its own VRAM rather than across PCIe. The bytes written are identical; only
+ * where they live changes. 0 = off (default), 1 = the per-draw constant buffers (vp_cb + vp_fpcb,
+ * ~300 MB VRAM), 2 = those plus the index ring and the GPU-vertex-fetch raw buffer (~970 MB VRAM).
+ * vp_vb stays in system memory: the HUD extent pass (RFOM_HUD_EDGES) reads it back on the CPU, and a
+ * CPU read of BAR memory is an uncached PCIe round trip. Needs OPTIONS16.GPUUploadHeapSupported
+ * (Resizable BAR on + a Windows 11 D3D12 runtime); anything missing or a failed allocation silently
+ * uses the normal upload heap. */
+static int gpu_upload_mode(void)
 {
-    typedef struct { LUID luid; UINT h; } OpenLuid;
-    typedef struct { UINT h; UINT type; void* data; UINT size; } QueryInfo;
-    typedef LONG (APIENTRY* PfnOpen)(OpenLuid*);
-    typedef LONG (APIENTRY* PfnQuery)(const QueryInfo*);
-    typedef LONG (APIENTRY* PfnClose)(const UINT*);
-    HMODULE g = GetModuleHandleA("gdi32.dll");
-    if (!g) g = LoadLibraryA("gdi32.dll");
-    PfnOpen op = g ? (PfnOpen)(void*)GetProcAddress(g, "D3DKMTOpenAdapterFromLuid") : NULL;
-    PfnQuery qa = g ? (PfnQuery)(void*)GetProcAddress(g, "D3DKMTQueryAdapterInfo") : NULL;
-    PfnClose cl = g ? (PfnClose)(void*)GetProcAddress(g, "D3DKMTCloseAdapter") : NULL;
-    if (!op || !qa || !cl) return "unknown";
-    OpenLuid o; memset(&o, 0, sizeof o);
-    d->lpVtbl->GetAdapterLuid(d, &o.luid);
-    if (op(&o) != 0) return "unknown";
-    UINT caps = 0;
-    QueryInfo q = { o.h, 70u /* KMTQAITYPE_WDDM_2_7_CAPS */, &caps, sizeof caps };
-    const LONG st = qa(&q);
-    cl(&o.h);
-    if (st != 0) return "unknown (driver older than WDDM 2.7)";
-    if (!(caps & 1u)) return "not supported";
-    return (caps & 2u) ? "on" : "off (Windows Settings > Display > Graphics)";
-}
-static void d3d12_caps_log(void)
-{
-    if (!port_native_parse_bool(getenv("PORT_D3D12_CAPS_LOG"), 1)) return;
-    ID3D12Device* d = s_d3d.device;
-    if (!d) return;
-    caps_o12 o12; memset(&o12, 0, sizeof o12);
-    caps_o16 o16; memset(&o16, 0, sizeof o16);
-    D3D12_FEATURE_DATA_D3D12_OPTIONS o0; memset(&o0, 0, sizeof o0);
-    const int h12 = SUCCEEDED(d->lpVtbl->CheckFeatureSupport(d, (D3D12_FEATURE)41, &o12, sizeof o12));
-    const int h16 = SUCCEEDED(d->lpVtbl->CheckFeatureSupport(d, (D3D12_FEATURE)45, &o16, sizeof o16));
-    d->lpVtbl->CheckFeatureSupport(d, D3D12_FEATURE_D3D12_OPTIONS, &o0, sizeof o0);
-    /* an older runtime rejects a shader model it does not know: step down until one is accepted */
-    unsigned sm = 0;
-    for (unsigned want = 0x69; want >= 0x60 && !sm; want--) {
-        D3D12_FEATURE_DATA_SHADER_MODEL m; m.HighestShaderModel = (D3D_SHADER_MODEL)want;
-        if (SUCCEEDED(d->lpVtbl->CheckFeatureSupport(d, D3D12_FEATURE_SHADER_MODEL, &m, sizeof m))) sm = (unsigned)m.HighestShaderModel;
+    static int m = -1;
+    if (m < 0) {
+        const char* e = getenv("RSX_GPU_UPLOAD");
+        int want = (e && *e >= '0' && *e <= '9') ? atoi(e) : 0;
+        if (want > 2) want = 2;
+        if (want > 0) {
+            rsx_d3d12_options16 o16; memset(&o16, 0, sizeof o16);
+            ID3D12Device* d = s_d3d.device;
+            if (!d || FAILED(d->lpVtbl->CheckFeatureSupport(d, RSX_D3D12_FEATURE_OPTIONS16, &o16, sizeof o16))
+                || !o16.GPUUploadHeapSupported)
+                want = 0;
+        }
+        m = want;
     }
-    fprintf(stderr, "[d3d12-caps] HAGS %s; GPU upload heap (Resizable BAR) %s; enhanced barriers %s; shader model %u.%u; "
-            "resource binding tier %d%c",
-            caps_hags(d), h16 ? (o16.GPUUploadHeapSupported ? "yes" : "no") : "unknown (older D3D12 runtime)",
-            h12 ? (o12.EnhancedBarriersSupported ? "yes" : "no") : "unknown (older D3D12 runtime)",
-            sm >> 4, sm & 15u, (int)o0.ResourceBindingTier, 10);
+    return m;
+}
+/* A persistently mapped, CPU-write-only buffer in GENERIC_READ: GPU_UPLOAD when asked for and
+ * possible, else the normal upload heap. Returns the mapped pointer (NULL = no buffer). */
+static void* dyn_ring_create(u64 size, int gpu_upload, ID3D12Resource** out)
+{
+    D3D12_HEAP_PROPERTIES hp; memset(&hp, 0, sizeof hp);
+    D3D12_RESOURCE_DESC bd; memset(&bd, 0, sizeof bd);
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = size; bd.Height = 1;
+    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12_RANGE nr = {0, 0};
+    *out = NULL;
+    for (int pass = gpu_upload ? 0 : 1; pass < 2; pass++) {
+        hp.Type = pass == 0 ? RSX_D3D12_HEAP_TYPE_GPU_UPLOAD : D3D12_HEAP_TYPE_UPLOAD;
+        ID3D12Resource* r = NULL;
+        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &bd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&r)) || !r)
+            continue;
+        void* m = NULL;
+        if (FAILED(r->lpVtbl->Map(r, 0, &nr, &m)) || !m) { r->lpVtbl->Release(r); continue; }
+        *out = r;
+        return m;
+    }
+    return NULL;
 }
 static void ext_caps(void)
 {

@@ -443,11 +443,13 @@ static void lx_register()
            "the targets at once instead of one by one, as NVIDIA and Microsoft recommend. The same work in the same "
            "order, so the picture cannot change; the saving is small (well under 0.1 ms a frame). Off: one by one.",
            "RSX_BARRIER_BATCH", { {"Off", ""}, {"On", "1"} });
-    lx_add(3, "d3d12caps", "Log graphics capabilities",
-           "Log. At start-up writes one [d3d12-caps] line to logs\\run.log: hardware-accelerated GPU scheduling, "
-           "Resizable BAR (GPU upload heap), enhanced barriers, shader model. Helps performance reports; changes "
-           "nothing else. Off: no line.",
-           "PORT_D3D12_CAPS_LOG", on_def);
+    lx_add(3, "gpuupload", "Use Resizable BAR for per-frame data",
+           "Experimental. Needs Resizable BAR (on most recent laptops and desktops). Puts the data the game sends "
+           "the graphics card every frame in the card's own memory instead of in system memory, so the GPU reads "
+           "it locally rather than over the PCIe bus. The same bytes, so the picture cannot change. Constants: the "
+           "per-draw shader constants (about 300 MB of video memory). All: also indices and raw vertex data "
+           "(about 970 MB). Without Resizable BAR, or if video memory is short, it silently stays Off. Off: system memory.",
+           "RSX_GPU_UPLOAD", { {"Off", ""}, {"Constants", "1"}, {"All", "2"} });
     // PC extras (ps3emu/port_pc_extras.h; cellPad.c, cellAudio.c, rfom_pcfeat.cpp); also F10 > More PC Options
     lx_add(2, "rumble", "Vibration", "Controller rumble strength (also in game: F10 \xE2\x80\xBA More PC Options).",
            "PAD_RUMBLE", { {"100%", ""}, {"75%", "75"}, {"50%", "50"}, {"25%", "25"}, {"Off", "0"} });
