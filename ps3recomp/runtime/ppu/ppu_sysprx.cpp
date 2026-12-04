@@ -130,7 +130,9 @@ static void sys_process_is_stack(ppu_context* ctx)
  * unregistered context (bug); stamp a sentinel that matches no real thread. */
 #define LWM_SELF(ctx) ((uint32_t)(ctx)->thread_id ? (uint32_t)(ctx)->thread_id : 0x7FFFFFFEu)
 
-static HANDLE lwm_sem(uint32_t addr);   /* fwd (defined below) */
+struct LwmSlot;
+static struct LwmSlot* lwm_slot(uint32_t addr);   /* fwd (defined below) */
+static void lwm_release(struct LwmSlot* sl);
 static void sys_lwmutex_create(ppu_context* ctx)
 {
     uint32_t lwm  = (uint32_t)ctx->gpr[3];
@@ -146,9 +148,9 @@ static void sys_lwmutex_create(ppu_context* ctx)
     vm_write32(lwm + 0x10, 0);          /* sleep_queue */
     vm_write32(lwm + 0x14, 0);
     /* A recreate at a reused address must not inherit a locked slot (e.g. the
-     * previous holder exited while holding). Force the semaphore signaled;
-     * over-release of an already-free sem fails harmlessly at max count 1. */
-    { HANDLE s = lwm_sem(lwm); if (s) ReleaseSemaphore(s, 1, NULL); }
+     * previous holder exited while holding): release it. Releasing a free
+     * lock does nothing. */
+    { struct LwmSlot* sl = lwm_slot(lwm); if (sl) lwm_release(sl); }
     ctx->gpr[3] = 0;
 }
 /* REAL mutual exclusion. The old no-op ("boot is single-threaded") corrupted
@@ -170,7 +172,9 @@ static void sys_lwmutex_create(ppu_context* ctx)
  * we stamp (only the holder ever writes owner=self, so the re-lock check is
  * race-free). Keyed by guest address in an open-addressed table. */
 #define LWM_HASH 65536u
+struct LwmWaiter { struct LwmWaiter* next; HANDLE ev; volatile long granted; };
 static struct LwmSlot { volatile long addr; HANDLE sem;
+    volatile long state; volatile long qlock; struct LwmWaiter* qhead; struct LwmWaiter* qtail;   /* atomic mode */
     volatile long holder; volatile long long acq_us; volatile long long acq_fences;
     volatile unsigned long long acq_cpu_us; } g_lwm[LWM_HASH];
 extern "C" { extern volatile long long g_gcm_ref_pub_count;    /* cellGcmSys.c */
@@ -200,23 +204,37 @@ static struct LwmSlot* lwm_find(uint32_t addr){
         if(cur==0) return nullptr; }
     return nullptr;
 }
-static HANDLE lwm_sem(uint32_t addr)
+/* PS3_LWMUTEX_ATOMIC (default 1; 0 = the old path): the lock is the slot's state
+ * word, 0 free, 1 held, 2 held with threads queued, as upstream ps3recomp #577 /
+ * #822. Taking a free lock and releasing one nobody waits for are one atomic
+ * operation each; the old path made two kernel calls (a semaphore wait and a
+ * release) per lock/unlock pair even when nobody else wanted the lock. A release
+ * with threads queued HANDS the lock to the oldest one, as lv2 does, so a thread
+ * that unlocks and relocks in a loop can't starve a waiter. Read once. */
+static int lwm_atomic_on(void)
+{
+    static volatile int v = -1;
+    if (v < 0) { const char* e = getenv("PS3_LWMUTEX_ATOMIC"); v = (e && e[0] == '0') ? 0 : 1; }
+    return v;
+}
+static struct LwmSlot* lwm_slot(uint32_t addr)
 {
     if (!addr) return nullptr;
     uint32_t h = (addr * 2654435761u) & (LWM_HASH - 1);
     for (uint32_t i = 0; i < LWM_HASH; i++) {
         uint32_t idx = (h + i) & (LWM_HASH - 1);
         long cur = g_lwm[idx].addr;
-        if ((uint32_t)cur == addr) return g_lwm[idx].sem;
+        if ((uint32_t)cur == addr) return &g_lwm[idx];
         if (cur == 0) {
             while (_InterlockedExchange(&g_lwm_tab_lock, 1)) YieldProcessor();
-            HANDLE r = nullptr;
+            struct LwmSlot* r = nullptr;
             if (g_lwm[idx].addr == 0) {
-                g_lwm[idx].sem = CreateSemaphoreA(NULL, 1, 1, NULL); /* free */
+                g_lwm[idx].state = 0;                                    /* free */
+                if (!lwm_atomic_on()) g_lwm[idx].sem = CreateSemaphoreA(NULL, 1, 1, NULL); /* free */
                 g_lwm[idx].addr = (long)addr;   /* publish AFTER init (x86 TSO: readers see init) */
-                r = g_lwm[idx].sem;
+                r = &g_lwm[idx];
             } else if ((uint32_t)g_lwm[idx].addr == addr) {
-                r = g_lwm[idx].sem;
+                r = &g_lwm[idx];
             }
             _InterlockedExchange(&g_lwm_tab_lock, 0);
             if (r) return r;
@@ -224,6 +242,96 @@ static HANDLE lwm_sem(uint32_t addr)
         }
     }
     return nullptr;   /* table full (raise LWM_HASH) */
+}
+/* The waiter queue and its spin lock are only touched under contention; each
+ * waiter sleeps on its own thread's event. */
+static inline void lwm_qlock(struct LwmSlot* sl)
+{
+    while (_InterlockedExchange(&sl->qlock, 1)) { while (sl->qlock) YieldProcessor(); }
+}
+static inline void lwm_qunlock(struct LwmSlot* sl) { _InterlockedExchange(&sl->qlock, 0); }
+/* Per-thread auto-reset wake event. Never closed: a releaser may still signal
+ * it just after its waiter returned, so it must outlive any wait. */
+static HANDLE lwm_thread_event(void)
+{
+    static thread_local HANDLE ev = NULL;
+    if (!ev) ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+    return ev;
+}
+static int lwm_try(struct LwmSlot* sl)
+{
+    if (lwm_atomic_on()) return InterlockedCompareExchange(&sl->state, 1, 0) == 0;
+    return WaitForSingleObject(sl->sem, 0) == WAIT_OBJECT_0;
+}
+/* 1 = taken, 0 = timed out. timeout_us 0 waits forever. */
+static int lwm_acquire(struct LwmSlot* sl, uint64_t timeout_us)
+{
+    if (!lwm_atomic_on()) {
+        DWORD ms = INFINITE;
+        if (timeout_us) { uint64_t m = (timeout_us + 999) / 1000; ms = m > 0xFFFFFFFEull ? 0xFFFFFFFEu : (DWORD)m; }
+        return WaitForSingleObject(sl->sem, ms) != WAIT_TIMEOUT;
+    }
+    if (lwm_try(sl)) return 1;
+    const long long deadline = timeout_us ? lwm_now_us() + (long long)timeout_us : 0;
+    struct LwmWaiter w;
+    w.next = NULL; w.ev = lwm_thread_event(); w.granted = 0;
+    lwm_qlock(sl);
+    for (;;) {                                  /* free now: take it; else mark queued */
+        const long s = sl->state;
+        if (s == 0) {
+            if (InterlockedCompareExchange(&sl->state, 1, 0) == 0) { lwm_qunlock(sl); return 1; }
+        } else if (s == 2 || InterlockedCompareExchange(&sl->state, 2, 1) == 1) {
+            break;
+        }
+    }
+    if (sl->qtail) sl->qtail->next = &w; else sl->qhead = &w;
+    sl->qtail = &w;
+    lwm_qunlock(sl);
+    while (!w.granted) {
+        DWORD ms = INFINITE;
+        if (timeout_us) {
+            const long long left = deadline - lwm_now_us();
+            if (left <= 0) {
+                lwm_qlock(sl);
+                if (w.granted) { lwm_qunlock(sl); return 1; }   /* handed over at the deadline */
+                struct LwmWaiter* prev = NULL;
+                for (struct LwmWaiter* p = sl->qhead; p; prev = p, p = p->next)
+                    if (p == &w) {
+                        if (prev) prev->next = w.next; else sl->qhead = w.next;
+                        if (sl->qtail == &w) sl->qtail = prev;
+                        break;
+                    }
+                if (!sl->qhead) InterlockedCompareExchange(&sl->state, 1, 2);   /* held, nobody queued */
+                lwm_qunlock(sl);
+                return 0;
+            }
+            const unsigned long long m = ((unsigned long long)left + 999) / 1000;
+            ms = m > 0xFFFFFFFEull ? 0xFFFFFFFEu : (DWORD)m;
+        }
+        WaitForSingleObject(w.ev, ms);          /* a stale signal just loops */
+    }
+    return 1;
+}
+/* Any thread may release (guest code hands lwmutex ownership across threads).
+ * Releasing a free lock does nothing (old path: the over-release fails at the
+ * semaphore's max count of 1). */
+static void lwm_release(struct LwmSlot* sl)
+{
+    if (!lwm_atomic_on()) { ReleaseSemaphore(sl->sem, 1, NULL); return; }
+    if (InterlockedCompareExchange(&sl->state, 0, 1) == 1) return;   /* nobody queued */
+    lwm_qlock(sl);
+    struct LwmWaiter* w = sl->qhead;
+    if (!w) {                                   /* free already, or every waiter gave up */
+        InterlockedExchange(&sl->state, 0);
+        lwm_qunlock(sl);
+        return;
+    }
+    sl->qhead = w->next;
+    if (!sl->qhead) { sl->qtail = NULL; InterlockedExchange(&sl->state, 1); }
+    const HANDLE ev = w->ev;                    /* w lives on the waiter's stack: read it first */
+    w->granted = 1;
+    lwm_qunlock(sl);
+    SetEvent(ev);
 }
 /* Contention-probe window flag: 0 by default (prints stay bounded). A title's
  * diagnostic code may set it around a suspect wait to uncap the [LWM-BLOCK]
@@ -239,8 +347,8 @@ static void sys_lwmutex_lock(ppu_context* ctx)
      * contended lock yields to other threads instead of hard-blocking). We had
      * been ignoring r4 and always waiting INFINITE, which defeats that pattern. */
     uint64_t timeout_us = ctx->gpr[4];
-    HANDLE s = lwm_sem(lwm);
-    if (s) {
+    struct LwmSlot* sl0 = lwm_slot(lwm);
+    if (sl0) {
         /* Recursive re-lock by the current holder: bump the count, no wait.
          * Only the holder ever stamps owner=self, so this check is race-free. */
         if (vm_read32(lwm + LWM_OWNER) == self && vm_read32(lwm + LWM_RECUR) > 0) {
@@ -248,7 +356,7 @@ static void sys_lwmutex_lock(ppu_context* ctx)
             ctx->gpr[3] = 0;
             return;
         }
-        if (WaitForSingleObject(s, 0) != WAIT_OBJECT_0) {
+        if (!lwm_try(sl0)) {
             /* Contended: log who we're stuck behind (owner stamped at acquire),
              * then block. Bounded diagnostics for park hunts; uncapped while the
              * probe window is open (g_nd_inpump). */
@@ -261,10 +369,8 @@ static void sys_lwmutex_lock(ppu_context* ctx)
                 fprintf(stderr, "[LWM-CONVOY] tid=%llu BLOCKs lwm=0x%08X -> held-by-tid=%ld for %lldus (guest-owner=%u)\n",
                     (unsigned long long)ctx->thread_id, lwm, h, held, vm_read32(lwm + LWM_OWNER)); fflush(stderr); }
             long long _blk_start = lwm_trace() ? lwm_now_us() : 0;
-            DWORD ms = INFINITE;
-            if (timeout_us) { uint64_t m = (timeout_us + 999) / 1000; ms = m > 0xFFFFFFFEull ? 0xFFFFFFFEu : (DWORD)m; }
-            DWORD wr = WaitForSingleObject(s, ms);
-            if (wr == WAIT_TIMEOUT) {           /* honor the timeout: ETIMEDOUT, no acquire */
+            const int got = lwm_acquire(sl0, timeout_us);
+            if (!got) {                         /* honor the timeout: ETIMEDOUT, no acquire */
                 if (lwm_trace()) fprintf(stderr, "[LWM-CONVOY] tid=%llu TIMED-OUT on lwm=0x%08X after %lldus (ETIMEDOUT, retry)\n",
                     (unsigned long long)ctx->thread_id, lwm, lwm_now_us() - _blk_start);
                 ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x8001000Bu;
@@ -284,14 +390,14 @@ static void sys_lwmutex_trylock(ppu_context* ctx)
 {
     uint32_t lwm = (uint32_t)ctx->gpr[3];
     uint32_t self = LWM_SELF(ctx);
-    HANDLE s = lwm_sem(lwm);
-    if (s) {
+    struct LwmSlot* sl0 = lwm_slot(lwm);
+    if (sl0) {
         if (vm_read32(lwm + LWM_OWNER) == self && vm_read32(lwm + LWM_RECUR) > 0) {
             vm_write32(lwm + LWM_RECUR, vm_read32(lwm + LWM_RECUR) + 1);
             ctx->gpr[3] = 0;
             return;
         }
-        if (WaitForSingleObject(s, 0) != WAIT_OBJECT_0) { ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x8001000Bu; return; } // EBUSY
+        if (!lwm_try(sl0)) { ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x8001000Bu; return; } // EBUSY
     }
     if (lwm_trace()) { struct LwmSlot* sl = lwm_find(lwm); if (sl) { sl->holder = (long)self; sl->acq_us = lwm_now_us(); sl->acq_fences = g_gcm_ref_pub_count; sl->acq_cpu_us = ppu_thread_cpu_us(self); } }
     vm_write32(lwm + LWM_OWNER, self);
@@ -336,11 +442,10 @@ static void sys_lwmutex_unlock(ppu_context* ctx)
                 fprintf(stderr, "%s\n", b); fflush(stderr);
             }
             sl->holder = 0; } }
-    HANDLE s = lwm_sem(lwm);
-    /* Semaphore release works from ANY thread (unlike a CS) -- guest code
-     * hands lwmutex ownership across threads. Over-release (unlock of a free
-     * mutex) fails harmlessly at the max count of 1. */
-    if (s) ReleaseSemaphore(s, 1, NULL);
+    struct LwmSlot* sl0 = lwm_slot(lwm);
+    /* Release works from ANY thread -- guest code hands lwmutex ownership
+     * across threads. Unlock of a free mutex does nothing. */
+    if (sl0) lwm_release(sl0);
     ctx->gpr[3] = 0;
 }
 
@@ -421,18 +526,18 @@ static void sys_lwcond_wait(ppu_context* ctx)
 {
     uint32_t lwcond  = (uint32_t)ctx->gpr[3];
     uint32_t lwmutex = vm_read32(lwcond + 0x00);
-    HANDLE s = lwm_sem(lwmutex);
-    if (s) {
+    struct LwmSlot* sl0 = lwm_slot(lwmutex);
+    if (sl0) {
         volatile LONG* seq = lwc_seq(lwcond);
         const LONG seq0 = *seq;   /* before the unlock: a signal after it is seen */
         uint32_t own = vm_read32(lwmutex + LWM_OWNER);
         uint32_t rc  = vm_read32(lwmutex + LWM_RECUR);
         vm_write32(lwmutex + LWM_RECUR, 0);
         vm_write32(lwmutex + LWM_OWNER, 0);
-        ReleaseSemaphore(s, 1, NULL);
+        lwm_release(sl0);
         if (lwc_wake_on()) { LONG cmp = seq0; WaitOnAddress((volatile VOID*)seq, &cmp, sizeof cmp, lwc_wait_ms(ctx->gpr[4])); }
         else port_sleep_1ms();
-        WaitForSingleObject(s, INFINITE);
+        lwm_acquire(sl0, 0);
         vm_write32(lwmutex + LWM_OWNER, own);
         vm_write32(lwmutex + LWM_RECUR, rc ? rc : 1);
     }

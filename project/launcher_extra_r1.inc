@@ -242,6 +242,11 @@ static void lx_register()
            "Engine fix from upstream ps3recomp: an SPU task whose wake-up signal was missed checks again after 2 ms "
            "instead of 1 second, against short freezes. Off: the old 1 second.",
            "PS3RECOMP_SPU_SIGNAL_POLL_MS", { {"On  (2 ms)", "2"}, {"Off  (1 s)", "1000"} });
+    lx_add(6, "t_lwmutex", "Faster game locks (engine fix)",
+           "Engine fix from upstream ps3recomp (#577, #822): the small locks the game takes many times a frame no longer "
+           "call into Windows when no other thread holds them, and a freed lock goes to the thread that has waited "
+           "longest. Off: the old Windows semaphore for every lock.",
+           "PS3_LWMUTEX_ATOMIC", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_wccopycb", "Faster per-draw constant writes",
            "Performance fix. The per-draw shader constants are copied to the GPU with the same fast streaming copy as "
            "the vertex data. Same bytes, same picture. Off: the old copy.",
