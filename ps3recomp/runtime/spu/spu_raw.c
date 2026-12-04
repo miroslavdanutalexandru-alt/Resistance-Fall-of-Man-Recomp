@@ -121,6 +121,9 @@ unsigned long spu_raw_host_tid(unsigned n)
  * channel wait (spu_ch_wait polls spu_raw_stop_requested) and the restart waits
  * for it. SPU_RAW_STOP=0 = old behaviour. */
 static volatile long s_stop_req[SPU_RAW_COUNT];
+/* Raw SPU (re)starts so far: PORT_HITCH_LOG (project/stubs.cpp) tags a hitch that
+ * coincides with one -- Fall of Man reloads raw SPU 1 on checkpoints and loads. */
+volatile long g_spu_raw_starts = 0;
 static int raw_stop_on(void)
 {
     static int v = -1;
@@ -442,6 +445,7 @@ static void raw_spu_start(raw_spu* s)
               l[0],l[1],l[2],l[3],l[4],l[5],l[6],l[7],
               l[pc],l[pc+1],l[pc+2],l[pc+3], nz); }
     fflush(stderr);
+    g_spu_raw_starts++;   /* one writer at a time (the PPU's RUNCNTL store) */
 
 #ifdef _WIN32
     s->thread = CreateThread(NULL, 1u << 20, raw_spu_thread, s, 0, NULL);

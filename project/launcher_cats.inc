@@ -38,10 +38,10 @@ static const CatGroup g_cat[] = {
     { P_UI,       "OVERLAYS",                     "overlay overlay_pos ovgraph uiscale benchkey", nullptr },
     { P_UI,       "PHOTO MODE AND DISCORD",       "photo discord", nullptr },
     { P_ADVANCED, "TESTING (NEW FIXES)",          "t_surfindex t_spinrelax t_wccopycb t_srvcache t_shadowtaps hudfix t_hudedges t_scriptwalk t_kbmdrivefix t_pmstub t_fghudlost "
-                                                  "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude cheat_unlock",
+                                                  "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude t_blitwait t_statspause cheat_unlock",
       "Untested fixes in this build, all On (Unlock all extras is a cheat, Off). If something breaks, set its row Off "
       "and report which." },
-    { P_ADVANCED, "TESTING (DIAGNOSTIC LOGS)",    "t_frametime t_statslog t_fgdiag t_rtvtxdbg t_recprof t_spujobs t_pmstublog",
+    { P_ADVANCED, "TESTING (DIAGNOSTIC LOGS)",    "t_frametime t_statslog t_hitchlog t_fgdiag t_rtvtxdbg t_recprof t_spujobs t_pmstublog",
       "Logs for bug reports, all Off. Turn one on only for a test run; they are written to the logs folder." },
     { P_ADVANCED, "START-UP AND QUITTING",        "skipintro quit", nullptr },
     { P_ADVANCED, "GAMEPLAY",                     "gore dyndiff", nullptr },

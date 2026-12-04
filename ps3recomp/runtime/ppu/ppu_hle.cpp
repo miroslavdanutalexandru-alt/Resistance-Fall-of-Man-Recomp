@@ -256,10 +256,12 @@ static thread_local int t_rfom_is_main = 0;
 extern "C" void rfom_mw_set_main_thread(void) { t_rfom_is_main = 1; }
 struct RfomMw { uint32_t key; const char* name; double ms; uint32_t n; };
 static RfomMw s_rfom_mw[128]; static int s_rfom_mw_n = 0, s_rfom_mw_depth = 0;
+static double s_rfom_mw_cum = 0;
 static int rfom_mw_on_main()
 {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("RFOM_GPU_TIMING"); on = (e && atoi(e) > 0) ? 1 : 0; }
+    if (on < 0) { const char* e = getenv("RFOM_GPU_TIMING"); const char* h = getenv("PORT_HITCH_LOG");
+                  on = ((e && atoi(e) > 0) || (h && atoi(h) > 0)) ? 1 : 0; }   /* PORT_HITCH_LOG: stubs.cpp [hitch] */
     return on && t_rfom_is_main;
 }
 static double rfom_mw_now_ms()
@@ -275,7 +277,11 @@ extern "C" void rfom_mw_add(uint32_t key, const char* name, double ms)
                             s_rfom_mw[i].key = key; s_rfom_mw[i].ms = 0; s_rfom_mw[i].n = 0; }
     if (name) s_rfom_mw[i].name = name;
     s_rfom_mw[i].ms += ms; s_rfom_mw[i].n++;
+    s_rfom_mw_cum += ms;
 }
+/* Running total of the main thread's ms in imports/syscalls (never reset): the
+ * PORT_HITCH_LOG per-frame split reads it without disturbing rfom_mw_take. */
+extern "C" double rfom_mw_total(void) { return s_rfom_mw_cum; }
 /* RAII span: begin/end of one import or syscall on the main thread. */
 extern "C" double rfom_mw_begin(void)
 {

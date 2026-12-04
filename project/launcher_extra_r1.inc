@@ -297,6 +297,20 @@ static void lx_register()
            "Log. Names the draws that read geometry the GPU had rendered (the suspected cause of the stray triangles "
            "on far-off water) in logs\\run.log. Off: nothing written.",
            "RFOM_RTVTX_DBG", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_blitwait", "Shorter present waits",
+           "Hitch fix. When the picture is handed to the screen the game checks every 50 ms whether the graphics card "
+           "has finished, instead of waiting for one signal that could be missed and hold a frame for 2 seconds. Off: "
+           "the old single wait.",
+           "RSX_BLIT_WAIT_SLICE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_statspause", "Statistics: leave out pauses",
+           "Fix for the statistics log and the title-bar frame times: time with the game paused (window in the "
+           "background, PC menu) is no longer counted as a 10-40 second \"worst frame\". Off: pauses count.",
+           "RSX_STATS_SKIP_PAUSE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_hitchlog", "Hitch breakdown log",
+           "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
+           "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "
+           "logs\\run.log. For stutter reports. Off: nothing written.",
+           "PORT_HITCH_LOG", { {"Off", "0"}, {"On", "1"} });
     lx_add(6, "t_recprof", "Renderer draw-cost log",
            "Log. Every 5 s writes how long the renderer thread spends recording each draw, step by step, to "
            "logs\\run.log. For performance reports. Off: nothing written.",
