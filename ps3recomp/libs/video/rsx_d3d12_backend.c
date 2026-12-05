@@ -106,6 +106,7 @@ static inline void rft(int kind, uint32_t a, uint32_t b, uint64_t t0)
  * its own cache of the pipelines built from it. RSX_SHADERCACHE=0 disables.
  * -------------------------------------------------------------------------*/
 static volatile LONG s_shc_hits, s_shc_miss, s_pso_new;
+static volatile LONG s_psor_shc;   /* FXC compiles, never reset: PORT_SHADER_RECORD's per-level summary */
 static double s_pso_ms;                       /* time inside CreateGraphicsPipelineState (guest FP PSOs) */
 /* PERF2: why each batch was submitted, and where the replay loop's cycles go. */
 enum { RFR_PRESENT, RFR_CLEAR, RFR_MIDV, RFR_MIDD, RFR_FLIP, RFR_N };
@@ -279,6 +280,7 @@ static HRESULT shc_compile_ex(const char* src, size_t len, const char* name, con
     QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf);
     s_shc_ms += (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
     InterlockedIncrement(&s_shc_miss);
+    InterlockedIncrement(&s_psor_shc);
     /* v142: keep the HLSL of every program FXC had to compile -- next to its
      * bytecode (shadercache\<key>.hlsl) and in logs\shmiss\ for this run. The
      * same intro recompiled ~15 programs on every launch, so some part of the
@@ -7029,6 +7031,187 @@ static void psom_append(const PsoRec* r)
     fwrite(r, sizeof *r, 1, s_psom_f);
     fflush(s_psom_f);
 }
+/* ---------------------------------------------------------------------------
+ * Shared shader list: PORT_SHADER_RECORD (record) and PORT_SHADER_SEED (preload).
+ *
+ * A PsoRec holds identifiers only: the two shaders' shadercache keys (hashes of the generated HLSL) and the
+ * fixed-function state; no shader code and no game data. PORT_SHADER_RECORD=1 (default off) appends every pipeline
+ * the render thread or a pipeline worker had to compile during play, i.e. that was not pre-built, to
+ * shadercache\pso_recorded_r1.txt, deduplicated, tagged with the program and the level, and writes one
+ * [shaderrec] line per level to the log. tools\shader_seed.py merges recorded files into shaderseed\pso_seed_r1.txt,
+ * which ships with the port; PORT_SHADER_SEED (default on when that file exists) adds its records to this
+ * program's start-up precompile (psow_start_ex). The bytecode always comes from this PC's shadercache: shaderscan's
+ * output from the player's own game files, or shaders the game compiled here before; a record whose shader is not
+ * there yet is counted and left to be built in play.
+ * File: first line PSOL_HEADER, '#' comments, then "<fe|game> <level> <caps: 2 hex> <the PsoRec: 112 hex>".
+ * -------------------------------------------------------------------------*/
+#define PSOL_HEADER "RFPSO-LIST 3 56"
+#define PSOL_RECORD_PATH "shadercache\\pso_recorded_r1.txt"
+#define PSOL_SEED_PATH "shaderseed\\pso_seed_r1.txt"
+extern void rfx_level_name(char* buf, int cap);   /* project/rfom_pcextra.cpp: "level20", "" = none loaded yet */
+static int psol_is_game(void) { const char* bp = getenv("PS3_BOOT_PATH"); return bp && strstr(bp, "game.self") != NULL; }
+static const char* psol_prog(void) { return psol_is_game() ? "game" : "fe"; }
+static void psol_hex(const PsoRec* r, char out[2 * sizeof(PsoRec) + 1])
+{
+    static const char hx[] = "0123456789ABCDEF";
+    const u8* p = (const u8*)r;
+    for (size_t i = 0; i < sizeof *r; i++) { out[2 * i] = hx[p[i] >> 4]; out[2 * i + 1] = hx[p[i] & 15]; }
+    out[2 * sizeof *r] = 0;
+}
+static int psol_hexval(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+/* 1: a record line. Header, comment and malformed lines return 0. */
+static int psol_parse(const char* s, char prog[8], char level[40], u8* caps, PsoRec* r)
+{
+    char a[8], b[40], c[8], d[128];
+    if (sscanf(s, "%7s %39s %7s %127s", a, b, c, d) != 4) return 0;
+    if (strcmp(a, "fe") && strcmp(a, "game")) return 0;
+    if (strlen(c) != 2 || strlen(d) != 2 * sizeof(PsoRec)) return 0;
+    const int c0 = psol_hexval(c[0]), c1 = psol_hexval(c[1]);
+    if (c0 < 0 || c1 < 0) return 0;
+    PsoRec t;
+    u8* p = (u8*)&t;
+    for (size_t i = 0; i < sizeof t; i++) {
+        const int x = psol_hexval(d[2 * i]), y = psol_hexval(d[2 * i + 1]);
+        if (x < 0 || y < 0) return 0;
+        p[i] = (u8)((x << 4) | y);
+    }
+    if (!t.vs_key || !t.ps_key) return 0;
+    *r = t; *caps = (u8)((c0 << 4) | c1);
+    snprintf(prog, 8, "%s", a); snprintf(level, 40, "%s", b);
+    return 1;
+}
+static int psor_on(void)
+{
+    static int e = -1;
+    if (e < 0) e = pso_manifest_on() && port_native_parse_bool(getenv("PORT_SHADER_RECORD"), 0);
+    return e;
+}
+static SRWLOCK s_psor_lock = SRWLOCK_INIT;
+static u64* s_psor_set; static u32 s_psor_cap, s_psor_n;   /* keys of the records already in the file */
+static FILE* s_psor_f; static int s_psor_tried;
+static char s_psor_lv[40]; static int s_psor_lv_on;        /* the level being summed up */
+static u32 s_psor_lv_pso, s_psor_lv_new; static LONG s_psor_lv_shc; static ULONGLONG s_psor_lv_t0;
+static u64 psor_key(const char* prog, u8 caps, const PsoRec* r)
+{
+    const u64 h = pso_rec_hash(r) ^ ((u64)caps << 56) ^ (prog[0] == 'g' ? 0x9E3779B97F4A7C15ull : 0);
+    return h ? h : 1;
+}
+/* 1: not seen before (also when the set cannot grow: a duplicate line is harmless, the merge drops it) */
+static int psor_set_add(u64 k)
+{
+    if ((s_psor_n + 1u) * 2u > s_psor_cap) {
+        const u32 nc = s_psor_cap ? s_psor_cap * 2u : 4096u;
+        u64* t = (u64*)calloc(nc, sizeof(u64));
+        if (!t) return 1;
+        for (u32 i = 0; i < s_psor_cap; i++) {
+            if (!s_psor_set[i]) continue;
+            u32 j = (u32)(s_psor_set[i] >> 32) & (nc - 1u);
+            while (t[j]) j = (j + 1u) & (nc - 1u);
+            t[j] = s_psor_set[i];
+        }
+        free(s_psor_set); s_psor_set = t; s_psor_cap = nc;
+    }
+    for (u32 i = (u32)(k >> 32) & (s_psor_cap - 1u);; i = (i + 1u) & (s_psor_cap - 1u)) {
+        if (!s_psor_set[i]) { s_psor_set[i] = k; s_psor_n++; return 1; }
+        if (s_psor_set[i] == k) return 0;
+    }
+}
+/* Lock held. Reads the records already recorded (any run, either program), then opens the file to append. */
+static int psor_open_locked(void)
+{
+    if (s_psor_tried) return s_psor_f != NULL;
+    s_psor_tried = 1;
+    CreateDirectoryA("shadercache", NULL);
+    u32 had = 0;
+    FILE* f = fopen(PSOL_RECORD_PATH, "rb");
+    if (f) {
+        char ln[512], pg[8], lv[40]; u8 cp; PsoRec r;
+        while (fgets(ln, sizeof ln, f))
+            if (psol_parse(ln, pg, lv, &cp, &r)) { psor_set_add(psor_key(pg, cp, &r)); had++; }
+        fclose(f);
+    }
+    s_psor_f = fopen(PSOL_RECORD_PATH, "ab");
+    if (!s_psor_f) {
+        fprintf(stderr, "[shaderrec] cannot write %s: nothing is recorded%c", PSOL_RECORD_PATH, 10);
+        return 0;
+    }
+    fseek(s_psor_f, 0, SEEK_END);
+    if (ftell(s_psor_f) == 0)
+        fprintf(s_psor_f, "%s\n# Pipelines compiled during play (PORT_SHADER_RECORD=1): program, level, device caps, record.\n"
+                          "# Identifiers only (shader cache keys + pipeline state). Merge with tools\\shader_seed.py.\n", PSOL_HEADER);
+    fflush(s_psor_f);
+    fprintf(stderr, "[shaderrec] on (PORT_SHADER_RECORD=1): pipelines compiled during play are added to %s (%u already there)%c",
+            PSOL_RECORD_PATH, had, 10);
+    return 1;
+}
+/* Lock held. final: write the current level's line and stop (quit, exitspawn); else start a new line when the
+ * level changed. */
+static void psor_level_locked(int final)
+{
+    char lv[40] = "";
+    rfx_level_name(lv, (int)sizeof lv);
+    for (char* p = lv; *p; p++) if (*p == ' ' || *p == '\t') *p = '_';
+    if (!lv[0]) snprintf(lv, sizeof lv, "%s", psol_is_game() ? "-" : "frontend");
+    if (s_psor_lv_on && (final || strcmp(lv, s_psor_lv))) {
+        fprintf(stderr, "[shaderrec] %s %s: %u pipelines compiled during play, %u new to %s, %ld shaders compiled, %.0f s%c",
+                psol_prog(), strcmp(s_psor_lv, "-") ? s_psor_lv : "(no level yet)", s_psor_lv_pso, s_psor_lv_new,
+                PSOL_RECORD_PATH, (long)(s_psor_shc - s_psor_lv_shc), (double)(GetTickCount64() - s_psor_lv_t0) / 1000.0, 10);
+        fflush(stderr);
+        s_psor_lv_on = 0;
+    }
+    if (!s_psor_lv_on && !final) {
+        memcpy(s_psor_lv, lv, sizeof lv);
+        s_psor_lv_pso = s_psor_lv_new = 0;
+        s_psor_lv_shc = s_psor_shc;
+        s_psor_lv_t0 = GetTickCount64();
+        s_psor_lv_on = 1;
+    }
+}
+/* A pipeline compiled during play (render thread or pipeline worker): not pre-built. */
+static void psor_record(const PsoRec* r)
+{
+    if (!psor_on()) return;
+    const char* prog = psol_prog();
+    const u8 caps = psom_caps();
+    AcquireSRWLockExclusive(&s_psor_lock);
+    psor_level_locked(0);
+    s_psor_lv_pso++;
+    if (psor_open_locked() && psor_set_add(psor_key(prog, caps, r))) {
+        char hx[2 * sizeof(PsoRec) + 1];
+        psol_hex(r, hx);
+        fprintf(s_psor_f, "%s %s %02X %s\n", prog, s_psor_lv, caps, hx);
+        fflush(s_psor_f);
+        s_psor_lv_new++;
+    }
+    ReleaseSRWLockExclusive(&s_psor_lock);
+}
+/* Once a second from the present: notices a level change with nothing compiled in it. */
+static void psor_tick(void)
+{
+    static ULONGLONG last;
+    const ULONGLONG now = GetTickCount64();
+    if (now - last < 1000) return;
+    last = now;
+    AcquireSRWLockExclusive(&s_psor_lock);
+    psor_open_locked();
+    psor_level_locked(0);
+    ReleaseSRWLockExclusive(&s_psor_lock);
+}
+/* Quit / exitspawn (project/stubs.cpp): the last level's line. */
+void rsx_shader_record_flush(void)
+{
+    if (!psor_on()) return;
+    AcquireSRWLockExclusive(&s_psor_lock);
+    psor_level_locked(1);
+    if (s_psor_f) fflush(s_psor_f);
+    ReleaseSRWLockExclusive(&s_psor_lock);
+}
 /* Shader precompile: a shadercache\<key>.dxbc that is gone ("Rebuild shader
  * cache" in the launcher deletes the compiled bytecode) is compiled again from
  * the shadercache\<key>.hlsl kept next to it. The key hashes (target, entry,
@@ -7121,6 +7304,9 @@ static int psow_blob(PsowBlob* tab, u32 cap, u64 key, const void** p, SIZE_T* n)
  * (psow_start_ex(1)). Each takes the next record; each has its own blob table. */
 static volatile LONG s_psow_next, s_psow_done, s_psow_live;
 static volatile LONG s_psow_built, s_psow_missing, s_psow_failed, s_psow_taken;
+/* PORT_SHADER_SEED: records from s_psow_seed0 on came from the shared shader list (psol_seed_load) */
+static u32 s_psow_seed0 = 0xFFFFFFFFu, s_psow_seed_n;
+static volatile LONG s_psow_seed_built, s_psow_seed_missing, s_psow_seed_failed;
 static int s_psow_boot;   /* 1: the start-up precompile (psow_boot_build) */
 static volatile LONG s_psow_skip;   /* builders take no more records: precompile skipped / over budget, or quitting */
 static LARGE_INTEGER s_psow_q0;
@@ -7143,17 +7329,25 @@ static DWORD WINAPI psow_thread(LPVOID unused)
         const void* vs; SIZE_T vsn; const void* ps; SIZE_T psn;
         ID3D12PipelineState* pso = NULL;
         if (st != 1) { if (st == 3) InterlockedIncrement(&s_psow_taken); }
-        else if (!psow_blob(tab, cap, r->vs_key, &vs, &vsn) || !psow_blob(tab, cap, r->ps_key, &ps, &psn))
+        else if (!psow_blob(tab, cap, r->vs_key, &vs, &vsn) || !psow_blob(tab, cap, r->ps_key, &ps, &psn)) {
             InterlockedIncrement(&s_psow_missing);
+            if (i >= s_psow_seed0) InterlockedIncrement(&s_psow_seed_missing);
+        }
         else {
             D3D12_INPUT_ELEMENT_DESC il[16];
             D3D12_GRAPHICS_PIPELINE_STATE_DESC pd;
             pso_desc_from_rec(&pd, r, vs, vsn, ps, psn, il);
-            if (FAILED(pso_create_rec(&pd, r, &pso)) || !pso) { pso = NULL; InterlockedIncrement(&s_psow_failed); }
+            if (FAILED(pso_create_rec(&pd, r, &pso)) || !pso) {
+                pso = NULL; InterlockedIncrement(&s_psow_failed);
+                if (i >= s_psow_seed0) InterlockedIncrement(&s_psow_seed_failed);
+            }
             else {
                 AcquireSRWLockExclusive(&s_psow_lock);
                 e = psow_slot(r, h, 0);
-                if (e && e->state == 1) { e->pso = pso; e->state = 2; pso = NULL; InterlockedIncrement(&s_psow_built); }
+                if (e && e->state == 1) {
+                    e->pso = pso; e->state = 2; pso = NULL; InterlockedIncrement(&s_psow_built);
+                    if (i >= s_psow_seed0) InterlockedIncrement(&s_psow_seed_built);
+                }
                 ReleaseSRWLockExclusive(&s_psow_lock);
                 if (pso) { pso->lpVtbl->Release(pso); InterlockedIncrement(&s_psow_taken); }   /* the render thread built its own meanwhile */
             }
@@ -7172,6 +7366,10 @@ static DWORD WINAPI psow_thread(LPVOID unused)
                 (double)(q1.QuadPart - s_psow_q0.QuadPart) * 1000.0 / (double)qf.QuadPart,
                 !s_psow_boot ? "background" : s_psow_skip ? "before the first frame, the rest skipped"
                                                           : "every cached pipeline, before the first frame", 10);
+        if (s_psow_seed_n)
+            fprintf(stderr, "[shaders] shared shader list: %ld of %u pipelines built, %ld wait for a shader this PC has not"
+                            " made yet (built in play, then at the next start), %ld failed%c",
+                    s_psow_seed_built, s_psow_seed_n, s_psow_seed_missing, s_psow_seed_failed, 10);
         rsx_pso_cache_request_save();
     }
     return 0;
@@ -7182,43 +7380,92 @@ static DWORD WINAPI psow_thread(LPVOID unused)
  * on several threads and return only when every listed pipeline is built. */
 static void psow_start_ex(int boot);
 static void psow_start(void) { psow_start_ex(0); }
+static u32 s_psow_cap;
+/* psow_start_ex only. 1: listed, 0: listed already (or the table is full), -1: out of memory. */
+static int psow_list_add(const PsoRec* r)
+{
+    const u64 h = pso_rec_hash(r);
+    AcquireSRWLockExclusive(&s_psow_lock);
+    PsoWarm* e = psow_slot(r, h, 1);
+    const int fresh = e && !e->state;
+    if (fresh) e->state = 1;
+    ReleaseSRWLockExclusive(&s_psow_lock);
+    if (!fresh) return 0;
+    if (s_psow_nrec == s_psow_cap) {
+        const u32 nc = s_psow_cap ? s_psow_cap * 2 : 1024;
+        PsoRec* q = (PsoRec*)realloc(s_psow_recs, (size_t)nc * sizeof(PsoRec));
+        if (!q) return -1;
+        s_psow_recs = q; s_psow_cap = nc;
+    }
+    s_psow_recs[s_psow_nrec++] = *r;
+    return 1;
+}
+/* PORT_SHADER_SEED (default on; nothing happens without the file): the shared shader list's records for this
+ * program and these device caps join the manifest's, after them. */
+static void psol_seed_load(void)
+{
+    if (!port_native_parse_bool(getenv("PORT_SHADER_SEED"), 1)) return;
+    FILE* f = fopen(PSOL_SEED_PATH, "rb");
+    if (!f) return;
+    const char* prog = psol_prog();
+    const u8 caps = psom_caps();
+    const u32 first = s_psow_nrec;
+    char ln[512], pg[8], lv[40]; u8 cp; PsoRec r;
+    int hdr = 0;
+    u32 mine = 0, added = 0, known = 0, other_caps = 0, bad = 0;
+    while (fgets(ln, sizeof ln, f)) {
+        const char* s = ln;
+        while (*s == ' ' || *s == '\t') s++;
+        if (!*s || *s == '\r' || *s == '\n' || *s == '#') continue;
+        if (!hdr) { if (strncmp(s, PSOL_HEADER, sizeof PSOL_HEADER - 1)) break; hdr = 1; continue; }
+        if (!psol_parse(s, pg, lv, &cp, &r)) { bad++; continue; }
+        if (strcmp(pg, prog)) continue;
+        mine++;
+        if (cp != caps) { other_caps++; continue; }
+        const int a = psow_list_add(&r);
+        if (a < 0) break;
+        if (a) added++; else known++;
+    }
+    fclose(f);
+    if (!hdr) { fprintf(stderr, "[shaders] shared shader list %s has a different format: not used%c", PSOL_SEED_PATH, 10); return; }
+    if (added) { s_psow_seed0 = first; s_psow_seed_n = added; }
+    fprintf(stderr, "[shaders] shared shader list (%s, PORT_SHADER_SEED): %u pipelines for this program, %u added to the"
+                    " start-up build, %u already known, %u for other GPU features (skipped)%s%c",
+            PSOL_SEED_PATH, mine, added, known, other_caps, bad ? ", some lines unreadable" : "", 10);
+}
 static void psow_start_ex(int boot)
 {
     static volatile LONG started = 0;
     if (started || InterlockedCompareExchange(&started, 1, 0) != 0) return;
     if (!pso_manifest_on()) return;
+    u32 dup = 0;
+    int listed = 0;   /* the manifest was read (even an empty one) */
     FILE* f = fopen(psom_path(), "rb");
-    if (!f) { fprintf(stderr, "[PSOWARM] no pipeline manifest yet (%s): recording one%c", psom_path(), 10); return; }
-    u8 hdr[8], want[8]; u32 cap = 0, dup = 0;
-    psom_header(want);
-    const int hc = fread(hdr, 1, 8, f) == 8 ? rsx_psom_hdr_check(hdr, want) : -1;
-    if (hc == 1) {
-        fclose(f);
-        fprintf(stderr, "[PSOWARM] %s was built for other device caps (0x%02X, now 0x%02X): discarded, recording a new one%c",
-                psom_path(), hdr[7], want[7], 10);
-        remove(psom_path());
-        return;
-    }
-    if (hc == 0) {
-        PsoRec r;
-        while (fread(&r, sizeof r, 1, f) == 1) {
-            const u64 h = pso_rec_hash(&r);
-            AcquireSRWLockExclusive(&s_psow_lock);
-            PsoWarm* e = psow_slot(&r, h, 1);
-            const int fresh = e && !e->state;
-            if (fresh) e->state = 1;
-            ReleaseSRWLockExclusive(&s_psow_lock);
-            if (!fresh) { dup++; continue; }
-            if (s_psow_nrec == cap) {
-                const u32 nc = cap ? cap * 2 : 1024;
-                PsoRec* q = (PsoRec*)realloc(s_psow_recs, (size_t)nc * sizeof(PsoRec));
-                if (!q) break;
-                s_psow_recs = q; cap = nc;
-            }
-            s_psow_recs[s_psow_nrec++] = r;
+    if (!f) fprintf(stderr, "[PSOWARM] no pipeline manifest yet (%s): recording one%c", psom_path(), 10);
+    else {
+        u8 hdr[8], want[8];
+        psom_header(want);
+        const int hc = fread(hdr, 1, 8, f) == 8 ? rsx_psom_hdr_check(hdr, want) : -1;
+        if (hc == 1) {
+            fclose(f);
+            fprintf(stderr, "[PSOWARM] %s was built for other device caps (0x%02X, now 0x%02X): discarded, recording a new one%c",
+                    psom_path(), hdr[7], want[7], 10);
+            remove(psom_path());
+        } else {
+            listed = 1;
+            if (hc == 0) {
+                PsoRec r;
+                while (fread(&r, sizeof r, 1, f) == 1) {
+                    const int a = psow_list_add(&r);
+                    if (a < 0) break;
+                    if (!a) dup++;
+                }
+            } else fprintf(stderr, "[PSOWARM] %s has a different format: not used%c", psom_path(), 10);
+            fclose(f);
         }
-    } else fprintf(stderr, "[PSOWARM] %s has a different format: not used%c", psom_path(), 10);
-    fclose(f);
+    }
+    psol_seed_load();
+    if (!listed && !s_psow_nrec) return;
     if (boot && s_psow_nrec) {
         psow_boot_build();
         return;
@@ -7362,6 +7609,7 @@ static void psow_boot_build(void)
  * saved with nothing being stored into it */
 static void psow_quit_stop(void)
 {
+    rsx_shader_record_flush();   /* PORT_SHADER_RECORD: the last level's [shaderrec] line */
     InterlockedExchange(&s_psow_skip, 2);
     const ULONGLONG t0 = GetTickCount64();
     while (s_psow_live > 0 && GetTickCount64() - t0 < 3000) Sleep(10);
@@ -7543,6 +7791,7 @@ static DWORD WINAPI psoa_worker(LPVOID unused)
             InterlockedIncrement(&s_psoa_built);
             InterlockedIncrement(&s_pso_new);
             if (j.is_new) { AcquireSRWLockExclusive(&s_psom_wlock); psom_append(&j.rec); ReleaseSRWLockExclusive(&s_psom_wlock); }
+            psor_record(&j.rec);
         } else {
             InterlockedIncrement(&s_psoa_fail);
             static volatile LONG nf = 0;
@@ -8200,7 +8449,8 @@ have_ps:;
       QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf);
       s_pso_ms += (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
       InterlockedIncrement(&s_pso_new);
-      if (rec_ok && rec_new && SUCCEEDED(hr) && pso) { AcquireSRWLockExclusive(&s_psom_wlock); psom_append(&rec); ReleaseSRWLockExclusive(&s_psom_wlock); } }
+      if (rec_ok && rec_new && SUCCEEDED(hr) && pso) { AcquireSRWLockExclusive(&s_psom_wlock); psom_append(&rec); ReleaseSRWLockExclusive(&s_psom_wlock); }
+      if (rec_ok && SUCCEEDED(hr) && pso) psor_record(&rec); }
     pb->lpVtbl->Release(pb);
     if (FAILED(hr)) {
         static int _e3=0; if (PS3_LOG_FIRST(_e3, 16)) printf("[FP] PSO FAIL (fp=0x%08X, 0x%08lX)\n", fp_addr, hr);
@@ -14583,6 +14833,7 @@ static void d3d12_present(void* ud, u32 buffer_id)
         printf("[PRESENT] draws=%u clears_since_last=%u\n",
                T_DRAWCNT, s_dbg_clears_since_present);
     s_dbg_clears_since_present = 0;
+    if (psor_on()) psor_tick();   /* PORT_SHADER_RECORD: per-level lines */
 
     /* An accumulated batch with draws but NONE targeting a display buffer is
      * offscreen pass work only (demosaic flips once per effect pass): showing

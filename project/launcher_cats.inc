@@ -18,7 +18,7 @@ static const CatGroup g_cat[] = {
     { P_GRAPHICS, "ACCESSIBILITY",                "colorblind", nullptr },
     { P_UPSCALE,  "ANTI-ALIASING AND UPSCALING",  "fsr upscale dlsspreset sharpen fsr_sharp objmv", nullptr },
     { P_UPSCALE,  "FRAME GENERATION AND LATENCY", "dlss_fg fg_backend reflex latency", nullptr },
-    { P_PERF,     "SHADER CACHE",                 "precompile shaderthreads psolibkeep", nullptr },
+    { P_PERF,     "SHADER CACHE",                 "precompile shaderseed shaderthreads psolibkeep", nullptr },
     { P_PERF,     "RENDERER (EXPERIMENTAL)",      "barrierbatch gpuupload psomemo presentnoclear fsrfastmatch rtvtxfast", nullptr },
     { P_CONTROLS, "MOUSE",                        "@mouse msensy adssens aimhold aimassist grab_mouse crosshair xhair_color xhair_size", nullptr },
     { P_CONTROLS, "CONTROLLER",                   "@padint deadzone curve padbackend padglyphs nswap lightbar "
@@ -39,9 +39,9 @@ static const CatGroup g_cat[] = {
     { P_UI,       "OVERLAYS",                     "overlay overlay_pos ovgraph uiscale benchkey", nullptr },
     { P_UI,       "PHOTO MODE AND DISCORD",       "photo discord", nullptr },
     { P_ADVANCED, "TESTING (NEW FIXES)",          "t_surfindex t_spinrelax t_wccopycb t_srvcache t_shadowtaps hudfix t_hudedges t_scriptwalk t_kbmdrivefix t_dualpistolrmb t_dualpistolslot t_audiospu t_pmstub t_fghudlost "
-                                                  "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude t_blitwait t_statspause t_fsprefetch t_icallcache cheat_unlock",
-      "Untested fixes in this build, all On (Unlock all extras is a cheat, Off). If something breaks, set its row Off "
-      "and report which." },
+                                                  "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude t_blitwait t_statspause t_fsprefetch t_icallcache t_shaderrec cheat_unlock",
+      "Untested fixes in this build, all On (Unlock all extras is a cheat and Record shaders is for building the shared "
+      "shader list, both Off). If something breaks, set its row Off and report which." },
     { P_ADVANCED, "TESTING (DIAGNOSTIC LOGS)",    "t_frametime t_statslog t_hitchlog t_hitchimports t_fgdiag t_rtvtxdbg t_recprof t_mtreplayab t_spujobs t_pmstublog",
       "Logs for bug reports, all Off. Turn one on only for a test run; they are written to the logs folder." },
     { P_ADVANCED, "START-UP AND QUITTING",        "skipintro quit", nullptr },
