@@ -2889,9 +2889,6 @@ static void present_draw_frame(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D
     s_sc_rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_sc_rtv_heap, &rtv);
     rtv.ptr += (SIZE_T)bi * s_sc_rtv_inc;
     static const float black[4] = {0, 0, 0, 1};
-    cl->lpVtbl->ClearRenderTargetView(cl, rtv, black, 0, NULL);
-    cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
-
     /* letterbox / pillarbox to the guest frame's aspect -- widened by RFOM_ASPECT
      * (project/stubs.cpp) while the game renders through a Hor+ camera */
     float ga = (float)s_d3d.width / (float)s_d3d.height;
@@ -2901,6 +2898,15 @@ static void present_draw_frame(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D
     if (sa > ga) { vp.Height = (float)s_sc_h; vp.Width = (float)s_sc_h * ga; vp.TopLeftX = ((float)s_sc_w - vp.Width) * 0.5f; }
     else         { vp.Width = (float)s_sc_w; vp.Height = (float)s_sc_w / ga; vp.TopLeftY = ((float)s_sc_h - vp.Height) * 0.5f; }
     vp.MaxDepth = 1.0f;
+    /* RSX_PRESENT_NOCLEAR=1: no black clear when the frame's viewport covers the whole swap-chain buffer
+     * (no letterbox bars): the opaque full-screen blit below writes every pixel anyway. */
+    { static int nc = -1;
+      if (nc < 0) { const char* e = getenv("RSX_PRESENT_NOCLEAR"); nc = e ? atoi(e) : 0; }
+      if (!(nc && vp.TopLeftX <= 0.0f && vp.TopLeftY <= 0.0f &&
+            vp.Width >= (float)s_sc_w && vp.Height >= (float)s_sc_h))
+          cl->lpVtbl->ClearRenderTargetView(cl, rtv, black, 0, NULL); }
+    cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
+
     D3D12_RECT sc = {0, 0, (LONG)s_sc_w, (LONG)s_sc_h};
     cl->lpVtbl->RSSetViewports(cl, 1, &vp);
     cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
