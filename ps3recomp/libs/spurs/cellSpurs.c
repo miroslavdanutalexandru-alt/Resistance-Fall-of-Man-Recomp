@@ -2253,6 +2253,51 @@ static void spurs_wstats_report(struct SpursInst* si)
     }
     fprintf(stderr, "[wstats] 5 s:%s%c", buf, 10);
 }
+/* Resistance port: audio lane boost. Fall of Man's sound is mixed in two
+ * halves: the SCREAM synth tick on a PPU thread (host HIGHEST) kicks its SPU
+ * sound list (wid 5, SPU 2 only) and mixes the next cellAudio blocks only once
+ * that list has finished, every 16.7 ms. The SPURS lanes run at normal
+ * priority; on a 4-core / 8-thread CPU running flat out (~30 fps) about ten
+ * busy normal threads share 8 CPUs, the lane holding the sound list is
+ * preempted for whole Windows time slices, the list misses tick after tick,
+ * the ~37 ms the game keeps queued runs out and the sound cuts out (the
+ * adaptive host buffer rising to its limit does not help: the samples were
+ * never made). The lane is raised while it runs the sound workload and put
+ * back for every other list. PORT_AUDIO_SPU_BOOST: 1 (default) = above
+ * normal, 2 = highest, 0 = off; PORT_AUDIO_SPU_WID picks the workload. */
+#define SPURS_LANE_PRIO_UNSET 0x7FFF
+static void spurs_audio_lane_prio(int* cur, u32 wid)
+{
+#ifdef _WIN32
+    static int lvl = -1, awid = 5;
+    if (lvl < 0) {
+        const char* e = getenv("PORT_AUDIO_SPU_BOOST");
+        int v = e && *e ? atoi(e) : 1;
+        const char* w = getenv("PORT_AUDIO_SPU_WID");
+        if (w && *w) awid = atoi(w);
+        extern int ps3_host_prio_boost(void);
+        if (!ps3_host_prio_boost()) v = 0;
+        lvl = v <= 0 ? 0 : v >= 2 ? 2 : 1;
+        fprintf(stderr, "[audio] sound SPU lane boost: %s (wid %d; PORT_AUDIO_SPU_BOOST)%c",
+                lvl == 2 ? "highest" : lvl == 1 ? "above normal" : "off", awid, 10);
+    }
+    if (!lvl) return;
+    const int want = (int)wid == awid
+        ? (lvl == 2 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL)
+        : SPURS_LANE_PRIO_UNSET;
+    if (*cur == SPURS_LANE_PRIO_UNSET) {
+        if (want == SPURS_LANE_PRIO_UNSET) return;
+        const int base = GetThreadPriority(GetCurrentThread());
+        if (base == THREAD_PRIORITY_ERROR_RETURN || base >= want) return;
+        if (SetThreadPriority(GetCurrentThread(), want)) *cur = base;   /* *cur holds the lane's own level */
+    } else if (want == SPURS_LANE_PRIO_UNSET) {
+        SetThreadPriority(GetCurrentThread(), *cur);
+        *cur = SPURS_LANE_PRIO_UNSET;
+    }
+#else
+    (void)cur; (void)wid;
+#endif
+}
 static DWORD WINAPI spurs_pm_worker(LPVOID p)
 {
     struct SpursPmSlot* slot = (struct SpursPmSlot*)p;
@@ -2261,6 +2306,7 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
 #ifdef _WIN32
     { ULONG g = 256 * 1024; SetThreadStackGuarantee(&g); }
 #endif
+    int lane_prio = SPURS_LANE_PRIO_UNSET;
     AcquireSRWLockExclusive(&si->lock);
     for (;;) {
         while (!slot->busy && !si->stopping)
@@ -2276,6 +2322,7 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
         LARGE_INTEGER ws0; ws0.QuadPart = 0; if (ws_on) QueryPerformanceCounter(&ws0);
         if (ws_on) { const LONG a = (LONG)si->active[slot->wid & 15];   /* lanes on this workload right now */
           LONG o = s_ws_maxc[slot->wid & 15]; while (a > o && InterlockedCompareExchange(&s_ws_maxc[slot->wid & 15], a, o) != o) o = s_ws_maxc[slot->wid & 15]; }
+        spurs_audio_lane_prio(&lane_prio, slot->wid);
         spu_run_policy_module(slot->fn, slot->image_id, slot->pm, slot->pm_size,
                               slot->data, slot->wid, slot->ea, slot->run_spu);
         slot->poll_mark = 0;

@@ -261,6 +261,12 @@ static void lx_register()
            "they are the game's own gas and brake buttons). With crouch set to toggle, reverse can't stick. On foot, "
            "turrets, gunner seats and controllers are unchanged. Off: the old mapping (W pressed R2, which is not gas).",
            "RFOM_KBM_DRIVE_FIX", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_audiospu", "Sound cut-outs at low fps fix",
+           "Fixes the sound breaking up when the frame rate is low (around 30 fps), mostly on 4-core CPUs. The game's "
+           "sound is made partly on an SPU; that SPU's thread now gets a higher Windows priority while it makes sound, "
+           "so busy game threads can no longer hold it back until the sound runs out. Stronger: highest priority. "
+           "Off: as before.",
+           "PORT_AUDIO_SPU_BOOST", { {"On", "1"}, {"Off", "0"}, {"Stronger", "2"} });
     lx_add(6, "t_pmstub", "Stalker stutter fix (physics worker repair)",
            "Fixes the heavy stutter at the first Stalker (about one frame every 2 seconds): a broken helper in the SPU "
            "job manager stopped a physics worker for good, so every physics batch waited 2 seconds. The helper is "
