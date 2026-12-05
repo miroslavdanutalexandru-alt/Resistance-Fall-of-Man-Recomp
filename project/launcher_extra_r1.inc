@@ -256,6 +256,11 @@ static void lx_register()
            "mouse direction auto-detect no longer flips the mouse axes at level starts. Controllers are unchanged. "
            "Off: as before.",
            "RFOM_SCRIPT_WALK_FIX", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_scriptturn", "Scripted walk fix (turns)",
+           "Level-opening walks (worst in Bracknell) no longer steer Hale into walls: the recording expects aim assist on, "
+           "which also sets how fast Hale turns, so it is held on while the recording plays and put back afterwards. "
+           "Off: as before.",
+           "RFOM_SCRIPT_TURN_FIX", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_kbmdrivefix", "Jeep keyboard fix",
            "Lynx driver seat with the keyboard: W = gas, S = brake / reverse, A / D steer (Space and C still work: "
            "they are the game's own gas and brake buttons). With crouch set to toggle, reverse can't stick. On foot, "
