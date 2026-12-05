@@ -327,6 +327,11 @@ static void lx_register()
            "Log. Every 5 s writes how long the renderer thread spends recording each draw, step by step, to "
            "logs\\run.log. For performance reports. Off: nothing written.",
            "RSX_RECPROF", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_mtreplayab", "Multi-threaded recording A/B log",
+           "Log, needs RSX_MT_REPLAY=1. Large batches alternate one command list and multi-threaded recording "
+           "(blocks of 30), and every 5 s the renderer thread's time for each is written to logs\\run.log. "
+           "The picture is the same either way. Off: nothing written.",
+           "RSX_MT_REPLAY_AB", { {"Off", ""}, {"On", "30"} });
     lx_add(6, "t_spujobs", "SPU job timing log",
            "Log. Every 5 s writes each SPU job's runs per second, time per run and CPU share to logs\\run.log. For "
            "performance reports. Off: nothing written.",
