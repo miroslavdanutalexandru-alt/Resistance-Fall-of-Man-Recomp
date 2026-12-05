@@ -2039,6 +2039,7 @@ static int ml_coop_owner(uint32_t player, float rp, float ry)
  * as soon as assist should be on again. */
 extern "C" volatile int g_rfom_input_kbm;   /* cellPad.c: port 0 is the keyboard */
 static volatile int s_aa_mode = -2;   /* -2 not read yet, -1 auto, 0 off, 1 on */
+static int s_seq_aa_was = -1;   /* RFOM_SCRIPT_TURN_FIX: options byte +0x74 when the last recorded walk began */
 static int aim_assist_parse(const char* e)
 {
     if (!e || !*e || !_stricmp(e, "auto")) return -1;
@@ -2081,6 +2082,33 @@ static void aim_assist_apply(uint32_t player)
     if (!ctrl || ctrl >= 0xF0000000u) return;
     const uint32_t opts = vm_read32(ctrl + 0x1AC0);
     if (!opts || opts >= 0xF0000000u) return;
+    /* RFOM_SCRIPT_TURN_FIX: the recorded walks (sequence state 1, player word
+     * +0x3F04) replay a pad recorded with this byte on. The on-foot turn code
+     * (func_0029ADF8, state 0 at 0x29B068 / 0x29B10C) picks its look-rate curve
+     * from it, also while a sequence plays (it only pins the sensitivity to 1.0
+     * then): on = 50..150 deg/s yaw, 0 = 50..360. With it off (auto with
+     * keyboard & mouse, or off in the options) every recorded turn came out up
+     * to 2.4x too far and Hale walked into walls (Bracknell). Held on while the
+     * recording plays, then put back. RFOM_SCRIPT_TURN_FIX=0 = as before. */
+    {
+        static int en = -1;
+        if (en < 0) { const char* e = getenv("RFOM_SCRIPT_TURN_FIX"); en = (e && atoi(e) == 0) ? 0 : 1; }
+        static struct { uint32_t ea; uint8_t v; } held[4];
+        int k = 0;
+        while (k < 4 && held[k].ea != opts) k++;
+        if (en && vm_read32(player + 0x3F04) == 1) {
+            const uint8_t cur = vm_read8(opts + 0x74);
+            if (k == 4) {
+                for (k = 0; k < 4 && held[k].ea; k++) {}
+                if (k == 4) k = 0;
+                held[k].ea = opts; held[k].v = cur;
+                s_seq_aa_was = cur;
+            }
+            if (!cur) vm_write8(opts + 0x74, 1);
+            return;
+        }
+        if (k < 4) { vm_write8(opts + 0x74, held[k].v); held[k].ea = 0; }
+    }
     int off = mode != 1;
     if (mode < 0) {
         const int kbm = g_rfom_input_kbm != 0 || GetTickCount64() - g_ml_kbm_ms < 500;
@@ -2168,7 +2196,11 @@ extern "C" void rfom_mouselook_pre(uint32_t player)
     { static int en = -1; if (en < 0) { const char* e = getenv("RFOM_SCRIPT30"); en = e ? atoi(e) : 1; }
       const int sc = en && player && vm_read8(player + 0x3F07) == 1;
       if (sc != g_rfom_scripted) { g_rfom_scripted = sc; static int n = 0;
-          if (n++ < 40) fprintf(stderr, "[script] player sequence %s%s\n", sc ? "started: 30 fps pacing" : "ended: full frame rate", ""); } }
+          /* the game clock's step min / max (0x10330B44 / 48) and the turn-curve byte, as evidence */
+          if (n++ < 40) fprintf(stderr, "[script] player sequence %s (game step min %.4f max %.4f, turn byte was %d)\n",
+                                sc ? "started: 30 fps pacing" : "ended: full frame rate",
+                                (double)ml_rdf(0x10330B44u), (double)ml_rdf(0x10330B48u), s_seq_aa_was);
+          if (!sc) s_seq_aa_was = -1; } }
     g_rfom_space_start = 0;   /* v160v: in play */
     g_rfom_play_ms = GetTickCount64();   /* v162: in-game menu mode is off while this is fresh */
     { g_rfom_play_frames = g_rfom_play_frames + 1; }   /* cellPad.c zoom hold: frames in play */
