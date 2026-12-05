@@ -333,6 +333,11 @@ static void lx_register()
            "Log. Every 5 s writes how long the renderer thread spends recording each draw, step by step, to "
            "logs\\run.log. For performance reports. Off: nothing written.",
            "RSX_RECPROF", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_mtreplayab", "Multi-threaded recording A/B log",
+           "Log, needs RSX_MT_REPLAY=1. Large batches alternate one command list and multi-threaded recording "
+           "(blocks of 30), and every 5 s the renderer thread's time for each is written to logs\\run.log. "
+           "The picture is the same either way. Off: nothing written.",
+           "RSX_MT_REPLAY_AB", { {"Off", ""}, {"On", "30"} });
     lx_add(6, "t_spujobs", "SPU job timing log",
            "Log. Every 5 s writes each SPU job's runs per second, time per run and CPU share to logs\\run.log. For "
            "performance reports. Off: nothing written.",
@@ -474,6 +479,13 @@ static void lx_register()
            "does not fill it). On skips that when the picture fills the whole window, because the frame covers every "
            "pixel anyway; with bars it still clears. The picture cannot change; the saving is very small. Off: always clear.",
            "RSX_PRESENT_NOCLEAR", { {"Off", ""}, {"On", "1"} });
+    lx_add(3, "fsrfastmatch", "Faster DLSS / FSR motion matching",
+           "Experimental. With DLSS or FSR the renderer pairs every draw with the same object in the previous frame "
+           "to compute motion (about 1-2 ms a frame). On reuses the result of the draw before when the constants are "
+           "the same and fetches the candidates ahead of time; the motion vectors are exactly the same, so the picture "
+           "cannot change. Check runs the old code next to the new one and writes any difference and the time of each "
+           "to logs\\run.log. First test: identical, but only about 1% faster. Off: as before.",
+           "RSX_FSR_FASTMATCH", { {"Off", ""}, {"On", "1"}, {"Check", "2"} });
     // PC extras (ps3emu/port_pc_extras.h; cellPad.c, cellAudio.c, rfom_pcfeat.cpp); also F10 > More PC Options
     lx_add(2, "rumble", "Vibration", "Controller rumble strength (also in game: F10 \xE2\x80\xBA More PC Options).",
            "PAD_RUMBLE", { {"100%", ""}, {"75%", "75"}, {"50%", "50"}, {"25%", "25"}, {"Off", "0"} });

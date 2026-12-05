@@ -19,7 +19,7 @@ static const CatGroup g_cat[] = {
     { P_UPSCALE,  "ANTI-ALIASING AND UPSCALING",  "fsr upscale dlsspreset sharpen fsr_sharp objmv", nullptr },
     { P_UPSCALE,  "FRAME GENERATION AND LATENCY", "dlss_fg fg_backend reflex latency", nullptr },
     { P_PERF,     "SHADER CACHE",                 "precompile shaderthreads psolibkeep", nullptr },
-    { P_PERF,     "RENDERER (EXPERIMENTAL)",      "barrierbatch gpuupload psomemo presentnoclear", nullptr },
+    { P_PERF,     "RENDERER (EXPERIMENTAL)",      "barrierbatch gpuupload psomemo presentnoclear fsrfastmatch", nullptr },
     { P_CONTROLS, "MOUSE",                        "@mouse msensy adssens aimhold aimassist grab_mouse crosshair xhair_color xhair_size", nullptr },
     { P_CONTROLS, "CONTROLLER",                   "@padint deadzone curve padbackend padglyphs nswap lightbar "
                                                   "pad_disconnect_pause pad_southpaw p1pad rumble enterbtn padbg outerdz antidz trigdz turnboost modernaim moderncurve moderndz crouchmode",
@@ -42,7 +42,7 @@ static const CatGroup g_cat[] = {
                                                   "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude t_blitwait t_statspause t_fsprefetch cheat_unlock",
       "Untested fixes in this build, all On (Unlock all extras is a cheat, Off). If something breaks, set its row Off "
       "and report which." },
-    { P_ADVANCED, "TESTING (DIAGNOSTIC LOGS)",    "t_frametime t_statslog t_hitchlog t_fgdiag t_rtvtxdbg t_recprof t_spujobs t_pmstublog",
+    { P_ADVANCED, "TESTING (DIAGNOSTIC LOGS)",    "t_frametime t_statslog t_hitchlog t_fgdiag t_rtvtxdbg t_recprof t_mtreplayab t_spujobs t_pmstublog",
       "Logs for bug reports, all Off. Turn one on only for a test run; they are written to the logs folder." },
     { P_ADVANCED, "START-UP AND QUITTING",        "skipintro quit", nullptr },
     { P_ADVANCED, "GAMEPLAY",                     "gore dyndiff", nullptr },

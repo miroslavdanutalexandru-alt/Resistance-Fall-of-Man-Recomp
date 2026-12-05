@@ -12173,13 +12173,50 @@ static void mtrp_fatal(void* ctx, const char* why)
     fflush(stdout); fflush(stderr);
     abort();
 }
+/* RSX_MT_REPLAY_AB=<N> (measurement, off by default; needs RSX_MT_REPLAY=1): blocks of N eligible batches
+ * alternate one command list and the worker lists; every 5 s one "[mtreplay-ab]" line with the render
+ * thread's time per batch and per draw from the list reset to the submit, for each. */
+static int s_mtrp_ab = -1, s_mtrp_ab_mode = -1;
+static u64 s_mtrp_ab_t0, s_mtrp_ab_cyc[2], s_mtrp_ab_n[2], s_mtrp_ab_draws[2], s_mtrp_ab_elig;
+static void mtrp_ab_end(void)
+{
+    if (s_mtrp_ab_mode < 0) return;
+    const int m = s_mtrp_ab_mode; s_mtrp_ab_mode = -1;
+    s_mtrp_ab_cyc[m] += __rdtsc() - s_mtrp_ab_t0; s_mtrp_ab_n[m]++;
+    static double q0; static u64 c0;
+    const double qn = perf_now(); const u64 cn = __rdtsc();
+    if (q0 == 0.0) { q0 = qn; c0 = cn; return; }
+    if (qn - q0 < 5.0) return;
+    const double tpms = (double)(cn - c0) / ((qn - q0) * 1000.0);
+    double ms[2], us[2];
+    for (int k = 0; k < 2; k++) {
+        ms[k] = s_mtrp_ab_n[k] ? (double)s_mtrp_ab_cyc[k] / tpms / (double)s_mtrp_ab_n[k] : 0.0;
+        us[k] = s_mtrp_ab_draws[k] ? (double)s_mtrp_ab_cyc[k] / tpms * 1000.0 / (double)s_mtrp_ab_draws[k] : 0.0;
+    }
+    fprintf(stderr, "[mtreplay-ab] %.1f s: one list %llu batches, %.0f draws/batch, %.3f ms/batch, %.3f us/draw | worker lists %llu batches,"
+                    " %.0f draws/batch, %.3f ms/batch, %.3f us/draw%c", qn - q0,
+            (unsigned long long)s_mtrp_ab_n[0], s_mtrp_ab_n[0] ? (double)s_mtrp_ab_draws[0] / (double)s_mtrp_ab_n[0] : 0.0, ms[0], us[0],
+            (unsigned long long)s_mtrp_ab_n[1], s_mtrp_ab_n[1] ? (double)s_mtrp_ab_draws[1] / (double)s_mtrp_ab_n[1] : 0.0, ms[1], us[1], 10);
+    memset(s_mtrp_ab_cyc, 0, sizeof s_mtrp_ab_cyc); memset(s_mtrp_ab_n, 0, sizeof s_mtrp_ab_n); memset(s_mtrp_ab_draws, 0, sizeof s_mtrp_ab_draws);
+    q0 = qn; c0 = cn;
+}
 /* render_frame_impl, after the batch's list was reset */
 static void mtrp_frame_begin(u32 slot)
 {
     static int on = -1, failed = 0;
-    s_mtrp_frame = 0;
+    s_mtrp_frame = 0; s_mtrp_ab_mode = -1;
     if (on < 0) on = rsx_mtr_replay_env();
     if (!on || failed || !rsx_mtr_on() || !rsx_mtr_workers() || T_DRAWCNT < mtrp_min_draws()) return;
+    if (s_mtrp_ab < 0) {
+        const char* e = getenv("RSX_MT_REPLAY_AB"); s_mtrp_ab = e && *e ? atoi(e) : 0;
+        if (s_mtrp_ab < 0) s_mtrp_ab = 0;
+        if (s_mtrp_ab) fprintf(stderr, "[mtreplay-ab] on: blocks of %d batches alternate one list / worker lists (RSX_MT_REPLAY_AB)%c", s_mtrp_ab, 10);
+    }
+    if (s_mtrp_ab) {
+        s_mtrp_ab_mode = (int)((s_mtrp_ab_elig++ / (u64)s_mtrp_ab) & 1u);
+        s_mtrp_ab_t0 = __rdtsc(); s_mtrp_ab_draws[s_mtrp_ab_mode] += T_DRAWCNT;
+        if (!s_mtrp_ab_mode) return;
+    }
     if (!s_mtrp) {
         s_mtrp = rsx_mtr_rp_create(s_d3d.device);
         if (!s_mtrp) { failed = 1; fprintf(stderr, "[native-hot] mt-replay: setup failed -- one command list%c", 10); return; }
@@ -14105,6 +14142,7 @@ skip_dump_consider: ;
         s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, cmd_lists);
     }
     s_submit_no++;
+    mtrp_ab_end();
 
     /* D3D12_IQ=1: drain the debug layer's message queue after submitting the
      * frame. The legacy (is_vp=0) DrawInstanced path silently produced ZERO
