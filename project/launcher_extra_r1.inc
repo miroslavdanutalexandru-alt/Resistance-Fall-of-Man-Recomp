@@ -267,6 +267,12 @@ static void lx_register()
            "the middle button still works too). Every other weapon keeps right click as it is (zoom). Controllers are "
            "unchanged. Off: right click zooms with the Reapers too, the left gun is on the middle button.",
            "RFOM_KBM_DUAL_PISTOL_RMB", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_audiospu", "Sound cut-outs at low fps fix",
+           "Fixes the sound breaking up when the frame rate is low (around 30 fps), mostly on 4-core CPUs. The game's "
+           "sound is made partly on an SPU; that SPU's thread now gets a higher Windows priority while it makes sound, "
+           "so busy game threads can no longer hold it back until the sound runs out. Stronger: highest priority. "
+           "Off: as before.",
+           "PORT_AUDIO_SPU_BOOST", { {"On", "1"}, {"Off", "0"}, {"Stronger", "2"} });
     lx_add(6, "t_pmstub", "Stalker stutter fix (physics worker repair)",
            "Fixes the heavy stutter at the first Stalker (about one frame every 2 seconds): a broken helper in the SPU "
            "job manager stopped a physics worker for good, so every physics batch waited 2 seconds. The helper is "
