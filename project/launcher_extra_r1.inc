@@ -256,6 +256,11 @@ static void lx_register()
            "mouse direction auto-detect no longer flips the mouse axes at level starts. Controllers are unchanged. "
            "Off: as before.",
            "RFOM_SCRIPT_WALK_FIX", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_scriptstep", "Scripted walk fix (path)",
+           "When a level opens with Hale walking on his own (e.g. Bracknell), each frame of that walk moves him by "
+           "exactly the 1/30 s it had on the PS3, so he stays on his path instead of drifting into walls after "
+           "loading or shader hitches. Normal play is unchanged. Off: as before.",
+           "RFOM_SCRIPT_FIXED_STEP", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_kbmdrivefix", "Jeep keyboard fix",
            "Lynx driver seat with the keyboard: W = gas, S = brake / reverse, A / D steer (Space and C still work: "
            "they are the game's own gas and brake buttons). With crouch set to toggle, reverse can't stick. On foot, "
