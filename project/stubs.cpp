@@ -497,30 +497,11 @@ static volatile int g_rfom_scripted;
 /* rsx_d3d12_backend.c pacing_apply: the fixed-refresh step-down ignores these 30 fps frames */
 extern "C" int rfom_pacing_hold(void) { return g_rfom_scripted; }
 extern "C" volatile unsigned long long g_rfom_play_ms;
-/* The sequence (func_002AC0CC state 1) replays a recorded pad, one record per
- * frame (func_00291F9C: record [seq+0xC0] + [seq+0xD4] * [seq+0xE4], then
- * ++[seq+0xD4]), and the moves are integrated with the game clock's step
- * (func_001EAA40: real time clamped to [min, max]). The PS3 ran a 33 fps cap
- * with a 1/30 min step, so every recorded frame got exactly 1/30 s. The 30 fps
- * pacing here only gives "at least 1/30": each frame that came in late (frame
- * jitter, and the streaming / shader hitches of a level start, where these
- * sequences begin) stretched that frame's recorded walk / turn, and the error
- * added up -- Hale walked off the recorded path into walls (Bracknell).
- * While a sequence runs the step is now held at the game's own min (1/30).
- * RFOM_SCRIPT_FIXED_STEP=0 = as before. */
-static volatile float s_rf_game_min;   /* the game's own min step, as last passed to rfom_dt_min */
-static int rfom_script_fixed_step(void)
-{
-    static int en = -1;
-    if (en < 0) { const char* e = getenv("RFOM_SCRIPT_FIXED_STEP"); en = (e && atoi(e) == 0) ? 0 : 1; }
-    return en;
-}
 extern "C" double rfom_dt_min(uint32_t bits)
 {
     rfom_fps_init();
     float v; memcpy(&v, &bits, 4);
     if (s_rf_mode < 0 || !(v > 0.0f)) return (double)v;
-    s_rf_game_min = v;
     if (g_rfom_scripted) return (double)v;
     /* v174: menus over the game (pause, options) at 60 fps. At 165 the pause
      * menu's full-screen dimming layer was left out of some frames (the game's
@@ -537,11 +518,6 @@ extern "C" double rfom_dt_max(uint32_t bits)
     rfom_fps_init();
     float v; memcpy(&v, &bits, 4);
     if (s_rf_mode < 0 || !(v > 0.0f)) return (double)v;
-    if (g_rfom_scripted && rfom_script_fixed_step()) {
-        float m = s_rf_game_min;
-        if (!(m >= 1.0f / 61.0f && m <= 1.0f / 20.0f)) m = 1.0f / 30.0f;
-        return (double)(m < v ? m : v);
-    }
     return (double)(s_rf_max > v ? s_rf_max : v);
 }
 extern "C" double rfom_limit_factor(double f)
