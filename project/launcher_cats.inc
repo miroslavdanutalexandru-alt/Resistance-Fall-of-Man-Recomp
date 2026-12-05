@@ -38,7 +38,7 @@ static const CatGroup g_cat[] = {
     { P_UI,       "MOVIES",                       "cutscene_skip cutscene_skip_all skiphint", nullptr },
     { P_UI,       "OVERLAYS",                     "overlay overlay_pos ovgraph uiscale benchkey", nullptr },
     { P_UI,       "PHOTO MODE AND DISCORD",       "photo discord", nullptr },
-    { P_ADVANCED, "TESTING (NEW FIXES)",          "t_surfindex t_spinrelax t_wccopycb t_srvcache t_shadowtaps hudfix t_hudedges t_scriptwalk t_kbmdrivefix t_dualpistolrmb t_audiospu t_pmstub t_fghudlost "
+    { P_ADVANCED, "TESTING (NEW FIXES)",          "t_surfindex t_spinrelax t_wccopycb t_srvcache t_shadowtaps hudfix t_hudedges t_scriptwalk t_kbmdrivefix t_dualpistolrmb t_dualpistolslot t_audiospu t_pmstub t_fghudlost "
                                                   "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude t_blitwait t_statspause t_fsprefetch t_icallcache cheat_unlock",
       "Untested fixes in this build, all On (Unlock all extras is a cheat, Off). If something breaks, set its row Off "
       "and report which." },
