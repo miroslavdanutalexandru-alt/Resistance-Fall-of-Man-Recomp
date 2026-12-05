@@ -267,6 +267,10 @@ static void lx_register()
            "the middle button still works too). Every other weapon keeps right click as it is (zoom). Controllers are "
            "unchanged. Off: right click zooms with the Reapers too, the left gun is on the middle button.",
            "RFOM_KBM_DUAL_PISTOL_RMB", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_dualpistolslot", "Reapers right click: equipped-weapon check fix",
+           "Makes the Reapers right-click option above actually work: it now checks the weapon you are holding (before it "
+           "looked at a temporary weapon slot that is normally empty, so right click never switched to the left gun). "
+           "Off: the old check.", "RFOM_KBM_DUAL_PISTOL_SLOT", { {"On", ""}, {"Off", "0"} });
     lx_add(6, "t_audiospu", "Sound cut-outs at low fps fix",
            "Fixes the sound breaking up when the frame rate is low (around 30 fps), mostly on 4-core CPUs. The game's "
            "sound is made partly on an SPU; that SPU's thread now gets a higher Windows priority while it makes sound, "

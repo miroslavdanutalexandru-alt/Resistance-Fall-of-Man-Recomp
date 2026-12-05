@@ -2114,7 +2114,7 @@ static void aim_assist_apply(uint32_t player)
 }
 extern "C" void rfom_cheats_player(uint32_t player);   /* rfom_cheats.cpp */
 /* RFOM_KBM_DUAL_PISTOL_RMB (cellPad.c): note while the keyboard player holds
- * the Reapers. The held weapon is the moby behind the handle at [hero+0x608]
+ * the Reapers. The held weapon is the moby behind the handle at [hero+0x600]
  * (func_002964B8: index = low 16 bits into the moby array [[0x67C340]] of
  * 0x180-byte mobys, valid while moby+0x64 == handle). Its class (moby+0x52)
  * 0x784 / 0x788 is weapon type 11 in func_002660D8 -- the class of the York
@@ -2137,15 +2137,24 @@ static void dualpistol_watch(uint32_t hero)
             if (!oc || oc >= 0xF0000000u || vm_read32(oc + 0x1AC0) != opts) return;
         }
     }
-    const uint32_t h = vm_read32(hero + 0x608), idx = h & 0xFFFFu;
+    /* The equipped weapon is [hero+0x600] (the equip routine func_002984F8
+     * stores weapon moby+0x64 there); +0x608 is a temporary handle the game
+     * clears, so reading it alone never saw the Reapers (Alex 2026-12-05).
+     * RFOM_KBM_DUAL_PISTOL_SLOT=0 = the old +0x608-only read. */
+    static int slot = -1;
+    if (slot < 0) { const char* e = getenv("RFOM_KBM_DUAL_PISTOL_SLOT"); slot = (e && atoi(e) == 0) ? 0 : 1; }
     const uint32_t tbl = vm_read32(0x0067C340u);
-    if (!tbl || tbl >= 0xF0000000u || idx > vm_read32(tbl + 0x10)) return;
-    const uint32_t base = vm_read32(tbl);
+    if (!tbl || tbl >= 0xF0000000u) return;
+    const uint32_t base = vm_read32(tbl), cnt = vm_read32(tbl + 0x10);
     if (!base || base >= 0xF0000000u) return;
-    const uint32_t moby = base + idx * 0x180u;
-    if (vm_read32(moby + 0x64) != h) return;
-    const uint32_t cls = vm_read16(moby + 0x52);
-    if (cls == 0x784u || cls == 0x788u) g_rfom_dualpistol_ms = GetTickCount64();
+    for (int k = slot ? 0 : 1; k < 2; k++) {
+        const uint32_t h = vm_read32(hero + (k ? 0x608u : 0x600u)), idx = h & 0xFFFFu;
+        if (!h || idx > cnt) continue;
+        const uint32_t moby = base + idx * 0x180u;
+        if (vm_read32(moby + 0x64) != h) continue;
+        const uint32_t cls = vm_read16(moby + 0x52);
+        if (cls == 0x784u || cls == 0x788u) { g_rfom_dualpistol_ms = GetTickCount64(); return; }
+    }
 }
 extern "C" void rfom_mouselook_pre(uint32_t player)
 {
