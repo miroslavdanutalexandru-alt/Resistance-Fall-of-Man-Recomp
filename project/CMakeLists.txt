@@ -395,6 +395,13 @@ option(RFOM_PPU_FIXED "Lifted PPU code: constant VM bounds + preserve_most slow 
 if(RFOM_PPU_FIXED)
     set_source_files_properties(${RECOMP_SOURCES} PROPERTIES COMPILE_DEFINITIONS "PPU_FIXED_BOUNDS")
 endif()
+# R1 ppuhot (from R2 7280201 / R3 7fb459d): the hot VMX helpers (ppu_vmx.h) run as
+# SSE4.1/FMA vector code (ppu_vmx_sse.h, bit-exact: ps3recomp/runtime/ppu/tests/test_vmx_sse.c).
+# -DPORT_PPU_VMX_SSE=OFF keeps the scalar lane loops.
+option(PORT_PPU_VMX_SSE "Lifted PPU code: SSE versions of the hot VMX helpers" ON)
+if(NOT PORT_PPU_VMX_SSE)
+    set_property(SOURCE ${RECOMP_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS "PPU_VMX_SCALAR")
+endif()
 if(MSVC AND RFOM_PPU_V3)
     set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
         COMPILE_OPTIONS "/w;/bigobj;/clang:-O2;/clang:-march=x86-64-v3;/clang:-ffp-contract=off;/clang:-fno-math-errno")

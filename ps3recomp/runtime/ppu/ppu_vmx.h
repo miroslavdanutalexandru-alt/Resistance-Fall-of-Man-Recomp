@@ -349,4 +349,58 @@ VMX_INL uint32_t vmx_vcmpbfp(VMX_D, VMX_A, VMX_B) { VMX_ARGS_PREP; int inb = 1;
 #ifdef __cplusplus
 }
 #endif
+
+/* SSE4.1 versions of the hot helpers (ppu_vmx_sse.h), bit-exact with the ones
+ * above (tests/test_vmx_sse.c). PPU_VMX_SCALAR (CMake -DPORT_PPU_VMX_SSE=OFF)
+ * keeps the scalar loops; PPU_VMX_SSE_NO_REDIRECT defines both sets side by
+ * side (the equivalence test). */
+#if defined(__SSE4_1__) && !defined(PPU_VMX_SCALAR)
+#include "ppu_vmx_sse.h"
+#ifndef PPU_VMX_SSE_NO_REDIRECT
+#define vmx_vaddfp     vmx_sse_vaddfp
+#define vmx_vsubfp     vmx_sse_vsubfp
+#define vmx_vmaxfp     vmx_sse_vmaxfp
+#define vmx_vminfp     vmx_sse_vminfp
+#ifdef __FMA__
+#define vmx_vmaddfp    vmx_sse_vmaddfp
+#define vmx_vnmsubfp   vmx_sse_vnmsubfp
+#endif
+#define vmx_vrefp      vmx_sse_vrefp
+#define vmx_vrsqrtefp  vmx_sse_vrsqrtefp
+#define vmx_vrfin      vmx_sse_vrfin
+#define vmx_vrfiz      vmx_sse_vrfiz
+#define vmx_vrfip      vmx_sse_vrfip
+#define vmx_vrfim      vmx_sse_vrfim
+#define vmx_vcfux      vmx_sse_vcfux
+#define vmx_vcfsx      vmx_sse_vcfsx
+#define vmx_vctsxs     vmx_sse_vctsxs
+#define vmx_vctuxs     vmx_sse_vctuxs
+#define vmx_vcmpeqfp   vmx_sse_vcmpeqfp
+#define vmx_vcmpgefp   vmx_sse_vcmpgefp
+#define vmx_vcmpgtfp   vmx_sse_vcmpgtfp
+#define vmx_vcmpequb   vmx_sse_vcmpequb
+#define vmx_vcmpequh   vmx_sse_vcmpequh
+#define vmx_vcmpequw   vmx_sse_vcmpequw
+#define vmx_vcmpgtub   vmx_sse_vcmpgtub
+#define vmx_vcmpgtuh   vmx_sse_vcmpgtuh
+#define vmx_vcmpgtuw   vmx_sse_vcmpgtuw
+#define vmx_vcmpgtsb   vmx_sse_vcmpgtsb
+#define vmx_vcmpgtsh   vmx_sse_vcmpgtsh
+#define vmx_vcmpgtsw   vmx_sse_vcmpgtsw
+#define vmx_vmsumshm   vmx_sse_vmsumshm
+#define vmx_vmsumuhm   vmx_sse_vmsumuhm
+#define vmx_vmladduhm  vmx_sse_vmladduhm
+#define vmx_vmsumubm   vmx_sse_vmsumubm
+#define vmx_vmsummbm   vmx_sse_vmsummbm
+#define vmx_vmhaddshs  vmx_sse_vmhaddshs
+#define vmx_vmhraddshs vmx_sse_vmhraddshs
+#define vmx_vmuleub    vmx_sse_vmuleub
+#define vmx_vmuloub    vmx_sse_vmuloub
+#define vmx_vpkuhum    vmx_sse_vpkuhum
+#define vmx_vpkuhus    vmx_sse_vpkuhus
+#define vmx_vpkshus    vmx_sse_vpkshus
+#define vmx_vpkshss    vmx_sse_vpkshss
+#define vmx_vupksb     vmx_sse_vupksb
+#endif
+#endif
 #endif /* PPU_VMX_H */
