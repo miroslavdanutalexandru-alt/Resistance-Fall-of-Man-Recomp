@@ -695,6 +695,11 @@ typedef struct {
 static int s_fp_head[VP_FP_HASH];          /* entry index + 1 */
 static int s_fp_flush_pending = 0;
 static ID3D12PipelineState* s_fp_grave[256]; static int s_fp_grave_n = 0;
+/* RSX_PSO_MEMO: vp_get_fp_pso's last key -> pipeline (per thread); s_fp_flush_no drops it on a flush. */
+static u32 s_fp_flush_no = 0;
+typedef struct { u32 uhash, vs_hash, gen, blend, rtfmt, cmask, cull, cube, unorm, flush; int vs_idx, nrt, exp32;
+                 ID3D12PipelineState* pso; } pso_memo_t;
+static __declspec(thread) pso_memo_t s_psomemo;
 /* Compiled pixel-shader blobs, keyed on what the HLSL text depends on. A new
  * pipeline for a known program (different blend/target/VS) reuses the blob
  * instead of decompiling and running D3DCompile again. */
@@ -7653,6 +7658,24 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     }
 
     s_perf_pso_calls++;
+    /* RSX_PSO_MEMO=1: the previous call's full key and pipeline. Consecutive
+     * draws mostly repeat the pipeline (~87% of PSO sets are filtered in York),
+     * so the key hash and the chain walk below are skipped for them. Exact: the
+     * key is every field the chain compares, and the memo is dropped when the
+     * table is flushed (s_fp_flush_no); failed / pending lookups (NULL) are
+     * never kept. */
+    static int s_pm_en = -1;
+    if (s_pm_en < 0) { const char* e = getenv("RSX_PSO_MEMO"); s_pm_en = e ? atoi(e) : 0; }
+    if (s_pm_en && s_psomemo.pso && s_psomemo.uhash == uhash && s_psomemo.vs_idx == vs_idx && s_psomemo.vs_hash == vs_hash &&
+        s_psomemo.gen == s_d3d.vp_gen && s_psomemo.blend == blend && s_psomemo.nrt == nrt && s_psomemo.rtfmt == (u32)rtfmt &&
+        s_psomemo.exp32 == exp32 && s_psomemo.cmask == cmask && s_psomemo.cull == cull && s_psomemo.cube == cube_mask &&
+        s_psomemo.unorm == s_fp_unnorm_key && s_psomemo.flush == s_fp_flush_no)
+        return s_psomemo.pso;
+    #define PSO_MEMO_KEEP(p) do { if (s_pm_en && (p)) { \
+        s_psomemo.uhash = uhash; s_psomemo.vs_idx = vs_idx; s_psomemo.vs_hash = vs_hash; s_psomemo.gen = s_d3d.vp_gen; \
+        s_psomemo.blend = blend; s_psomemo.nrt = nrt; s_psomemo.rtfmt = (u32)rtfmt; s_psomemo.exp32 = exp32; s_psomemo.cmask = cmask; \
+        s_psomemo.cull = cull; s_psomemo.cube = cube_mask; s_psomemo.unorm = s_fp_unnorm_key; s_psomemo.flush = s_fp_flush_no; \
+        s_psomemo.pso = (p); } } while (0)
     /* Keyed on the code, not on where it lives. The compiled shader reads its
      * inline constants from the draw's own fp_addr (fp_k[], refilled per draw),
      * so a program's pipeline is the same wherever the title puts it. God of
@@ -7676,7 +7699,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
             s_d3d.vp_fp[i].cull == cull &&
             s_d3d.vp_fp[i].cube_mask == cube_mask &&
             s_d3d.vp_fp[i].unorm_key == s_fp_unnorm_key)
-            return s_d3d.vp_fp[i].pso;
+            { PSO_MEMO_KEEP(s_d3d.vp_fp[i].pso); return s_d3d.vp_fp[i].pso; }
     s_perf_pso_miss++;      /* falls through to a full decompile + D3DCompile */
     /* PSOMISSDBG=1: on a miss, name the key field that differs from an existing
      * entry for the same program. "the cache misses" is not actionable; "it
@@ -8194,6 +8217,7 @@ have_ps:;
     if (s_d3d.vp_fp_n >= VP_FP_CACHE) {
         if (pso && s_fp_grave_n < 256) s_fp_grave[s_fp_grave_n++] = pso;
         s_fp_flush_pending = 1;
+        PSO_MEMO_KEEP(pso);   /* alive in the grave (or never released) until the flush */
         return pso;
     }
     s_d3d.vp_fp[s_d3d.vp_fp_n].next = s_fp_head[_kb];
@@ -8213,6 +8237,8 @@ have_ps:;
     s_d3d.vp_fp[s_d3d.vp_fp_n].unorm_key = s_fp_unnorm_key;
     s_d3d.vp_fp[s_d3d.vp_fp_n].pso     = pso;
     s_d3d.vp_fp_n++;
+    PSO_MEMO_KEEP(pso);
+    #undef PSO_MEMO_KEEP
     return pso;
 }
 
@@ -11928,6 +11954,7 @@ static void fp_cache_flush(void)
         if (s_d3d.vp_fp[i].pso) s_d3d.vp_fp[i].pso->lpVtbl->Release(s_d3d.vp_fp[i].pso);
     for (int i = 0; i < s_fp_grave_n; i++) s_fp_grave[i]->lpVtbl->Release(s_fp_grave[i]);
     s_fp_grave_n = 0; s_d3d.vp_fp_n = 0;
+    s_fp_flush_no++;
     memset(s_fp_head, 0, sizeof s_fp_head);
     s_fp_flush_pending = 0;
     fprintf(stderr, "[FP] pipeline cache full -- flushed%c", 10);
@@ -16866,6 +16893,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
     memset(&s_d3d, 0, sizeof(s_d3d));
     memset(s_tex_head, 0, sizeof s_tex_head); s_tex_clock = 0;
     memset(s_fp_head, 0, sizeof s_fp_head);
+    s_fp_flush_no++;
     s_d3d.width = width;
     s_d3d.height = height;
     s_d3d.clear_color[0] = 0.0f;

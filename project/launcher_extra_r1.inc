@@ -458,6 +458,11 @@ static void lx_register()
            "if All does not fit it uses Constants, if that does not fit it stays Off. Without Resizable BAR it stays Off. "
            "Off: system memory.",
            "RSX_GPU_UPLOAD", { {"Off", ""}, {"Constants", "1"}, {"All", "2"} });
+    lx_add(3, "psomemo", "Reuse the last pipeline lookup",
+           "Experimental. Most draws use the same shader pipeline as the draw before them; On remembers the last "
+           "lookup and skips the search when every setting matches. The same pipeline is picked, so the picture "
+           "cannot change; the saving is small (about 0.1-0.3 ms of render-thread time a frame). Off: search every draw.",
+           "RSX_PSO_MEMO", { {"Off", ""}, {"On", "1"} });
     // PC extras (ps3emu/port_pc_extras.h; cellPad.c, cellAudio.c, rfom_pcfeat.cpp); also F10 > More PC Options
     lx_add(2, "rumble", "Vibration", "Controller rumble strength (also in game: F10 \xE2\x80\xBA More PC Options).",
            "PAD_RUMBLE", { {"100%", ""}, {"75%", "75"}, {"50%", "50"}, {"25%", "25"}, {"Off", "0"} });
