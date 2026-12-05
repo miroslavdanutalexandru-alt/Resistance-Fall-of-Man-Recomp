@@ -420,7 +420,8 @@ static void fs_warm_push(const char* hpath, uint64_t off, uint64_t len)
     static std::once_flag once;
     std::call_once(once, [] {
         std::thread(fs_warm_thread).detach();
-        fprintf(stderr, "[fs] prefetch on (PORT_FS_PREFETCH=1): read-only files up to %llu MB are read ahead into the OS file cache in the background%c",
+        const char* hl = getenv("PORT_HITCH_LOG");
+        if (hl && *hl && *hl != '0') fprintf(stderr, "[fs] prefetch on (PORT_FS_PREFETCH=1): read-only files up to %llu MB are read ahead into the OS file cache in the background%c",
                 (unsigned long long)(fs_prefetch_cap() >> 20), 10);
     });
     std::lock_guard<std::mutex> g(s_warm_mu);
