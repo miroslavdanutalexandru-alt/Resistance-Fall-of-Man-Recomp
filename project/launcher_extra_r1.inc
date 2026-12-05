@@ -271,6 +271,14 @@ static void lx_register()
            "Makes the Reapers right-click option above actually work: it now checks the weapon you are holding (before it "
            "looked at a temporary weapon slot that is normally empty, so right click never switched to the left gun). "
            "Off: the old check.", "RFOM_KBM_DUAL_PISTOL_SLOT", { {"On", ""}, {"Off", "0"} });
+    // rsx_d3d12_backend.c psor_record: shadercache\pso_recorded_r1.txt for tools\shader_seed.py (maintainers' runs)
+    lx_add(6, "t_shaderrec", "Record shaders built during play (for the shared list)",
+           "For building the shared shader list. On: every shader pipeline the game has to build while you play (one "
+           "that was not built at start-up, the kind that can hitch) is added once to shadercache\\pso_recorded_r1.txt "
+           "with the level it was met in, and logs\\run.log gets one [shaderrec] line per level. Only shader IDs and "
+           "pipeline settings are written, no game code. Play the start of each chapter, then merge the file with "
+           "tools\\shader_seed.py. Off: nothing recorded.",
+           "PORT_SHADER_RECORD", { {"Off", "0"}, {"On", "1"} });
     lx_add(6, "t_audiospu", "Sound cut-outs at low fps fix",
            "Fixes the sound breaking up when the frame rate is low (around 30 fps), mostly on 4-core CPUs. The game's "
            "sound is made partly on an SPU; that SPU's thread now gets a higher Windows priority while it makes sound, "
@@ -458,6 +466,14 @@ static void lx_register()
            "background while you play instead (can hitch briefly). Pros of On: no stutter from shaders already seen. "
            "Cons: longer start-up.",
            "PORT_SHADER_PRELOAD", { {"On", "1"}, {"Off", "0"} });
+    // rsx_d3d12_backend.c psol_seed_load: shaderseed\pso_seed_r1.txt (identifiers only), merged by tools\shader_seed.py
+    lx_add(3, "shaderseed", "Shared shader list (preload shaders other players recorded)",
+           "On: the start-up shader build also builds the pipelines listed in shaderseed\\pso_seed_r1.txt, which ships "
+           "with the port: shaders other players met during play, so they don't hitch the first time you meet them. The "
+           "list holds only shader IDs and pipeline settings, no game code; the shaders themselves come from your own "
+           "game files (the shader scan before Play) and your shader cache, and one not there yet is built in play as "
+           "before. Does nothing when the file is missing. Off: only the shaders already used on this PC.",
+           "PORT_SHADER_SEED", { {"On", "1"}, {"Off", "0"} });
     lx_add(3, "shaderthreads", "Shader compile threads",
            "CPU threads used by Compile shaders before playing. Auto uses every logical core but one.",
            "RSX_PSO_PRECOMPILE_THREADS",

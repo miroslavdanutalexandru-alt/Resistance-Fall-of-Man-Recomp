@@ -52,6 +52,7 @@ extern "C" void port_ft_exit(void);   /* port_frametime.h: frametimes_*.txt (Exi
 
 extern "C" uint8_t* vm_base;
 extern "C" int rsx_pso_cache_save(void);   /* ps3recomp/libs/video/rsx_pso_cache.c */
+extern "C" void rsx_shader_record_flush(void);   /* rsx_d3d12_backend.c: PORT_SHADER_RECORD's last level line */
 extern "C" void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
 
 static std::string guest_str(uint32_t ea)
@@ -113,6 +114,7 @@ static void hle_game_process_exitspawn(ppu_context* ctx)
         fprintf(stderr, "[exitspawn] no executable for \"%s\" -- exiting\n", path.c_str());
         rsx_featcov_dump("exit");   /* [featcov] ExitProcess skips atexit */
         port_ft_exit();
+        rsx_shader_record_flush();
         rsx_pso_cache_save();
         fflush(stderr); ExitProcess(0);
     }
@@ -158,6 +160,7 @@ static void hle_game_process_exitspawn(ppu_context* ctx)
       } }
     /* this program's pipeline library (RSX_PSO_LIBRARY, rsx_pso_cache.c), before the child starts: the same
      * program spawned again would open the file and the rename over it would fail */
+    rsx_shader_record_flush();
     rsx_pso_cache_save();
     std::string cmd = "\"" + target_exe + "\" \"" + target_elf + "\"";
     STARTUPINFOA si; PROCESS_INFORMATION pi;
