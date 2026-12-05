@@ -2278,7 +2278,9 @@ static void spurs_audio_lane_prio(int* cur, u32 wid)
         extern int ps3_host_prio_boost(void);
         if (!ps3_host_prio_boost()) v = 0;
         lvl = v <= 0 ? 0 : v >= 2 ? 2 : 1;
-        fprintf(stderr, "[audio] sound SPU lane boost: %s (wid %d; PORT_AUDIO_SPU_BOOST)%c",
+        const char* hl = getenv("PORT_HITCH_LOG");
+        if (hl && *hl && *hl != '0')
+            fprintf(stderr, "[audio] sound SPU lane boost: %s (wid %d; PORT_AUDIO_SPU_BOOST)%c",
                 lvl == 2 ? "highest" : lvl == 1 ? "above normal" : "off", awid, 10);
     }
     if (!lvl) return;
