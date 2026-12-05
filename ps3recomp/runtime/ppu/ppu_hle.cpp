@@ -258,6 +258,16 @@ struct RfomMw { uint32_t key; const char* name; double ms; uint32_t n; };
 static RfomMw s_rfom_mw[128]; static int s_rfom_mw_n = 0, s_rfom_mw_depth = 0;
 static double s_rfom_mw_cum = 0;
 static RfomMw s_rfom_mww[128]; static int s_rfom_mww_n = 0, s_rfom_mww_on = 0;   /* PORT_HITCH_IMPORTS window */
+static RfomMw s_rfom_mwf[128]; static int s_rfom_mwf_n = 0;   /* this frame's share, until the frame is counted or left out */
+static void rfom_mw_tab_add(RfomMw* t, int* n, uint32_t key, const char* name, double ms, uint32_t calls)
+{
+    int j = 0;
+    for (; j < *n; j++) if (t[j].key == key) break;
+    if (j == *n) { if (*n >= 128) j = 127; else (*n)++;
+                   t[j].key = key; t[j].ms = 0; t[j].n = 0; t[j].name = nullptr; }
+    if (name) t[j].name = name;
+    t[j].ms += ms; t[j].n += calls;
+}
 static int rfom_mw_on_main()
 {
     static int on = -1;
@@ -279,19 +289,21 @@ extern "C" void rfom_mw_add(uint32_t key, const char* name, double ms)
     if (name) s_rfom_mw[i].name = name;
     s_rfom_mw[i].ms += ms; s_rfom_mw[i].n++;
     s_rfom_mw_cum += ms;
-    if (s_rfom_mww_on) {
-        int j = 0;
-        for (; j < s_rfom_mww_n; j++) if (s_rfom_mww[j].key == key) break;
-        if (j == s_rfom_mww_n) { if (s_rfom_mww_n >= 128) j = 127; else s_rfom_mww_n++;
-                                 s_rfom_mww[j].key = key; s_rfom_mww[j].ms = 0; s_rfom_mww[j].n = 0; s_rfom_mww[j].name = nullptr; }
-        if (name) s_rfom_mww[j].name = name;
-        s_rfom_mww[j].ms += ms; s_rfom_mww[j].n++;
-    }
+    if (s_rfom_mww_on) rfom_mw_tab_add(s_rfom_mwf, &s_rfom_mwf_n, key, name, ms, 1);
 }
 /* PORT_HITCH_IMPORTS=1 (with PORT_HITCH_LOG): the same per-import totals over
  * the whole 5 s [hitch] window, so ordinary frames' "blocked in imports" can be
  * attributed too (rfom_mw_take resets every frame). Main thread only. */
 extern "C" void rfom_mw_win_enable(void) { s_rfom_mww_on = 1; }
+/* End of a frame: counted = add its imports to the window (the frames the 5 s
+ * line divides by); otherwise (paused / movie frame) drop them. */
+extern "C" void rfom_mw_win_frame(int counted)
+{
+    if (counted)
+        for (int i = 0; i < s_rfom_mwf_n; i++)
+            rfom_mw_tab_add(s_rfom_mww, &s_rfom_mww_n, s_rfom_mwf[i].key, s_rfom_mwf[i].name, s_rfom_mwf[i].ms, s_rfom_mwf[i].n);
+    s_rfom_mwf_n = 0;
+}
 extern "C" void rfom_mw_win_take(char* buf, int cap, int k, double frames)
 {
     int o = 0; if (cap > 0) buf[0] = 0;

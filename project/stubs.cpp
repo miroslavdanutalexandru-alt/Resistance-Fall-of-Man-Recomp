@@ -567,6 +567,7 @@ extern "C" long rfx_movie_state(int* playing);        /* rfom_pcextra.cpp */
 extern "C" int rfom_mw_take_longest(char* buf, int cap, double min_ms);   /* ppu_hle.cpp */
 extern "C" void rfom_mw_win_enable(void);                                /* ppu_hle.cpp: PORT_HITCH_IMPORTS */
 extern "C" void rfom_mw_win_take(char* buf, int cap, int k, double frames);
+extern "C" void rfom_mw_win_frame(int counted);
 extern "C" int ppu_fs_take_slow_read(char* buf, int cap, double min_ms);  /* ppu_fs.cpp */
 extern "C" volatile long g_spu_raw_starts;            /* spu_raw.c */
 extern "C" volatile long g_rsx_blit_slow;             /* rsx_d3d12_backend.c */
@@ -601,7 +602,7 @@ static void hitch_frame(double t_end, double wait_ms)
         pgen = g_ps3_host_pause_gen; spu0 = spu_f = g_spu_raw_starts; blit0 = blit_f = g_rsx_blit_slow;
         mw_prev = rfom_mw_total();
         { const char* ei = getenv("PORT_HITCH_IMPORTS"); imp = (ei && atoi(ei) > 0) ? 1 : 0; }
-        if (imp) rfom_mw_win_enable();
+        if (imp) { rfom_mw_win_enable(); rfom_mw_win_frame(0); }
         fprintf(stderr, "[hitch] on (PORT_HITCH_LOG=1): 5 s breakdown + frames of %.0f ms or more%c", hitch_ms, 10);
         return;
     }
@@ -619,6 +620,7 @@ static void hitch_frame(double t_end, double wait_ms)
     const int movie = mg != mgen || mplay; mgen = mg;   /* a cutscene movie was opened or played in this frame */
     const long g = g_ps3_host_pause_gen;
     const long spu = g_spu_raw_starts, blit = g_rsx_blit_slow;
+    if (imp > 0) rfom_mw_win_frame(!(g != pgen || g_ps3_host_paused) && !movie);   /* only the frames n counts */
     if (g != pgen || g_ps3_host_paused) { pgen = g; paused++; spu_f = spu; blit_f = blit; }
     else if (movie) {
         movies++;
