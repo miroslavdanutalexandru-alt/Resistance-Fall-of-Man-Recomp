@@ -2593,10 +2593,14 @@ extern "C" void ps3_indirect_call(ppu_context* ctx)
 {
     static int s_diag = -1;
     if (s_diag < 0) s_diag = icall_diag_on();
+    /* R1 ppuhot (from R3 7fb459d): the fast path probed the multi-MB hash table on every
+       call. The per-thread hit cache of the full path returns the same function (any
+       registration retires it). PPU_ICALL_CACHE=0: uncached probe (old). */
+    static const int icache = [] { const char* e = getenv("PPU_ICALL_CACHE"); return !(e && *e == '0'); }();
     if (!s_diag) {
         const int had_target = g_icall_target_set;
         const uint32_t addr = had_target ? g_icall_target : (uint32_t)ctx->ctr;
-        ppu_fn fn = addr ? ppu_lookup(addr) : (ppu_fn)0;
+        ppu_fn fn = addr ? (icache ? ppu_lookup_icall(addr) : ppu_lookup(addr)) : (ppu_fn)0;
         if (fn && g_dispatch_depth <= 4000) {
             g_icall_target_set = 0;
             g_active_ctx = ctx;

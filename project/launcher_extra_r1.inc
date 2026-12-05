@@ -324,6 +324,12 @@ static void lx_register()
            "are read a few MB ahead while the game reads through them. Fixes 50-70 ms hitches every few seconds in some "
            "levels. Off: every read goes to the disk when the game asks.",
            "PORT_FS_PREFETCH", { {"On", "1"}, {"Off", "0"} });
+    // ppu_loader.cpp ps3_indirect_call: per-thread hit cache on the fast indirect-call path (PPU_ICALL_CACHE)
+    lx_add(6, "t_icallcache", "Faster game function calls",
+           "Performance fix. The game code calls many of its functions through tables. On: each game thread "
+           "remembers the functions it called recently instead of searching the whole function list every time. "
+           "The same functions are called; only the search is skipped. Off: search every time (old).",
+           "PPU_ICALL_CACHE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_hitchlog", "Hitch breakdown log",
            "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "
