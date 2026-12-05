@@ -386,6 +386,7 @@ struct SampHG { uintptr_t h; uint32_t g; int spu; };
 extern "C" uint32_t spu_registry_size(void);
 extern "C" double rfom_mw_begin(void);
 extern "C" void rfom_mw_end(double t0, uint32_t key, const char* name);
+extern "C" void rfom_mw_end_ex(double t0, uint32_t key, const char* name, uint32_t lr, uint32_t arg);
 extern "C" int      spu_registry_entry(uint32_t i, void** host, uint32_t* ls_addr);
 static SampHG*  s_samp_map = nullptr;
 static uint64_t s_samp_n   = 0;
@@ -3612,7 +3613,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
             uint64_t _pre3 = ctx->gpr[3];
             const double _mw0 = rfom_mw_begin();
             const int _mwok = lv2_try_syscall(ctx);
-            rfom_mw_end(_mw0, 0x5C000000u | (uint32_t)(num & 0xFFFF), nullptr);
+            rfom_mw_end_ex(_mw0, 0x5C000000u | (uint32_t)(num & 0xFFFF), nullptr, (uint32_t)ctx->lr, (uint32_t)_pre3);
             if (_mwok) {
                 sc_trace(num, ctx, _pre3, ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
                 return;

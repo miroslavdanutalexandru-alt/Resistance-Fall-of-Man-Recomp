@@ -27,6 +27,11 @@
 #include <errno.h>
 #include <atomic>
 #include <mutex>
+#include <thread>
+#include <deque>
+#include <string>
+#include <chrono>
+#include <condition_variable>
 #include <sys/stat.h>
 #include "../platform/win32_dirent.h"   /* <dirent.h>, or a Win32 stand-in */
 
@@ -246,6 +251,10 @@ struct FsEntry {
     std::mutex dir_mtx;             /* readdir on one DIR* is not thread-safe */
     uint8_t usm = 0;                /* an open .usm movie (read tracker) */
     char path[1024] = {};           /* file: guest path (diagnostics); dir: host path (readdir stat) */
+    /* PORT_FS_PREFETCH read-ahead (read-only files over the open-warm cap only) */
+    char* warm_host = nullptr;      /* host path, malloc'd; null = no read-ahead */
+    uint64_t warm_size = 0;
+    std::atomic<uint64_t> warm_next{0}, warm_end{0};   /* end of the last read; end of what was warmed */
 };
 static FsEntry* g_fds[FS_MAX];
 static std::mutex g_fd_lock;
@@ -255,6 +264,7 @@ static void fs_entry_put(FsEntry* e)
     if (!e || e->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
     if (e->f) fclose(e->f);
     if (e->d) closedir(e->d);
+    free(e->warm_host);
     delete e;
 }
 
@@ -317,6 +327,154 @@ static FsEntry* fd_unlink(int fd, bool dir)
     if (!e || (dir ? e->d == nullptr : e->f == nullptr)) return nullptr;
     g_fds[fd] = nullptr;
     return e;
+}
+
+/* ---- PORT_FS_PREFETCH: warm the host file cache ahead of the game's reads ----
+ * Fall of Man's level code reads some streamed data with a plain synchronous
+ * cellFsRead on the main game thread (level71: one read every 2-4 s, each
+ * blocking the frame 53-66 ms on a 60 fps run). The read itself is an fread
+ * straight from disk: the first touch of that part of the file is a real disk
+ * read, and the frame waits for it. On the PS3 the same data came off a drive
+ * the game had already been streaming ahead from.
+ *
+ * Two background warmers, both read-only and both only touching the OS file
+ * cache (the bytes are read into a scratch buffer and dropped -- nothing the
+ * game sees changes, no guest memory is written, and a warm that is late or
+ * fails costs nothing but the disk time):
+ *  - open: a read-only file of at most PORT_FS_PREFETCH_MB (default 128) is
+ *    read through once in the background when the game opens it (the per-level
+ *    sound / dialogue stream files are 5-17 MB). Not the 6.5 GB game.psarc or
+ *    the big movies.
+ *  - read-ahead: on a bigger file, a read that continues where the previous one
+ *    ended warms the next 4 MB (never the same range twice).
+ * The warmer never competes with the game for the disk: it runs at Windows
+ * background priority (low I/O and CPU priority), reads 256 KB at a time, and
+ * before each piece waits while a game read is in progress or ended less than
+ * 3 ms ago.
+ * PORT_FS_PREFETCH=0 = off (reads exactly as before). */
+static int fs_prefetch_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("PORT_FS_PREFETCH"); on = (e && *e) ? (atoi(e) > 0) : 1; }
+    return on;
+}
+static uint64_t fs_prefetch_cap(void)
+{
+    static long long mb = -1;
+    if (mb < 0) { const char* e = getenv("PORT_FS_PREFETCH_MB"); long long v = (e && *e) ? atoll(e) : 128;
+                  mb = v < 1 ? 1 : v > 1024 ? 1024 : v; }
+    return (uint64_t)mb << 20;
+}
+struct FsWarmJob { std::string path; uint64_t off, len; };
+static std::mutex s_warm_mu;
+static std::condition_variable s_warm_cv;
+static std::deque<FsWarmJob> s_warm_q;
+static std::atomic<uint64_t> s_warm_bytes{0}, s_warm_files{0};
+/* the game's own reads: in flight now, and when the last one ended (steady ns) */
+static std::atomic<int> s_game_reads{0};
+static std::atomic<long long> s_game_read_end{0};
+static long long fs_now_ns(void)
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static void fs_warm_yield(void)
+{
+    for (int i = 0; i < 500; i++) {   /* give up waiting after ~1 s of solid game reads */
+        if (s_game_reads.load(std::memory_order_relaxed) == 0 &&
+            fs_now_ns() - s_game_read_end.load(std::memory_order_relaxed) > 3000000) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+static void fs_warm_thread(void)
+{
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);   /* low I/O + CPU priority */
+#endif
+    const size_t CH = 256u << 10;
+    char* buf = (char*)malloc(CH);
+    if (!buf) return;
+    for (;;) {
+        FsWarmJob j;
+        { std::unique_lock<std::mutex> g(s_warm_mu);
+          s_warm_cv.wait(g, [] { return !s_warm_q.empty(); });
+          j = std::move(s_warm_q.front()); s_warm_q.pop_front(); }
+        FILE* f = fopen(j.path.c_str(), "rb");
+        if (!f) continue;
+        if (j.off && FS_SEEK64(f, j.off, SEEK_SET) != 0) { fclose(f); continue; }
+        setvbuf(f, nullptr, _IONBF, 0);
+        uint64_t left = j.len;
+        while (left) {
+            fs_warm_yield();
+            const size_t want = left < CH ? (size_t)left : CH;
+            const size_t n = fread(buf, 1, want, f);
+            s_warm_bytes.fetch_add(n, std::memory_order_relaxed);
+            if (n < want) break;
+            left -= n;
+        }
+        fclose(f);
+    }
+}
+static void fs_warm_push(const char* hpath, uint64_t off, uint64_t len)
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::thread(fs_warm_thread).detach();
+        const char* hl = getenv("PORT_HITCH_LOG");
+        if (hl && *hl && *hl != '0') fprintf(stderr, "[fs] prefetch on (PORT_FS_PREFETCH=1): read-only files up to %llu MB are read ahead into the OS file cache in the background%c",
+                (unsigned long long)(fs_prefetch_cap() >> 20), 10);
+    });
+    std::lock_guard<std::mutex> g(s_warm_mu);
+    if (s_warm_q.size() >= 64) return;   /* far behind: the disk is busy anyway */
+    for (const FsWarmJob& q : s_warm_q) if (q.path == hpath && q.off == off) return;
+    s_warm_q.push_back(FsWarmJob{ hpath, off, len });
+    s_warm_cv.notify_one();
+}
+/* At open: a small enough read-only file is warmed whole, at most once a minute. */
+static void fs_warm_on_open(const char* hpath, FILE* f, uint64_t* size_out)
+{
+    *size_out = 0;
+    const int64_t here = FS_TELL64(f);
+    if (FS_SEEK64(f, 0, SEEK_END) != 0) return;
+    const int64_t sz = FS_TELL64(f);
+    FS_SEEK64(f, here < 0 ? 0 : here, SEEK_SET);
+    if (sz <= 0) return;
+    *size_out = (uint64_t)sz;
+    if ((uint64_t)sz > fs_prefetch_cap() || sz < (64 << 10)) return;
+    static std::mutex mu; static std::deque<std::pair<std::string, std::chrono::steady_clock::time_point>> recent;
+    const auto now = std::chrono::steady_clock::now();
+    { std::lock_guard<std::mutex> g(mu);
+      while (!recent.empty() && now - recent.front().second > std::chrono::seconds(60)) recent.pop_front();
+      for (auto& r : recent) if (r.first == hpath) return;
+      recent.emplace_back(hpath, now); }
+    s_warm_files.fetch_add(1, std::memory_order_relaxed);
+    fs_warm_push(hpath, 0, (uint64_t)sz);
+}
+
+/* PORT_HITCH_LOG: the slowest cellFsRead of the calling thread since the last
+ * take (project/stubs.cpp names it on a "[hitch] frame" line). */
+struct FsSlowRead { double ms, lock_ms, fault_ms, io_ms; uint64_t off, len, got; uint32_t lr; int warm_q; char path[160]; };
+static thread_local FsSlowRead t_fs_slow;
+extern "C" int ppu_fs_take_slow_read(char* buf, int cap, double min_ms)
+{
+    FsSlowRead r = t_fs_slow;
+    t_fs_slow.ms = 0;
+    if (cap <= 0) return 0;
+    buf[0] = 0;
+    if (r.ms < min_ms) return 0;
+    const char* p = r.path; const size_t pl = strlen(p);
+    if (pl > 72) p += pl - 72;   /* the file name end is what matters */
+    snprintf(buf, (size_t)cap, "slowest read %.1f ms (file lock %.1f, memory commit %.1f, read from disk/cache %.1f%s): %s%s at 0x%llX, %llu KB asked, %llu KB read, caller 0x%08X",
+             r.ms, r.lock_ms, r.fault_ms, r.io_ms, r.warm_q ? ", prefetch busy" : "",
+             p != r.path ? "..." : "", p, (unsigned long long)r.off, (unsigned long long)(r.len >> 10),
+             (unsigned long long)(r.got >> 10), r.lr);
+    return 1;
+}
+static int fs_hitch_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("PORT_HITCH_LOG"); on = (e && atoi(e) > 0) ? 1 : 0; }
+    return on;
 }
 
 /* ---- handlers ---- */
@@ -393,8 +551,16 @@ static void cellFsOpen(ppu_context* ctx)
         close(hfd);
         ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return;
     }
+    /* PORT_FS_PREFETCH: warm a small read-only file now; a big one gets read-ahead */
+    uint64_t warm_size = 0;
+    const bool warm = acc == CELL_FS_O_RDONLY && read_only && fs_prefetch_on();
+    if (warm) fs_warm_on_open(hpath, f, &warm_size);
     int fd = fd_alloc_file(f, gpath);
     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+    if (warm && warm_size > fs_prefetch_cap()) {
+        FsRef wr(fd, false);
+        if (wr) { wr->warm_host = strdup(hpath); wr->warm_size = warm_size; }
+    }
     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
     /* FS_CALLER=1: name the guest function that opened each file. A title whose
      * streaming layer opens a file and never reads it (You Don't Know Jack's
@@ -547,14 +713,50 @@ static void cellFsRead(ppu_context* ctx)
     uint32_t buf    = (uint32_t)ctx->gpr[4];
     uint64_t nbytes = ctx->gpr[5];
     uint32_t nread_ptr = (uint32_t)ctx->gpr[6];
+    const bool hl = fs_hitch_on();
+    const auto lk0 = hl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     FsRef ref(fd, false);
     if (!ref) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EBADF; return; }
     FILE* const f = ref->f;
     uint64_t raw_nbytes = ctx->gpr[5];
     long fpos_before = ftell(f);
     if (ppu_vm_size && (uint64_t)buf + nbytes > ppu_vm_size) nbytes = ppu_vm_size - buf;
+    const bool ra = ref->warm_host != nullptr;
+    const int64_t pos64 = (hl || ra) ? FS_TELL64(f) : 0;
+    const auto rt0 = hl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     fs_prefault(buf, nbytes);
+    const auto rt1 = hl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    s_game_reads.fetch_add(1, std::memory_order_relaxed);
     size_t n = fread(vm_base + buf, 1, (size_t)nbytes, f);   /* raw bytes, no swap */
+    s_game_reads.fetch_sub(1, std::memory_order_relaxed);
+    s_game_read_end.store(fs_now_ns(), std::memory_order_relaxed);
+    if (hl) {
+        typedef std::chrono::duration<double, std::milli> Ms;
+        const auto rt2 = std::chrono::steady_clock::now();
+        const double ms = Ms(rt2 - lk0).count();
+        if (ms > t_fs_slow.ms) {
+            t_fs_slow.ms = ms; t_fs_slow.lock_ms = Ms(rt0 - lk0).count(); t_fs_slow.fault_ms = Ms(rt1 - rt0).count();
+            t_fs_slow.io_ms = Ms(rt2 - rt1).count();
+            { std::lock_guard<std::mutex> g(s_warm_mu); t_fs_slow.warm_q = !s_warm_q.empty(); }
+            t_fs_slow.off = (uint64_t)pos64; t_fs_slow.len = nbytes; t_fs_slow.got = n;
+            t_fs_slow.lr = (uint32_t)ctx->lr;
+            snprintf(t_fs_slow.path, sizeof t_fs_slow.path, "%s", ref->path);
+        }
+    }
+    /* PORT_FS_PREFETCH read-ahead: a read that continues the previous one warms the next 4 MB */
+    if (ra && n && pos64 >= 0) {
+        const uint64_t end = (uint64_t)pos64 + n;
+        const uint64_t prev = ref->warm_next.exchange(end, std::memory_order_relaxed);
+        if (prev == (uint64_t)pos64 && end < ref->warm_size) {
+            const uint64_t AHEAD = 4ull << 20;
+            uint64_t from = ref->warm_end.load(std::memory_order_relaxed);
+            if (from < end) from = end;
+            if (from < end + AHEAD / 2) {   /* less than half the window left: top it up */
+                uint64_t to = end + AHEAD; if (to > ref->warm_size) to = ref->warm_size;
+                if (to > from) { ref->warm_end.store(to, std::memory_order_relaxed); fs_warm_push(ref->warm_host, from, to - from); }
+            }
+        }
+    }
     /* PS3_FSLOG_EOF=<fd>,<bytes>: report end-of-file past <bytes> on one descriptor.
      * The intro cinematic is 28 seconds and this port renders it at a few frames
      * a second, so it cannot be watched to its end -- truncating the stream makes

@@ -288,11 +288,35 @@ extern "C" double rfom_mw_begin(void)
     if (!rfom_mw_on_main()) return 0.0;
     return s_rfom_mw_depth++ == 0 ? rfom_mw_now_ms() : -1.0;
 }
-extern "C" void rfom_mw_end(double t0, uint32_t key, const char* name)
+/* The longest single import / syscall since the last rfom_mw_take_longest, with
+ * its guest caller (lr) and first argument (r3 before the call: the object id
+ * for most of lv2), so PORT_HITCH_LOG can say WHAT a long wait waited on. */
+static struct { double ms; uint32_t key, lr, arg; const char* name; } s_rfom_mw_long;
+extern "C" void rfom_mw_end_ex(double t0, uint32_t key, const char* name, uint32_t lr, uint32_t arg)
 {
     if (t0 == 0.0) return;
     s_rfom_mw_depth--;
-    if (t0 > 0.0) rfom_mw_add(key, name, rfom_mw_now_ms() - t0);
+    if (t0 > 0.0) {
+        const double ms = rfom_mw_now_ms() - t0;
+        rfom_mw_add(key, name, ms);
+        if (ms > s_rfom_mw_long.ms) { s_rfom_mw_long.ms = ms; s_rfom_mw_long.key = key; s_rfom_mw_long.name = name;
+                                      s_rfom_mw_long.lr = lr; s_rfom_mw_long.arg = arg; }
+    }
+}
+extern "C" void rfom_mw_end(double t0, uint32_t key, const char* name) { rfom_mw_end_ex(t0, key, name, 0, 0); }
+extern "C" int rfom_mw_take_longest(char* buf, int cap, double min_ms)
+{
+    const double ms = s_rfom_mw_long.ms;
+    s_rfom_mw_long.ms = 0;
+    if (cap <= 0) return 0;
+    buf[0] = 0;
+    if (ms < min_ms) return 0;
+    char nm[24];
+    if ((s_rfom_mw_long.key >> 24) == 0x5Cu) snprintf(nm, sizeof nm, "syscall%u", s_rfom_mw_long.key & 0xFFFFu);
+    else if (s_rfom_mw_long.name) snprintf(nm, sizeof nm, "%s", s_rfom_mw_long.name);
+    else snprintf(nm, sizeof nm, "0x%08X", s_rfom_mw_long.key);
+    snprintf(buf, (size_t)cap, "longest call %s %.1f ms (arg 0x%08X, caller 0x%08X)", nm, ms, s_rfom_mw_long.arg, s_rfom_mw_long.lr);
+    return 1;
 }
 /* Total main-thread ms in imports/syscalls since the last call, and the top
  * `k` entries ("name ms/frame") formatted into buf; resets the counters. */
@@ -317,8 +341,9 @@ extern "C" double rfom_mw_take(char* buf, int cap, int k, double frames)
 }
 extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
 {
-    struct _RfomMwSpan { double t0; uint32_t nid;
-        ~_RfomMwSpan() { if (t0 != 0.0) rfom_mw_end(t0, nid, g_last_hle_name); } } _mws{ rfom_mw_begin(), nid };
+    struct _RfomMwSpan { double t0; uint32_t nid, lr, a3;
+        ~_RfomMwSpan() { if (t0 != 0.0) rfom_mw_end_ex(t0, nid, g_last_hle_name, lr, a3); } }
+        _mws{ rfom_mw_begin(), nid, ctx ? (uint32_t)ctx->lr : 0u, ctx ? (uint32_t)ctx->gpr[3] : 0u };
     /* HLE_BT_EVERY=<n>: dump the calling thread's guest stack every nth HLE
      * call it makes. WAITBT_EVERY only samples threads that are blocking on an
      * event queue, which misses a thread that stops looping while it is BUSY --

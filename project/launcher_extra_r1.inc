@@ -312,10 +312,16 @@ static void lx_register()
            "Fix for the statistics log and the title-bar frame times: time with the game paused (window in the "
            "background, PC menu) is no longer counted as a 10-40 second \"worst frame\". Off: pauses count.",
            "RSX_STATS_SKIP_PAUSE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_fsprefetch", "Read game files ahead",
+           "Stutter fix. When the game opens one of a level's sound or speech files (up to 128 MB) the port reads it "
+           "once in the background, so the game's own reads later come from memory instead of the disk; bigger files "
+           "are read a few MB ahead while the game reads through them. Fixes 50-70 ms hitches every few seconds in some "
+           "levels. Off: every read goes to the disk when the game asks.",
+           "PORT_FS_PREFETCH", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_hitchlog", "Hitch breakdown log",
            "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "
-           "logs\\run.log. For stutter reports. Off: nothing written.",
+           "logs\\run.log, naming the slowest file read and the longest wait of each such frame; cutscene movies are marked, not counted. For stutter reports. Off: nothing written.",
            "PORT_HITCH_LOG", { {"Off", "0"}, {"On", "1"} });
     lx_add(6, "t_recprof", "Renderer draw-cost log",
            "Log. Every 5 s writes how long the renderer thread spends recording each draw, step by step, to "

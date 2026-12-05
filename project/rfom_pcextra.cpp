@@ -213,6 +213,9 @@ static void xi_hook(int port, void* gp_)
  * leaves 2 (VSYNC, set for movie playback). */
 static volatile ULONGLONG s_movie_t0 = 0;
 static volatile int s_movie_intro = 0, s_movie_on = 0, s_movie_seen2 = 0;
+static volatile long s_movie_gen = 0;
+/* PORT_HITCH_LOG (stubs.cpp): movies opened so far, and whether one is playing -- a frame a movie played in is not a stall. */
+extern "C" long rfx_movie_state(int* playing) { if (playing) *playing = s_movie_on; return s_movie_gen; }
 /* Skip unwatched movies (RFOM_CUTSCENE_SKIP_ALL): the game's own skip (func_000320F8 front end /
  * func_0002FDB8 levels, hooked in tools/hooks) only lets a button end a story movie whose bit is set in
  * the profile's watched-movie bitfield (profile + 0x2350, the same bits isMovieUnlocked reads). Once the
@@ -232,7 +235,7 @@ static void vfs_hook(char* path, size_t cap, int writing)
     if (p.size() > 4 && p.compare(p.size() - 4, 4, ".avi") == 0 && p.find("/movies/") != std::string::npos) {
         if (p.find("_attr") != std::string::npos) return;          /* the title screen's attract loop */
         s_movie_intro = p.find("_intro") != std::string::npos;
-        s_movie_seen2 = 0; s_movie_t0 = GetTickCount64(); s_movie_on = 1;
+        s_movie_seen2 = 0; s_movie_t0 = GetTickCount64(); s_movie_on = 1; s_movie_gen++;
         return;
     }
     const size_t k = p.find("/levels/level");
