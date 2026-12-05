@@ -257,6 +257,7 @@ extern "C" void rfom_mw_set_main_thread(void) { t_rfom_is_main = 1; }
 struct RfomMw { uint32_t key; const char* name; double ms; uint32_t n; };
 static RfomMw s_rfom_mw[128]; static int s_rfom_mw_n = 0, s_rfom_mw_depth = 0;
 static double s_rfom_mw_cum = 0;
+static RfomMw s_rfom_mww[128]; static int s_rfom_mww_n = 0, s_rfom_mww_on = 0;   /* PORT_HITCH_IMPORTS window */
 static int rfom_mw_on_main()
 {
     static int on = -1;
@@ -278,6 +279,35 @@ extern "C" void rfom_mw_add(uint32_t key, const char* name, double ms)
     if (name) s_rfom_mw[i].name = name;
     s_rfom_mw[i].ms += ms; s_rfom_mw[i].n++;
     s_rfom_mw_cum += ms;
+    if (s_rfom_mww_on) {
+        int j = 0;
+        for (; j < s_rfom_mww_n; j++) if (s_rfom_mww[j].key == key) break;
+        if (j == s_rfom_mww_n) { if (s_rfom_mww_n >= 128) j = 127; else s_rfom_mww_n++;
+                                 s_rfom_mww[j].key = key; s_rfom_mww[j].ms = 0; s_rfom_mww[j].n = 0; s_rfom_mww[j].name = nullptr; }
+        if (name) s_rfom_mww[j].name = name;
+        s_rfom_mww[j].ms += ms; s_rfom_mww[j].n++;
+    }
+}
+/* PORT_HITCH_IMPORTS=1 (with PORT_HITCH_LOG): the same per-import totals over
+ * the whole 5 s [hitch] window, so ordinary frames' "blocked in imports" can be
+ * attributed too (rfom_mw_take resets every frame). Main thread only. */
+extern "C" void rfom_mw_win_enable(void) { s_rfom_mww_on = 1; }
+extern "C" void rfom_mw_win_take(char* buf, int cap, int k, double frames)
+{
+    int o = 0; if (cap > 0) buf[0] = 0;
+    const double f = frames > 0 ? frames : 1.0;
+    for (int r = 0; r < k; r++) {
+        int b = -1;
+        for (int i = 0; i < s_rfom_mww_n; i++) if (s_rfom_mww[i].ms > 0.01 * f && (b < 0 || s_rfom_mww[i].ms > s_rfom_mww[b].ms)) b = i;
+        if (b < 0 || o >= cap - 96) break;
+        char nm[24];
+        if ((s_rfom_mww[b].key >> 24) == 0x5Cu) snprintf(nm, sizeof nm, "syscall%u", s_rfom_mww[b].key & 0xFFFFu);
+        else if (s_rfom_mww[b].name) snprintf(nm, sizeof nm, "%s", s_rfom_mww[b].name);
+        else snprintf(nm, sizeof nm, "0x%08X", s_rfom_mww[b].key);
+        o += snprintf(buf + o, cap - o, "%s%s %.2f (%.1f calls)", r ? ", " : "", nm, s_rfom_mww[b].ms / f, s_rfom_mww[b].n / f);
+        s_rfom_mww[b].ms = -s_rfom_mww[b].ms;   /* taken */
+    }
+    s_rfom_mww_n = 0;
 }
 /* Running total of the main thread's ms in imports/syscalls (never reset): the
  * PORT_HITCH_LOG per-frame split reads it without disturbing rfom_mw_take. */

@@ -565,6 +565,8 @@ extern "C" void rfom_mw_set_main_thread(void);
 extern "C" void rfx_level_name(char* buf, int cap);   /* rfom_pcextra.cpp */
 extern "C" long rfx_movie_state(int* playing);        /* rfom_pcextra.cpp */
 extern "C" int rfom_mw_take_longest(char* buf, int cap, double min_ms);   /* ppu_hle.cpp */
+extern "C" void rfom_mw_win_enable(void);                                /* ppu_hle.cpp: PORT_HITCH_IMPORTS */
+extern "C" void rfom_mw_win_take(char* buf, int cap, int k, double frames);
 extern "C" int ppu_fs_take_slow_read(char* buf, int cap, double min_ms);  /* ppu_fs.cpp */
 extern "C" volatile long g_spu_raw_starts;            /* spu_raw.c */
 extern "C" volatile long g_rsx_blit_slow;             /* rsx_d3d12_backend.c */
@@ -589,6 +591,7 @@ static void hitch_frame(double t_end, double wait_ms)
     static double s_busy = 0, s_blk = 0, s_wait = 0, s_sum = 0, s_spin = 0, spin_prev = 0;
     static long pgen = 0, spu0 = 0, blit0 = 0, spu_f = 0, blit_f = 0, mgen = 0;
     static unsigned movies = 0;
+    static int imp = -1;   /* PORT_HITCH_IMPORTS=1: the window's top imports on the 5 s line */
     if (!t_first) {
         t_first = t_win = prev = t_end;
         rfom_mw_set_main_thread();
@@ -597,6 +600,8 @@ static void hitch_frame(double t_end, double wait_ms)
         const char* e = getenv("PORT_HITCH_MS"); if (e && atof(e) >= 5.0) hitch_ms = atof(e);
         pgen = g_ps3_host_pause_gen; spu0 = spu_f = g_spu_raw_starts; blit0 = blit_f = g_rsx_blit_slow;
         mw_prev = rfom_mw_total();
+        { const char* ei = getenv("PORT_HITCH_IMPORTS"); imp = (ei && atoi(ei) > 0) ? 1 : 0; }
+        if (imp) rfom_mw_win_enable();
         fprintf(stderr, "[hitch] on (PORT_HITCH_LOG=1): 5 s breakdown + frames of %.0f ms or more%c", hitch_ms, 10);
         return;
     }
@@ -652,6 +657,8 @@ static void hitch_frame(double t_end, double wait_ms)
         spu_f = spu; blit_f = blit;
     }
     if (t_end - t_win < 5000.0) return;
+    char wtop[640]; wtop[0] = 0;
+    if (imp > 0) rfom_mw_win_take(wtop, (int)sizeof wtop, 6, n ? (double)n : 1.0);
     if (n) {
         const unsigned m = n < sizeof iv / sizeof iv[0] ? n : (unsigned)(sizeof iv / sizeof iv[0]);
         std::sort(iv, iv + m);
@@ -659,10 +666,11 @@ static void hitch_frame(double t_end, double wait_ms)
         char lv[32]; rfx_level_name(lv, (int)sizeof lv);
         fprintf(stderr, "[hitch] 5 s: %u frames%s%s%s, %.1f fps | frame p50 %.1f, p99 %.1f, max %.1f ms | over 25 ms: %u, over 50 ms: %u, 1 s+: %u"
                         " | per frame: game busy %.2f (of it waiting for SPU jobs %.2f), blocked in imports/syscalls %.2f, limiter wait %.2f ms"
-                        " | raw SPU restarts %ld, slow present blits %ld, paused frames left out %u, movie frames left out %u%s%c",
+                        " | raw SPU restarts %ld, slow present blits %ld, paused frames left out %u, movie frames left out %u%s%s%s%c",
                 n, lv[0] ? " (" : "", lv, lv[0] ? ")" : "", s_sum > 0 ? n * 1000.0 / s_sum : 0.0, p50, p99, mx, o25, o50, o1s,
                 s_busy / n, s_spin / n, s_blk / n, s_wait / n, spu - spu0, blit - blit0, paused, movies,
-                lines >= 10 ? " (more hitch frames not listed)" : "", 10);
+                lines >= 10 ? " (more hitch frames not listed)" : "",
+                wtop[0] ? " | imports ms/frame: " : "", wtop, 10);
     }
     t_win = t_end; n = o25 = o50 = o1s = paused = lines = movies = 0; s_busy = s_blk = s_wait = s_sum = s_spin = 0;
     spu0 = spu; blit0 = blit;

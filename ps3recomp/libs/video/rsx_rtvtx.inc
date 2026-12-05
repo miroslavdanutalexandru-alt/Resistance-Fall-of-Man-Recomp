@@ -19,6 +19,11 @@
  *                      range, surface), and a 5 s count. Off by default.
  *   RFOM_RTVTX_SKIP=1  drop those draws instead of drawing stale data (stray
  *                      triangles become missing geometry). Off by default.
+ *   RSX_RTVTX_FAST=1   the same checks with the same results, cheaper on the
+ *                      FIFO thread: a draw whose ranges cannot touch any live
+ *                      surface skips the index walk and the per-range scans,
+ *                      and an unchanged set of targets is not re-marked.
+ *                      Off by default.
  */
 
 static int rtvtx_dbg(void)
@@ -34,6 +39,12 @@ static int rtvtx_skip(void)
     return v;
 }
 static int rtvtx_on(void) { return rtvtx_dbg() || rtvtx_skip(); }
+static int rtvtx_fast(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("RSX_RTVTX_FAST"); v = (e && atoi(e) > 0) ? 1 : 0; }
+    return v;
+}
 
 enum { RTVTX_COLOUR = 0, RTVTX_ZETA = 1, RTVTX_BLIT = 2 };
 typedef struct {
@@ -46,6 +57,23 @@ typedef struct {
 #define RTVTX_N 64
 static RtvtxRange s_rtvtx[RTVTX_N];
 static u32 s_rtvtx_reads, s_rtvtx_stale, s_rtvtx_skipped;
+/* RSX_RTVTX_FAST: s_rtvtx_gen moves on every change to s_rtvtx; the bounds of
+ * the live ranges are rebuilt from it; s_rtvtx_npend counts pending marks. */
+static u32 s_rtvtx_gen = 1, s_rtvtx_bgen, s_rtvtx_npend;
+static u32 s_rtvtx_blo, s_rtvtx_bhi;   /* union of the live ranges, [blo, bhi); empty when blo >= bhi */
+static void rtvtx_bounds(void)
+{
+    if (s_rtvtx_bgen == s_rtvtx_gen) return;
+    u32 lo = 0xFFFFFFFFu, hi = 0;
+    for (int i = 0; i < RTVTX_N; i++)
+        if (s_rtvtx[i].live) { if (s_rtvtx[i].lo < lo) lo = s_rtvtx[i].lo; if (s_rtvtx[i].hi > hi) hi = s_rtvtx[i].hi; }
+    s_rtvtx_blo = lo; s_rtvtx_bhi = hi; s_rtvtx_bgen = s_rtvtx_gen;
+}
+static int rtvtx_may_overlap(u64 lo, u64 hi)
+{
+    rtvtx_bounds();
+    return s_rtvtx_blo < s_rtvtx_bhi && hi > s_rtvtx_blo && lo < s_rtvtx_bhi;
+}
 
 static u64 rtvtx_hash(u32 lo, u32 hi)
 {
@@ -85,21 +113,47 @@ static void rtvtx_mark(u32 lo, u32 hi, u32 surf, u32 pitch, u32 fmt, u8 kind, in
     r->lo = lo; r->hi = hi; r->surf = surf; r->pitch = pitch; r->fmt = fmt;
     r->kind = kind; r->frame = now; r->live = 1; r->pending = (u8)(pending != 0);
     r->hash = pending ? 0 : rtvtx_hash(lo, hi);
+    s_rtvtx_gen++;
+    if (pending) s_rtvtx_npend++;
 }
 
 static void rtvtx_settle(void)
 {
+    if (rtvtx_fast() && !s_rtvtx_npend) return;   /* nothing marked pending since the last settle */
+    s_rtvtx_npend = 0;
     for (int i = 0; i < RTVTX_N; i++)
         if (s_rtvtx[i].live && s_rtvtx[i].pending) {
             s_rtvtx[i].hash = rtvtx_hash(s_rtvtx[i].lo, s_rtvtx[i].hi);
             s_rtvtx[i].pending = 0;
+            s_rtvtx_gen++;
         }
 }
 
 /* The draw about to be recorded renders into these targets. */
+static void rtvtx_note_targets_impl(const rsx_state* st);
 static void rtvtx_note_targets(const rsx_state* st)
 {
     if (!st) return;
+    if (!rtvtx_fast()) { rtvtx_note_targets_impl(st); return; }
+    /* Every input rtvtx_mark reads. When the last call changed nothing (each
+     * mark found its surface already recorded this frame) and nothing changed
+     * since, this call would change nothing either. */
+    static u32 key[16], key_gen; static u64 key_clock; static int key_ok;
+    u32 k[16];
+    k[0] = st->surface_clip_y + st->surface_clip_h; k[1] = st->color_target;
+    k[2] = (st->color_mask & 0x01010101u) ? 1u : 0u; k[3] = st->surface_format;
+    for (int t = 0; t < 4; t++) { k[4 + t] = st->surface_color_offset[t]; k[8 + t] = st->surface_color_pitch[t]; }
+    k[12] = (u32)st->depth_test_enable; k[13] = (u32)st->depth_mask;
+    k[14] = st->surface_zeta_pitch; k[15] = st->surface_zeta_offset;
+    const u64 clock = s_gsamp_clock;
+    if (key_ok && key_gen == s_rtvtx_gen && key_clock == clock && !memcmp(k, key, sizeof k)) return;
+    const u32 g0 = s_rtvtx_gen;
+    rtvtx_note_targets_impl(st);
+    key_ok = s_rtvtx_gen == g0 && s_gsamp_clock == clock;
+    memcpy(key, k, sizeof k); key_gen = s_rtvtx_gen; key_clock = clock;
+}
+static void rtvtx_note_targets_impl(const rsx_state* st)
+{
     const u32 rows = st->surface_clip_y + st->surface_clip_h;
     if (!rows || rows > 4096) return;
     u32 mask = 0;
@@ -125,10 +179,11 @@ static void rtvtx_note_targets(const rsx_state* st)
  * were when the GPU wrote it. Returns the entry or NULL. */
 static RtvtxRange* rtvtx_find_stale(u32 lo, u32 hi)
 {
+    if (rtvtx_fast() && !rtvtx_may_overlap(lo, hi)) return NULL;
     for (int i = 0; i < RTVTX_N; i++) {
         RtvtxRange* r = &s_rtvtx[i];
         if (!r->live || hi <= r->lo || lo >= r->hi) continue;
-        if (rtvtx_hash(r->lo, r->hi) != r->hash) { r->live = 0; continue; }   /* CPU/SPU rewrote it */
+        if (rtvtx_hash(r->lo, r->hi) != r->hash) { r->live = 0; s_rtvtx_gen++; continue; }   /* CPU/SPU rewrote it */
         return r;
     }
     return NULL;
@@ -172,14 +227,35 @@ static int rtvtx_draw(u32 prim, u32 first, u32 count, int indexed)
     const rsx_state* st = s_d3d.current_rsx_state;
     if (!rtvtx_on() || !st || !count) return 0;
     rtvtx_settle();
+    const int fast = rtvtx_fast();
     int any = 0;
-    for (int i = 0; i < RTVTX_N && !any; i++) any = s_rtvtx[i].live;
+    if (fast) { rtvtx_bounds(); any = s_rtvtx_blo < s_rtvtx_bhi; }
+    else for (int i = 0; i < RTVTX_N && !any; i++) any = s_rtvtx[i].live;
     int stale = 0;
     if (any) {
         u32 vmin = first, vmax = first + count - 1;
         const int ilocal = (st->index_array_dma & 0xFu) == 0;
         const u32 isz = (((st->index_array_dma >> 4) & 0xFu) == 1) ? 2u : 4u;
-        if (indexed) {
+        int walk = indexed;
+        if (walk && fast) {
+            /* Any index the walk can find lies in [0, imax]: when no enabled
+             * attribute's range over all of those can touch a live surface,
+             * the attribute checks below find nothing, whatever vmin/vmax are. */
+            const u32 imax = isz == 2 ? 0xFFFEu : 0xFFFFFFFEu;
+            int need = 0;
+            if (st->vertex_data_base_index > 0xFFFFFFFFu - imax) need = 1;   /* vmax + base index could wrap */
+            for (int ai = 0; ai < 16 && !need; ai++) {
+                const rsx_vertex_attrib* a = &st->vertex_attribs[ai];
+                if (!a->enabled || !a->stride || (a->offset & 0x80000000u) || a->frequency > 1) continue;
+                const u32 base = ((a->offset & 0x7FFFFFFFu) + st->vertex_data_base_offset) & 0x0FFFFFFFu;
+                const u64 lo64 = base + (u64)st->vertex_data_base_index * a->stride;
+                u64 hi64 = base + (u64)(imax + st->vertex_data_base_index) * a->stride + rtvtx_attr_bytes(a);
+                if (hi64 > 0x10000000ull) hi64 = 0x10000000ull;   /* a checked range never ends above this */
+                if (lo64 < hi64 && rtvtx_may_overlap(lo64, hi64)) need = 1;
+            }
+            if (!need) { walk = 0; vmin = 1; vmax = 0; }
+        }
+        if (indexed && walk) {
             extern uint8_t* vm_base;
             extern u32 cellGcmResolveLocated(int local, u32 offset);
             const u32 ib = cellGcmResolveLocated(ilocal, st->index_array_offset);
@@ -193,6 +269,8 @@ static int rtvtx_draw(u32 prim, u32 first, u32 count, int indexed)
                     if (v < vmin) vmin = v;
                     if (v > vmax) vmax = v;
                 }
+        }
+        if (indexed) {
             if (ilocal) {
                 const u32 lo = (st->index_array_offset & 0x0FFFFFFFu) + first * isz, hi = lo + count * isz;
                 const RtvtxRange* r = rtvtx_find_stale(lo, hi);

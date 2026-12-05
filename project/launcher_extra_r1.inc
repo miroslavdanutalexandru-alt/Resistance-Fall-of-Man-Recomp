@@ -335,6 +335,11 @@ static void lx_register()
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "
            "logs\\run.log, naming the slowest file read and the longest wait of each such frame; cutscene movies are marked, not counted. For stutter reports. Off: nothing written.",
            "PORT_HITCH_LOG", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_hitchimports", "Hitch log: imports per 5 s",
+           "Log, needs Hitch breakdown log. Adds to each 5 s line the six firmware calls / system calls the game "
+           "thread waited in longest (ms and calls per frame), so the everyday \"blocked in imports\" time can be "
+           "attributed, not only that of 50 ms frames. Off: nothing added.",
+           "PORT_HITCH_IMPORTS", { {"Off", "0"}, {"On", "1"} });
     lx_add(6, "t_recprof", "Renderer draw-cost log",
            "Log. Every 5 s writes how long the renderer thread spends recording each draw, step by step, to "
            "logs\\run.log. For performance reports. Off: nothing written.",
@@ -466,6 +471,12 @@ static void lx_register()
            "the targets at once instead of one by one, as NVIDIA and Microsoft recommend. The same work in the same "
            "order, so the picture cannot change; the saving is small (well under 0.1 ms a frame). Off: one by one.",
            "RSX_BARRIER_BATCH", { {"Off", ""}, {"On", "1"} });
+    lx_add(3, "rtvtxfast", "Cheaper water stray-triangle checks",
+           "Experimental. Only does something while the Water stray-triangle log (or RFOM_RTVTX_SKIP) is on: that "
+           "check costs the renderer's draw-recording thread several ms a frame. On: draws that cannot touch a "
+           "rendered surface skip the index scan and the surface checks, and unchanged targets are not marked "
+           "again. Same results and the same log, so the picture cannot change. Off: the full check on every draw.",
+           "RSX_RTVTX_FAST", { {"Off", ""}, {"On", "1"} });
     lx_add(3, "gpuupload", "Use Resizable BAR for per-frame data",
            "Experimental. Needs Resizable BAR (on most recent laptops and desktops). Puts the data the game sends "
            "the graphics card every frame in the card's own memory instead of in system memory, so the GPU reads "
