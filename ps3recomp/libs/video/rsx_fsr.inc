@@ -984,14 +984,119 @@ static int fsr_chain_topk(u32 head, const u32* next, const float (*sigs)[FSR_SIG
     return n;
 }
 
+/* RSX_FSR_FASTMATCH (default 0): the same per-draw motion matching, cheaper on the FIFO thread.
+ *   - a draw whose matched constant rows all equal its program's previous draw this frame (a mesh split by
+ *     material: same world matrix) takes that draw's identity hashes instead of hashing every row again;
+ *   - the nearest-by-constants search walks the instance chain first and prefetches the candidates'
+ *     signatures, then runs the unchanged distance loop over them.
+ * Same inputs, same arithmetic, same order: the matches and motion vectors are identical.
+ * =2: check + measure. 64-frame blocks alternate the old and the new path; new-path blocks also run the old
+ * code on the same inputs and count any difference; every 600 frames one "[FSR] fastmatch" line with the
+ * mismatch counts and the record cost per scene draw of each path, by phase (verification time excluded). */
+static int s_fsr_fm = -1;
+static int fsr_fastmatch(void)
+{
+    if (s_fsr_fm < 0) {
+        s_fsr_fm = dlss_env_i("RSX_FSR_FASTMATCH", 0, 0, 2);
+        if (s_fsr_fm) fprintf(stderr, "[FSR] fast motion matching on%s (RSX_FSR_FASTMATCH)%c",
+                              s_fsr_fm == 2 ? " -- check mode: old/new A/B every 64 frames, verified" : "", 10);
+    }
+    return s_fsr_fm;
+}
+typedef struct { u32 tag, nr, vh; int nv; u64 hf, hv; } FsrHMemo;   /* tag = record frame + 1 */
+static FsrHMemo s_fsr_hmemo[FSR_VARY_VS];
+enum { FMP_KEY, FMP_ROWS, FMP_HASH, FMP_LOOKUP, FMP_CHAIN, FMP_AMBIG, FMP_FALLBACK, FMP_DIAG, FMP_TAIL, FMP_N };
+static u64 s_fm_ph[2][FMP_N], s_fm_tot[2], s_fm_draws[2], s_fm_frames[2];
+static u64 s_fm_vcyc, s_fm_t, s_fm_hash_n, s_fm_memo_n, s_fm_hash_bad, s_fm_chain_n, s_fm_chain_bad;
+static int s_fm_cur = -1;   /* this draw: -1 not timed, 0 old path, 1 new path (FIFO thread only) */
+#define FM_PH(k) do { if (s_fm_cur >= 0) { const u64 _t = __rdtsc(); s_fm_ph[s_fm_cur][k] += _t - s_fm_t; s_fm_t = _t; } } while (0)
+/* the nearest-by-constants loop exactly as in fsr_record_impl (the check mode's reference) */
+static void fsr_chain_ref(u32 head, const u32* next, const float (*sigs)[FSR_SIG_ROWS * 4], const float* sig,
+                          float ratio, int n, u32* best, float* bd, float* bd2)
+{
+    for (u32 c = head; c != 0xFFFFFFFFu && n < 64; c = next[c], n++) {
+        const float* ps = sigs[c]; float dsum = 0.0f;
+        const float lim = ratio > 0.0f ? *bd2 : *bd;
+        for (u32 k = 0; k < FSR_SIG_ROWS * 4; k += 4) {
+            for (u32 j = 0; j < 4; j++) { const float df = ps[k + j] - sig[k + j]; dsum += df < 0.0f ? -df : df; }
+            if (dsum >= lim) break;
+        }
+        if (!(dsum == dsum)) continue;
+        if (rfom_nn_feed(dsum, bd, bd2)) { *best = c; if (dsum == 0.0f) break; }
+    }
+}
+/* RSX_FSR_FASTMATCH: the same, with the chain walked and the signatures prefetched first */
+static void fsr_chain_fast(u32 head, const u32* next, const float (*sigs)[FSR_SIG_ROWS * 4], const float* sig,
+                           float ratio, int n, u32* best, float* bd, float* bd2)
+{
+    if (n >= 64) return;
+    u32 cl[64]; int cn = 0;
+    for (u32 c = head; c != 0xFFFFFFFFu && n + cn < 64; c = next[c]) {
+        cl[cn++] = c;
+        const char* p = (const char*)sigs[c];
+        _mm_prefetch(p, _MM_HINT_T0); _mm_prefetch(p + 64, _MM_HINT_T0);
+        _mm_prefetch(p + 128, _MM_HINT_T0); _mm_prefetch(p + 192, _MM_HINT_T0);
+        _mm_prefetch(p + sizeof sigs[0] - 1, _MM_HINT_T0);
+    }
+    for (int i = 0; i < cn; i++) {
+        const u32 c = cl[i];
+        const float* ps = sigs[c]; float dsum = 0.0f;
+        const float lim = ratio > 0.0f ? *bd2 : *bd;
+        for (u32 k = 0; k < FSR_SIG_ROWS * 4; k += 4) {
+            for (u32 j = 0; j < 4; j++) { const float df = ps[k + j] - sig[k + j]; dsum += df < 0.0f ? -df : df; }
+            if (dsum >= lim) break;
+        }
+        if (!(dsum == dsum)) continue;
+        if (rfom_nn_feed(dsum, bd, bd2)) { *best = c; if (dsum == 0.0f) break; }
+    }
+}
+/* FIFO thread, at each record frame's end (RSX_FSR_FASTMATCH=2 only) */
+static void fsr_fm_frame_end(u32 fr)
+{
+    if (s_fsr_fm != 2) return;
+    s_fm_frames[(fr >> 6) & 1u]++;
+    if ((fr + 1u) % 600u) return;
+    static LARGE_INTEGER q0; static u64 c0;
+    LARGE_INTEGER q1, qf; const u64 c1 = __rdtsc();
+    QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf);
+    const double tpus = (q0.QuadPart && c1 > c0 && q1.QuadPart > q0.QuadPart)
+                      ? (double)(c1 - c0) / ((double)(q1.QuadPart - q0.QuadPart) * 1e6 / (double)qf.QuadPart) : 0.0;
+    q0 = q1; c0 = c1;
+    if (tpus > 0.0) {
+        double us[2][FMP_N + 1], ms[2];
+        for (int m = 0; m < 2; m++) {
+            const double d = s_fm_draws[m] ? (double)s_fm_draws[m] : 1.0;
+            for (int k = 0; k < FMP_N; k++) us[m][k] = (double)s_fm_ph[m][k] / tpus / d;
+            us[m][FMP_N] = (double)s_fm_tot[m] / tpus / d;
+            ms[m] = s_fm_frames[m] ? (double)s_fm_tot[m] / tpus / 1000.0 / (double)s_fm_frames[m] : 0.0;
+        }
+        fprintf(stderr, "[FSR] fastmatch check: verified %llu hash memo hits of %llu hashed draws (%llu mismatches), %llu chain searches"
+                        " (%llu mismatches) | old: %llu draws, %.3f us/draw, %.3f ms/frame | new: %llu draws, %.3f us/draw, %.3f ms/frame%c",
+                (unsigned long long)s_fm_memo_n, (unsigned long long)s_fm_hash_n, (unsigned long long)s_fm_hash_bad,
+                (unsigned long long)s_fm_chain_n, (unsigned long long)s_fm_chain_bad,
+                (unsigned long long)s_fm_draws[0], us[0][FMP_N], ms[0], (unsigned long long)s_fm_draws[1], us[1][FMP_N], ms[1], 10);
+        for (int m = 0; m < 2; m++)
+            fprintf(stderr, "[FSR] fastmatch %s us/draw: key+history %.3f, rows %.3f, vary+hash %.3f, lookups %.3f, chain %.3f,"
+                            " ambiguity/rematch %.3f, fallback %.3f, diag %.3f, tail %.3f%c", m ? "new" : "old",
+                    us[m][FMP_KEY], us[m][FMP_ROWS], us[m][FMP_HASH], us[m][FMP_LOOKUP], us[m][FMP_CHAIN],
+                    us[m][FMP_AMBIG], us[m][FMP_FALLBACK], us[m][FMP_DIAG], us[m][FMP_TAIL], 10);
+    }
+    memset(s_fm_ph, 0, sizeof s_fm_ph); memset(s_fm_tot, 0, sizeof s_fm_tot);
+    memset(s_fm_draws, 0, sizeof s_fm_draws); memset(s_fm_frames, 0, sizeof s_fm_frames);
+    s_fm_hash_n = s_fm_memo_n = s_fm_hash_bad = s_fm_chain_n = s_fm_chain_bad = 0;
+}
+
 static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi);
 static void fsr_record(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi)
 {
     if (!dr) return;
     if (!g_fsr_live) { dr->fsr = 0; dr->fsr_up = 0.0f; return; }
-    const u64 t0 = __rdtsc();
+    const u64 t0 = __rdtsc(), v0 = s_fm_vcyc;
+    s_fm_cur = -1;
     fsr_record_impl(dr, vs_idx, dst, csrc, epi);
-    s_fsr_st_tsc += __rdtsc() - t0;
+    const u64 dt = __rdtsc() - t0 - (s_fm_vcyc - v0);   /* RSX_FSR_FASTMATCH=2: the verification is not record time */
+    s_fsr_st_tsc += dt;
+    if (s_fm_cur >= 0) { s_fm_tot[s_fm_cur] += dt; s_fm_draws[s_fm_cur]++; s_fm_cur = -1; }
 }
 static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi)
 {
@@ -1026,6 +1131,9 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
         vpx[4] = epi[4] + nx; vpx[5] = epi[5] + ny;
         return;
     }
+    const int fm = fsr_fastmatch() == 1 || (s_fsr_fm == 2 && ((fr >> 6) & 1u));   /* RSX_FSR_FASTMATCH */
+    const int fmv = s_fsr_fm == 2 && fm;                                            /* ...=2: verify it */
+    if (s_fsr_fm == 2) { s_fm_cur = fm; s_fm_t = __rdtsc(); }
     /* which draw is this: program, mesh size, material, nth such draw this frame */
     u64 h = 0x84222325CBF29CE4ull;
     h = fsr_mix(h, (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? s_d3d.vp_vs[vs_idx].hash : 0xFFFFFFFFu);
@@ -1057,6 +1165,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
      * dst -- that is an upload heap (write-combined), and reading it back cost
      * the FIFO thread ~60% of its time. Only 48 bytes of epilogue come from dst. */
     memcpy(hp + 8192, epi, 48);                 /* posscale, posoffset (un-jittered), branch -- v181: from the local copy */
+    FM_PH(FMP_KEY);
 
     /* v177: match last frame's draw by CONSTANTS among draws with the same
      * program/mesh/material. York draws thousands of repeated meshes (grass,
@@ -1073,6 +1182,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
           for (u32 r = 0; r < ve->crun_n && nr < 512; r++)
               for (u32 k = 0; k < ve->crun[r][1] && nr < 512; k++) rows[nr++] = ve->crun[r][0] + k;
       } else for (u32 k = 0; k < 16; k++) rows[nr++] = k;
+      FM_PH(FMP_ROWS);
       /* v184g: learn, per program, which rows differ from one draw to the
        * next (per-instance world transform, colours) and put those first in
        * the signature; rows shared by every instance (the camera) only fill
@@ -1086,11 +1196,22 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
        * fallback for things that really move. */
       u64 hf = 0xCBF29CE484222325ull, hv = 0xCBF29CE484222325ull; int nv = 0;
       const u8* vary = NULL;
+      FsrHMemo* hm = NULL; u32 vh = 0; int memo = 0;   /* RSX_FSR_FASTMATCH: the hashes of the program's previous draw */
       if (vs_idx >= 0 && vs_idx < FSR_VARY_VS) {
           u8* vy = s_fsr_vary[vs_idx];
           const u32 bk = fr & 1u; float* last = s_fsr_bank[bk][vs_idx];
           const int same = s_fsr_bankf[bk][vs_idx] == fr + 1u; s_fsr_bankf[bk][vs_idx] = fr + 1u;
           if (same && s_fsr_multi[vs_idx] < 255u) s_fsr_multi[vs_idx]++;
+          hm = &s_fsr_hmemo[vs_idx]; vh = vs_idx < s_d3d.vp_vs_n ? s_d3d.vp_vs[vs_idx].hash : 0xFFFFFFFFu;
+          if (fm && same && hm->tag == fr + 1u && hm->nr == nr && hm->vh == vh) {
+              /* last = that draw's rows and vy is as it left it: no row differs -> its hf / hv / nv */
+              int diff = 0;
+              for (u32 i = 0; i < nr; i++) {
+                  const u32 r = rows[i];
+                  if (memcmp(last + r * 4, csrc + (size_t)r * 16, 16)) { vy[r] = 1; memcpy(last + r * 4, csrc + (size_t)r * 16, 16); diff = 1; }
+              }
+              memo = !diff;
+          } else
           for (u32 i = 0; i < nr; i++) {
               const u32 r = rows[i];
               if (!same) memcpy(last + r * 4, csrc + (size_t)r * 16, 16);
@@ -1098,11 +1219,26 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
           }
           vary = vy;
       }
+      if (memo) { hf = hm->hf; hv = hm->hv; nv = hm->nv; }
+      else
       for (u32 i = 0; i < nr; i++) {
           const u32 r = rows[i]; const u64* q = (const u64*)(csrc + (size_t)r * 16);
           hf = (hf ^ q[0]) * 0x100000001B3ull; hf = (hf ^ q[1]) * 0x100000001B3ull;
           if (vary && vary[r]) { hv = (hv ^ q[0]) * 0x100000001B3ull; hv = (hv ^ q[1]) * 0x100000001B3ull; hv ^= r; nv++; }
       }
+      if (fmv && hm) {   /* RSX_FSR_FASTMATCH=2: the full hash, compared */
+          const u64 v0 = __rdtsc();
+          u64 rf = 0xCBF29CE484222325ull, rv = 0xCBF29CE484222325ull; int rn = 0;
+          for (u32 i = 0; i < nr; i++) {
+              const u32 r = rows[i]; const u64* q = (const u64*)(csrc + (size_t)r * 16);
+              rf = (rf ^ q[0]) * 0x100000001B3ull; rf = (rf ^ q[1]) * 0x100000001B3ull;
+              if (vary && vary[r]) { rv = (rv ^ q[0]) * 0x100000001B3ull; rv = (rv ^ q[1]) * 0x100000001B3ull; rv ^= r; rn++; }
+          }
+          s_fm_hash_n++; if (memo) s_fm_memo_n++;
+          if (rf != hf || rn != nv || (rn && rv != hv)) s_fm_hash_bad++;
+          const u64 dv = __rdtsc() - v0; s_fm_vcyc += dv; s_fm_t += dv;
+      }
+      if (hm) { hm->tag = fr + 1u; hm->nr = nr; hm->vh = vh; hm->hf = hf; hm->hv = hv; hm->nv = nv; }
       s_fsr_hfull[ring][slot] = hf; s_fsr_hvar[ring][slot] = nv ? hv : 0;
       { const int pm2 = s_fsr_map_cur ^ 1;
         fsr_pf(s_fsr_exf[pm2], fsr_mix(h, hf)); fsr_pf(s_fsr_exf[s_fsr_map_cur], fsr_mix(h, hf));
@@ -1111,6 +1247,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
           const u32 row = nr ? rows[(u32)(((u64)q * nr) / FSR_SIG_ROWS)] : 0u;
           memcpy(sig + q * 4, csrc + (size_t)row * 16, 16);
       }
+      FM_PH(FMP_HASH);
     }
     u64 prev_off = cur_off;                     /* no match: "did not move" */
     dr->fsr_mt = 0; dr->fsr_chain = 0; dr->fsr_bd = -1.0f; dr->fsr_slot = slot; dr->fsr_pslot = 0xFFFFFFFFu;
@@ -1170,6 +1307,21 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
             const float ratio = fsr_match_ratio();
             float bd2 = 3.0e38f;   /* nearest distinct runner-up (an identical signature is the same draw drawn twice) */
             const int searched = n < 64;
+            FM_PH(FMP_LOOKUP);
+            if (fm) {   /* RSX_FSR_FASTMATCH */
+                const u32 head = e->val ? e->val - 1u : 0xFFFFFFFFu;
+                const float (*sigs)[FSR_SIG_ROWS * 4] = (const float (*)[FSR_SIG_ROWS * 4])s_fsr_sig[pr];
+                const u32 b0 = best; const float d0 = bd, d20 = bd2;
+                fsr_chain_fast(head, s_fsr_next[pr], sigs, sig, ratio, n, &best, &bd, &bd2);
+                if (fmv && searched) {   /* =2: the old loop on the same inputs, compared bit for bit */
+                    const u64 v0 = __rdtsc();
+                    u32 rb = b0; float rd = d0, rd2 = d20;
+                    fsr_chain_ref(head, s_fsr_next[pr], sigs, sig, ratio, n, &rb, &rd, &rd2);
+                    s_fm_chain_n++;
+                    if (rb != best || memcmp(&rd, &bd, 4) || memcmp(&rd2, &bd2, 4)) s_fm_chain_bad++;
+                    const u64 dv = __rdtsc() - v0; s_fm_vcyc += dv; s_fm_t += dv;
+                }
+            } else
             for (u32 c = e->val ? e->val - 1u : 0xFFFFFFFFu; c != 0xFFFFFFFFu && n < 64; c = s_fsr_next[pr][c], n++) {   /* v184j: 256 -> 64 */
                 const float* ps = s_fsr_sig[pr][c]; float dsum = 0.0f;
                 const float lim = ratio > 0.0f ? bd2 : bd;
@@ -1180,6 +1332,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
                 if (!(dsum == dsum)) continue;
                 if (rfom_nn_feed(dsum, &bd, &bd2)) { best = c; if (dsum == 0.0f) break; }
             }
+            FM_PH(FMP_CHAIN);
             /* RSX_DLSS_MATCH_RATIO: a nearest-by-constants match whose runner-up (another instance of the same
              * program/mesh/material) is nearly as close is a guess -- during a turn, repeated building pieces
              * (York arches, pillars) pair with their neighbour and the whole piece gets that neighbour's motion
@@ -1234,6 +1387,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
                                        if (!dr->fsr_mt) dr->fsr_mt = 3; dr->fsr_bd = bd; dr->fsr_pslot = best; }
         }
     }
+    FM_PH(FMP_AMBIG);
     if (prev_off == cur_off && nokey && loose) {   /* RSX_DLSS_MV_LOOSE: same program and mesh, another material */
         const int lpm = s_fsr_map_cur ^ 1;
         const FsrMapE* le = fsr_find(s_fsr_lmap[lpm], s_fsr_map_gen[lpm], hl, 0);
@@ -1256,6 +1410,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
         if (co != ~0ull) { prev_off = co; dr->fsr_mt = 4; s_fsr_st_cam++; }
         else if (s_fsr_cp_still) dr->fsr_chain |= 0x8000u;   /* diag: camera-only motion is exactly zero (camera still) */
     }
+    FM_PH(FMP_FALLBACK);
     if ((dr->fsr_mt == 0 || dr->fsr_mt == 4) && objmv == 1 && (port_stats_log() || s_r1l_on)) {   /* what is still camera-only */
         s_mvr_st[dr->fsr_mt == 4 ? MVR_CAM_SPLIT : MVR_CAM_FILL]++;
         if (!mvw) mvw = MVWS_OTHER << 4;
@@ -1282,6 +1437,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
         } else s_mvr_st[MVR_CO_UNK]++;
     }
     if (dr->fsr_mt == 0 || dr->fsr_mt == 4) dr->fsr_why = (u8)(mvw ? mvw : MVWS_OTHER << 4);
+    FM_PH(FMP_DIAG);
     if (fsr_mv_diag() && vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n && s_d3d.vp_vs[vs_idx].ucode && s_d3d.vp_vs[vs_idx].ucode_n) {
         static u32 df, dn;   /* RSX_DLSS_MV_DIAG: every draw's origin, at most 4096 a frame */
         if (df != fr) { df = fr; dn = 0; }
@@ -1321,9 +1477,10 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
         cf->jnx = nx; cf->jny = ny;
         cam_note(dr, vs_idx, csrc, epi, rows, nr, fr, cf);
     }
+    FM_PH(FMP_TAIL);
 }
 /* FIFO thread, once per presented frame. */
-static void fsr_record_frame_end(void) { s_fsr_rec_frame++; }
+static void fsr_record_frame_end(void) { fsr_fm_frame_end(s_fsr_rec_frame); s_fsr_rec_frame++; }
 
 /* ======================= render-thread side ============================= */
 static HMODULE s_ffx_dll; static int s_ffx_dll_fail;
