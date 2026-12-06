@@ -261,6 +261,10 @@ static void lx_register()
            "which also sets how fast Hale turns, so it is held on while the recording plays and put back afterwards. "
            "Off: as before.",
            "RFOM_SCRIPT_TURN_FIX", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_aimassistrestore", "Aim assist comes back",
+           "Aim assist turns back on with a controller (or with Aim assist set to On). Before, the keyboard & mouse "
+           "\"off\" could end up in the save and then stayed off for good. Off: as before.",
+           "RFOM_AIM_ASSIST_RESTORE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_kbmdrivefix", "Jeep keyboard fix",
            "Lynx driver seat with the keyboard: W = gas, S = brake / reverse, A / D steer (Space and C still work: "
            "they are the game's own gas and brake buttons). With crouch set to toggle, reverse can't stick. On foot, "

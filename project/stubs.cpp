@@ -2024,8 +2024,8 @@ static int ml_coop_owner(uint32_t player, float rp, float ry)
 }
 /* Issue #26: aim assist on/off. Byte +0x74 of a player's controller options
  * block ([[player+0x3E90]+0x1AC0], the 0x78-byte per-controller entries that
- * func_002B3358 sets up with +0x74 = 1; no game menu shows it and the profile
- * does not save it) switches the game's aim assist for that player:
+ * func_002B3358 sets up with +0x74 = 1; no game menu shows it, but it is part
+ * of the settings block the save keeps) switches the game's aim assist for that player:
  *   func_002A4D14 (look code) at 0x2A5044 only takes the assist path when it
  *     is set: the view slows down over a target (factors f28/f30) and is pulled
  *     toward it (f26/f29), both applied to the look rates at 0x2A5060;
@@ -2035,8 +2035,8 @@ static int ml_coop_owner(uint32_t player, float rp, float ry)
  * PORT_AIM_ASSIST (RFOM_AIM_ASSIST also works; PORT_ wins): unset / auto = off
  * for the keyboard & mouse player, on for a controller; on / 1 = on (as on PS3);
  * off / 0 = off for every player. The F9 menu's "Aim assist" row changes it
- * live (rfom_aim_assist_set, rfom_pcextra.cpp). The original value is put back
- * as soon as assist should be on again. */
+ * live (rfom_aim_assist_set, rfom_pcextra.cpp). It is set back to 1 as soon as
+ * assist should be on again (RFOM_AIM_ASSIST_RESTORE, see aim_assist_apply). */
 extern "C" volatile int g_rfom_input_kbm;   /* cellPad.c: port 0 is the keyboard */
 static volatile int s_aa_mode = -2;   /* -2 not read yet, -1 auto, 0 off, 1 on */
 static int s_seq_aa_was = -1;   /* RFOM_SCRIPT_TURN_FIX: options byte +0x74 when the last recorded walk began */
@@ -2136,11 +2136,23 @@ static void aim_assist_apply(uint32_t player)
             if (n++ < 40) fprintf(stderr, "[aimassist] off for player 0x%08X (options 0x%08X, was %u)%c", player, opts, cur, 10);
         }
         if (cur) vm_write8(opts + 0x74, 0);
-    } else if (i < 8) {
-        vm_write8(opts + 0x74, saved[i].v);
-        static int n = 0;
-        if (n++ < 40) fprintf(stderr, "[aimassist] back on for player 0x%08X%c", player, 10);
-        saved[i].ea = 0;
+    } else {
+        /* RFOM_AIM_ASSIST_RESTORE: the options entries are part of the 0x3378-byte
+         * settings block the game saves (func_0004E72C / func_0004F298 copy it out,
+         * func_00050060 loads it back at 0x501D4) and only func_002B3358 (defaults)
+         * ever sets +0x74, always to 1. So a 0 here is the port's own "off" that got
+         * saved with a checkpoint; putting back that saved 0 left aim assist off for
+         * good, also with a controller or with "on". On = 1, as on PS3. */
+        static int fix = -1;
+        if (fix < 0) { const char* e = getenv("RFOM_AIM_ASSIST_RESTORE"); fix = (e && atoi(e) == 0) ? 0 : 1; }
+        if (i < 8) {
+            vm_write8(opts + 0x74, fix ? 1 : saved[i].v);
+            static int n = 0;
+            if (n++ < 40) fprintf(stderr, "[aimassist] back on for player 0x%08X%c", player, 10);
+            saved[i].ea = 0;
+        } else if (fix && !cur) {
+            vm_write8(opts + 0x74, 1);
+        }
     }
 }
 extern "C" void rfom_cheats_player(uint32_t player);   /* rfom_cheats.cpp */
