@@ -1,5 +1,5 @@
 # shaderscan release used by this port: https://github.com/miroslavdanutalexandru-alt/shaderscan (GPL-2.0-only)
 # Read by tools\get_shaderscan.ps1 (run by build.bat and so by Setup). To update: change all three lines.
-version=v1.0.1
-url=https://github.com/miroslavdanutalexandru-alt/shaderscan/releases/download/v1.0.1/shaderscan.exe
-sha256=a42135e71e444dd2dee88739156feca0e2c943f3223ab388330b62c0cc9b326d
+version=v1.0.3
+url=https://github.com/miroslavdanutalexandru-alt/shaderscan/releases/download/v1.0.3/shaderscan.exe
+sha256=332c3d5b29ff0ae512df32b8b0e151e7f0a41838eab8fc3e66828f2b998877c1
