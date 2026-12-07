@@ -1644,10 +1644,10 @@ extern "C" void vm_inline_refresh(void)
     vm_inl_span = (vm_inline_ok && lim > 0x10000u + 8u) ? lim - 8u - 0x10000u : 0u;
 }
 /* CPU maths switches, read once at start-up (1 / on / yes = on, 0 / off / no / false = off):
- *   PS3_PPU_FMADDS_INTERP (default 1): fmadds rounds a*c to double before the add,
- *     as RPCS3's PPU interpreter does (hardware and RPCS3 LLVM fuse). R2's Holar
- *     elevator soft lock (#36) happens with the fused form in RPCS3 too, not with
- *     its interpreter; the three ports share the lifter. 0 = fused.
+ *   PS3_PPU_FMADDS_INTERP (default 0): 0 = fmadds fused (fma to double, then to
+ *     single: RPCS3 LLVM, the closest form to the Cell's single rounding). 1 = a*c
+ *     rounded to double before the add, as RPCS3's PPU interpreter does (one more
+ *     rounding; fixes no known bug, see tmp/audit ACCURACY_CPU.md fmadds verdict).
  *   PS3_PPU_VMX_NJ (default 1): new PPU contexts start with VSCR[NJ] = 1 like the
  *     Cell's (see ppu_vscr_reset_value() in ppu_context.h), so VMX float ops flush
  *     denormals. 0 = the old zeroed VSCR (NJ = 0). */
@@ -1659,7 +1659,7 @@ static int ppu_fp_env(const char* name, int def)
     if ((e[0] == 'o' || e[0] == 'O') && (e[1] == 'f' || e[1] == 'F')) return 0;
     return 1;
 }
-extern "C" int ppu_fp_fmadds_interp = ppu_fp_env("PS3_PPU_FMADDS_INTERP", 1);
+extern "C" int ppu_fp_fmadds_interp = ppu_fp_env("PS3_PPU_FMADDS_INTERP", 0);
 extern "C" int ppu_vmx_nj = ppu_fp_env("PS3_PPU_VMX_NJ", 1);
 /* PS3_PPU_ACCURATE_VEXPLOG (default 1): vexptefp / vlogefp return the Cell's estimates (ppu_vmx.h,
  * bit-exact with RPCS3, which always uses them). 0 = the exact exp2f / log2f, as before. */
