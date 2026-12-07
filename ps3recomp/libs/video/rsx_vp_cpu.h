@@ -181,6 +181,30 @@ static void vpcpu_attr_default(float v[16][4])
 {
     for (int i = 0; i < 16; i++) { v[i][0] = v[i][1] = v[i][2] = 0.0f; v[i][3] = 1.0f; }
 }
+/* The program reads constants through the address register (D3 bit 1: c[A0 + n]) -- a bone palette. */
+static int vpcpu_uses_rel(const uint8_t* uc, uint32_t n)
+{
+    if (!uc) return 0;
+    for (uint32_t i = 0; i < n; i++) if ((vpcpu_rd(uc + (size_t)i * 16u + 12u) >> 1) & 1u) return 1;
+    return 0;
+}
+/* The program reads constant row idx directly (not through the address register). */
+static int vpcpu_reads_const(const uint8_t* uc, uint32_t n, uint32_t idx)
+{
+    if (!uc) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t* p = uc + (size_t)i * 16u;
+        const uint32_t d1 = vpcpu_rd(p + 4), d2 = vpcpu_rd(p + 8), d3 = vpcpu_rd(p + 12);
+        if (!((d3 >> 1) & 1u) && ((d1 >> 12) & 0x3FFu) == idx) {
+            const uint32_t src0 = ((d2 >> 23) & 0x1FFu) | ((d1 & 0xFFu) << 9), src1 = (d2 >> 6) & 0x1FFFFu,
+                           src2 = ((d3 >> 21) & 0x7FFu) | ((d2 & 0x3Fu) << 11);
+            if ((src0 & 3u) == 3u || (src1 & 3u) == 3u || (src2 & 3u) == 3u) return 1;
+        }
+        if (d3 & 1u) break;   /* END */
+    }
+    return 0;
+}
+
 static int vpcpu_differs(const float a[4], const float b[4])
 {
     for (int k = 0; k < 4; k++) {

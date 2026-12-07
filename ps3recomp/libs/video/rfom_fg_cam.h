@@ -333,6 +333,37 @@ static inline int rfom_viewmodel_near(double x, double y, double w, double thr)
     if (!(thr > 0.0) || !(w == w) || !(x == x) || !(y == y)) return 0;
     return (w < 0 ? -w : w) < thr && (x < 0 ? -x : x) < 2.0 * thr && (y < 0 ? -y : y) < 2.0 * thr;
 }
+/* RSX_DLSS_VIEWMODEL_NEAR: the near plane of the projection a draw was transformed with, from its clip z / w rows
+ * (R1 vertex programs: c[10] / c[11] of the c[8..11] view-projection). game.elf FUN_000b4618 builds every
+ * projection as z = z_v * f/(f-n) - n*f/(f-n), w = z_v, so whatever the view and model transform, row z = k * row w
+ * + (0, 0, 0, -k*n) with k = f/(f-n). 0 = the rows are not such a projection (2D / HUD / post programs). */
+static inline int rfom_proj_near(const float* rz, const float* rw, double* near_out)
+{
+    double k = 0.0, m = 0.0;
+    int kn = 0;
+    for (int i = 0; i < 3; i++) { const double a = rw[i] < 0 ? -rw[i] : rw[i]; if (a > m) m = a; }
+    if (!(m > 1e-6) || !(m < 1e12)) return 0;
+    for (int i = 0; i < 3; i++) {
+        const double a = rw[i] < 0 ? -rw[i] : rw[i];
+        if (a < 1e-3 * m) { const double z = rz[i] < 0 ? -rz[i] : rz[i]; if (z > 1e-3 * m * 2.0) return 0; continue; }
+        const double ki = (double)rz[i] / (double)rw[i];
+        if (!kn) { k = ki; kn = 1; } else if ((ki - k < 0 ? k - ki : ki - k) > 1e-3 * (k < 0 ? -k : k)) return 0;
+    }
+    if (!kn || !(k > 1.0) || !(k < 2.0)) return 0;
+    const double n = ((double)rw[3] * k - (double)rz[3]) / k;
+    if (!(n > 1e-4) || !(n < 100.0)) return 0;
+    *near_out = n;
+    return 1;
+}
+/* The first-person weapon is drawn with the game's second view camera (game.elf FUN_0001a448 / FUN_00019e38: view
+ * +0x1480, near 0.05, FOV from the weapon table) while the world uses +0x1180 (near 0.125, 0.25 scoped): a draw
+ * whose projection near plane is well under the world camera's is the viewmodel. world_near = the view camera's
+ * near (g_rfom_cam_near), 0 / implausible = the game's 0.125. */
+static inline int rfom_vm_by_near(double draw_near, double world_near)
+{
+    const double ref = world_near > 0.09 && world_near < 10.0 ? world_near : 0.125;
+    return draw_near > 0.0 && draw_near < 0.7 * ref;
+}
 
 /* RSX_DLSS_MV_REMATCH (rsx_fsr.inc fsr_rematch): an object's probe point as one draw puts it on screen -- ndc x, y
  * and clip w from the post-viewport clip position c[4]. ok = 0: not finite, all zero, or at / behind the eye. */

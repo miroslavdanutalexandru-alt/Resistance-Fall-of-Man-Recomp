@@ -535,9 +535,37 @@ static int dlss_cam_rep(void)
 typedef struct { volatile u32 hash; rfom_camrep_t r; } CamRep;
 static CamRep s_cam_rep[512];
 static CamRep* cam_rep(u32 hash) { return &s_cam_rep[(hash * 2654435761u) >> 23]; }
-typedef struct { u32 hash; u8 st; signed char pa; u8 pk; } CamProg;   /* st: 0 unknown, 1 position attribute pa, 2 can't evaluate;
-                                                                         pk (fsr_rematch probe): 0 unknown, 1 runs, 2 refused */
+typedef struct { u32 hash; u8 st; signed char pa; u8 pk; u8 rel; u8 vz; } CamProg;   /* st: 0 unknown, 1 position attribute pa, 2 can't evaluate;
+                                                                         pk (fsr_rematch probe): 0 unknown, 1 runs, 2 refused;
+                                                                         rel / vz: 0 unknown, 1 yes, 2 no (fsr_prog_rel / fsr_vm_proj) */
 static CamProg s_cam_prog[512];
+/* RSX_DLSS_CAM_NOSKIN (default 1, 0 = off): programs that read their transform through the address register
+ * (c[A0 + 31..37]: a skinned mesh's bone palette -- characters, ragdolls, the arms) are not camera candidates. Their
+ * "camera" is the bone's motion: two programs of one character agree with each other and outvoted the world
+ * (York: FD7203A5 / 946AC541 tied the static world 494DC340 / 03B2CA99 / 3D5A3940, so most turning frames had no
+ * camera, and RFOM_DLSS_CAM_REP then left the world programs out). */
+static int dlss_cam_noskin(void) { static int v = -1; if (v < 0) v = dlss_env_i("RSX_DLSS_CAM_NOSKIN", 1, 0, 1); return v; }
+static int fsr_prog_rel(const VPVSEntry* ve, CamProg* pg)
+{
+    if (!pg->rel) pg->rel = vpcpu_uses_rel(ve->ucode, ve->ucode_n) ? 1 : 2;
+    return pg->rel == 1;
+}
+/* RSX_DLSS_VIEWMODEL_NEAR (default 1, 0 = the eye-distance rule only): the first-person weapon is told by the camera
+ * it was drawn with (rfom_vm_by_near: the weapon camera's near plane, decoded from the draw's c[10] / c[11]) instead
+ * of by how close its object origin is to the eye. Programs that don't take clip z / w from c[10] / c[11] keep the
+ * distance rule. */
+static int fsr_vm_near_on(void) { static int v = -1; if (v < 0) v = dlss_env_i("RSX_DLSS_VIEWMODEL_NEAR", 1, 0, 1); return v; }
+/* 1 weapon camera, 0 world camera, -1 undecided (off, or not a c[8..11] projection) */
+static int fsr_vm_proj(const VPVSEntry* ve, CamProg* pg, const char* csrc)
+{
+    if (!fsr_vm_near_on() || !ve->ucode || !ve->ucode_n) return -1;
+    if (!pg->vz) pg->vz = vpcpu_reads_const(ve->ucode, ve->ucode_n, 10) && vpcpu_reads_const(ve->ucode, ve->ucode_n, 11) ? 1 : 2;
+    if (pg->vz != 1) return -1;
+    const float* c = (const float*)csrc;
+    double n;
+    if (!rfom_proj_near(c + 10 * 4, c + 11 * 4, &n)) return -1;
+    return rfom_vm_by_near(n, (double)g_rfom_cam_near);
+}
 static CamFrame* cam_frame(u32 fr)
 {
     CamFrame* cf = &s_cam[fr % FSR_RING];
@@ -559,6 +587,9 @@ static void cam_note(const D3D12DrawRecord* dr, int vs_idx, const char* csrc, co
     if (vs_idx < 0 || vs_idx >= s_d3d.vp_vs_n || vs_idx >= FSR_VARY_VS) return;
     const VPVSEntry* ve = &s_d3d.vp_vs[vs_idx];
     if (!ve->ucode || !ve->ucode_n) return;
+    CamProg* pg = &s_cam_prog[(ve->hash * 2654435761u) >> 23];
+    if (pg->hash != ve->hash) { pg->hash = ve->hash; pg->st = 0; pg->pa = -1; pg->pk = 0; pg->rel = 0; pg->vz = 0; }
+    if (dlss_cam_noskin() && fsr_prog_rel(ve, pg)) return;
     if (s_fsr_multi[vs_idx] < 16u || s_fsr_bankf[(fr - 1u) & 1u][vs_idx] != fr) return;
     int per = 0;
     for (u32 i = 0; i < cf->n; i++) if (cf->prog[i] == ve->hash) per++;
@@ -571,8 +602,6 @@ static void cam_note(const D3D12DrawRecord* dr, int vs_idx, const char* csrc, co
             probe = 1;
         }
     }
-    CamProg* pg = &s_cam_prog[(ve->hash * 2654435761u) >> 23];
-    if (pg->hash != ve->hash) { pg->hash = ve->hash; pg->st = 0; pg->pa = -1; pg->pk = 0; }
     if (pg->st == 2) return;
     cf->tried++;
     static float cur[512 * 4], prv[512 * 4];   /* FIFO thread only */
@@ -623,11 +652,13 @@ static int fsr_vm_near(int vs_idx, const char* csrc, u32 fr)
     if (!(thr > 0.0f) || vs_idx < 0 || vs_idx >= s_d3d.vp_vs_n) return 0;
     const VPVSEntry* ve = &s_d3d.vp_vs[vs_idx];
     if (!ve->ucode || !ve->ucode_n) return 0;
+    CamProg* pg = &s_cam_prog[(ve->hash * 2654435761u) >> 23];
+    if (pg->hash != ve->hash) { pg->hash = ve->hash; pg->st = 0; pg->pa = -1; pg->pk = 0; pg->rel = 0; pg->vz = 0; }
+    const int pv = fsr_vm_proj(ve, pg, csrc);
+    if (pv >= 0) return pv;
     static u32 bf, bn;
     if (bf != fr) { bf = fr; bn = 0; }
     if (bn >= 256u) return 0;
-    CamProg* pg = &s_cam_prog[(ve->hash * 2654435761u) >> 23];
-    if (pg->hash != ve->hash) { pg->hash = ve->hash; pg->st = 0; pg->pa = -1; pg->pk = 0; }
     if (pg->st == 2) return 0;   /* skinned / not evaluable: no single object origin */
     bn++;
     static float c[512 * 4];   /* FIFO thread only */
@@ -703,8 +734,19 @@ static double fsr_mv_rm_ratio(void)
 static CamProg* fsr_cam_prog(const VPVSEntry* ve)
 {
     CamProg* pg = &s_cam_prog[(ve->hash * 2654435761u) >> 23];
-    if (pg->hash != ve->hash) { pg->hash = ve->hash; pg->st = 0; pg->pa = -1; pg->pk = 0; }
+    if (pg->hash != ve->hash) { pg->hash = ve->hash; pg->st = 0; pg->pa = -1; pg->pk = 0; pg->rel = 0; pg->vz = 0; }
     return pg;
+}
+/* view-attached (weapon / arms): by the camera the draw used (fsr_vm_proj), else origin probe o within thr of the eye */
+static int fsr_vm_is(int vs_idx, const char* csrc, const float o[4], float thr)
+{
+    if (!(thr > 0.0f)) return 0;
+    if (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) {
+        const VPVSEntry* ve = &s_d3d.vp_vs[vs_idx];
+        const int pv = fsr_vm_proj(ve, fsr_cam_prog(ve), csrc);
+        if (pv >= 0) return pv;
+    }
+    return (o[0] != 0.0f || o[1] != 0.0f || o[2] != 0.0f || o[3] != 0.0f) && rfom_viewmodel_near(o[0], o[1], o[3], thr);
 }
 /* FIFO thread: the program's position input, once (st 1 rigid / 2 skinned, morphing or not evaluable) */
 static void fsr_prog_st(const VPVSEntry* ve, CamProg* pg, const char* csrc)
@@ -783,6 +825,8 @@ static int fsr_rm_near_quick(int vs_idx, const char* csrc, const float* epi)
     const VPVSEntry* ve = &s_d3d.vp_vs[vs_idx];
     if (!ve->ucode || !ve->ucode_n) return 0;
     CamProg* pg = fsr_cam_prog(ve);
+    const int pv = fsr_vm_proj(ve, pg, csrc);
+    if (pv >= 0) return pv;
     if (pg->pk == 2) return 0;
     fsr_prog_st(ve, pg, csrc);
     float o[4], q[4];
@@ -843,7 +887,7 @@ static void fsr_va_add(u32 fr, RfomMvPt p)
 static void fsr_va_note(int vs_idx, const char* csrc, const float* epi, u32 fr)
 {
     float o[4], q[4];
-    if (fsr_va_probe(vs_idx, csrc, epi, o, q) && rfom_viewmodel_near(o[0], o[1], o[3], fsr_vm_w())) fsr_va_add(fr, rfom_mv_pt(q));
+    if (fsr_va_probe(vs_idx, csrc, epi, o, q) && fsr_vm_is(vs_idx, csrc, o, fsr_vm_w())) fsr_va_add(fr, rfom_mv_pt(q));
 }
 /* kn: 2 view-attached key, 0 unknown (1 = known far: never asked). At most 128 probes a frame (64 for unknown keys). */
 static int fsr_va_still(int vs_idx, const char* csrc, const float* epi, u32 fr, int kn)
@@ -853,7 +897,7 @@ static int fsr_va_still(int vs_idx, const char* csrc, const float* epi, u32 fr, 
     if (kn == 2 ? nk >= 128u : nu >= 64u) return 0;
     if (kn == 2) nk++; else nu++;
     float o[4], q[4];
-    if (!fsr_va_probe(vs_idx, csrc, epi, o, q) || !rfom_viewmodel_near(o[0], o[1], o[3], fsr_vm_w())) return 0;
+    if (!fsr_va_probe(vs_idx, csrc, epi, o, q) || !fsr_vm_is(vs_idx, csrc, o, fsr_vm_w())) return 0;
     const RfomMvPt p = rfom_mv_pt(q);
     if (!p.ok) return 0;
     const u32 b = (fr - 1u) & 1u;
@@ -926,8 +970,7 @@ static int fsr_rematch_body(int vs_idx, const char* csrc, const float* epi, cons
     if (k < 0) return fsr_rm_fail(MVR_RM_NOPROBE, MVW_NOPROBE);
     const RfomMvPt pc = rfom_mv_pt(q);
     const float vm = fsr_vm_w();
-    const int near_eye = fsr_mv_viewlock_on() && vm > 0.0f && (o0[0] != 0.0f || o0[1] != 0.0f || o0[2] != 0.0f || o0[3] != 0.0f) &&
-                         rfom_viewmodel_near(o0[0], o0[1], o0[3], vm);
+    const int near_eye = fsr_mv_viewlock_on() && fsr_vm_is(vs_idx, csrc, o0, vm);
     static float buf[512 * 4];   /* FIFO thread only */
     /* where the object was last frame if it stayed put: (a) own per-instance rows + last frame's shared rows */
     RfomMvPt rs[2]; int nrs = 0;
