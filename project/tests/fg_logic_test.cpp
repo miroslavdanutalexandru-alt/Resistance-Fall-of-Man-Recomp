@@ -606,6 +606,38 @@ static void test_nn_ambiguous()
 	CHECK(!rfom_viewmodel_near(0.0, 0.0, 0.4, 0.0));      // RSX_DLSS_VIEWMODEL_W=0: off
 	volatile double z0 = 0.0;
 	CHECK(!rfom_viewmodel_near(0.0, 0.0, z0 / z0, 1.0));  // NaN
+	// RSX_DLSS_VIEWMODEL_NEAR: the near plane of FUN_000b4618's projection, back from c[10] / c[11] of proj * view
+	{
+		auto rows = [](double n, double f, float rz[4], float rw[4]) {
+			const double k = f / (f - n), ca = std::cos(0.7), sa = std::sin(0.7);
+			const double fwd[3] = { sa * 0.6, -0.8, ca * 0.6 }, eye[3] = { 120.5, 7.25, -33.0 };
+			const double t = -(fwd[0] * eye[0] + fwd[1] * eye[1] + fwd[2] * eye[2]);
+			for (int i = 0; i < 3; i++) { rw[i] = (float)fwd[i]; rz[i] = (float)(k * fwd[i]); }
+			rw[3] = (float)t; rz[3] = (float)(k * t - k * n);
+		};
+		float rz[4], rw[4]; double n = 0.0;
+		rows(0.05, 1000.0, rz, rw);   // the weapon camera (view +0x1480)
+		CHECK(rfom_proj_near(rz, rw, &n) && std::fabs(n - 0.05) < 0.01 && rfom_vm_by_near(n, 0.125));
+		rows(0.125, 1000.0, rz, rw);  // the world camera
+		CHECK(rfom_proj_near(rz, rw, &n) && std::fabs(n - 0.125) < 0.01 && !rfom_vm_by_near(n, 0.125));
+		rows(0.25, 1000.0, rz, rw);   // scoped
+		CHECK(rfom_proj_near(rz, rw, &n) && !rfom_vm_by_near(n, 0.25) && !rfom_vm_by_near(n, 0.0));
+		CHECK(rfom_vm_by_near(0.05, 0.05) && rfom_vm_by_near(0.05, 0.0));   // weapon camera captured / none yet: the game's 0.125
+		const float oz[4] = { 0, 0, 0.001f, 0.5f }, ow[4] = { 0, 0, 0, 1 };   // orthographic (HUD): w row has no xyz
+		CHECK(!rfom_proj_near(oz, ow, &n));
+		const float bz[4] = { 1, 0, 0, 0 }, bw[4] = { 0, 1, 0, 0 };          // rows that aren't a projection
+		CHECK(!rfom_proj_near(bz, bw, &n));
+	}
+	// RSX_DLSS_CAM_NOSKIN / VIEWMODEL_NEAR: relative (c[A0 + n]) and direct constant reads in the microcode
+	{
+		uint8_t uc[32] = {};
+		auto wr = [&](int i, int w, uint32_t v) { for (int b = 0; b < 4; b++) uc[i * 16 + w * 4 + b] = (uint8_t)(v >> (8 * b)); };
+		wr(0, 1, 10u << 12); wr(0, 2, 3u << 23);   // src0 = constant, const_src 10
+		wr(1, 1, 11u << 12); wr(1, 2, 3u << 23); wr(1, 3, 1u);   // c[11], END
+		CHECK(!vpcpu_uses_rel(uc, 2) && vpcpu_reads_const(uc, 2, 10) && vpcpu_reads_const(uc, 2, 11) && !vpcpu_reads_const(uc, 2, 8));
+		wr(1, 3, 1u | 2u);                          // c[A0 + 11]
+		CHECK(vpcpu_uses_rel(uc, 2) && !vpcpu_reads_const(uc, 2, 11));
+	}
 }
 // RFOM_DLSS_CAM_REP: a program whose candidates keep missing the solved camera is left out, then let back in
 static void test_camrep()

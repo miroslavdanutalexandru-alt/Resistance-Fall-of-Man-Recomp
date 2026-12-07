@@ -299,6 +299,16 @@ static void lx_register()
            "job manager stopped a physics worker for good, so every physics batch waited 2 seconds. The helper is "
            "repaired before it can run. Off: as before (the stutter can come back).",
            "SPU_PM_STUB_REPAIR", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_fgcamskin", "Frame generation: camera from the world, not from characters",
+           "Ghosting / judder fix for Frame Generation in turns. The camera motion that generated frames use is no "
+           "longer worked out from animated characters and the arms (their bones move on their own, so they "
+           "outvoted the level and many turning frames had no camera at all). Off: as before.",
+           "RSX_DLSS_CAM_NOSKIN", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_fgvmcam", "Frame generation: find the gun by the game's weapon camera",
+           "Ghosting fix for the gun and arms with Frame Generation. The game draws the first-person weapon with its "
+           "own camera; the port now uses that to recognise every gun and arm piece (before: a guess by distance "
+           "from the eye, which missed parts). Off: as before (the distance guess only).",
+           "RSX_DLSS_VIEWMODEL_NEAR", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_fghudlost", "Frame generation: pause when the HUD vanishes",
            "Ghosting fix for DLSS Frame Generation. When the HUD disappears during a level (scripted moments, death "
            "camera, overlays) and the camera stands completely still, generated frames are paused until the HUD comes "
