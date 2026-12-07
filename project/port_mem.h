@@ -24,6 +24,7 @@ typedef struct port_large_pages {
     size_t bytes;         /* committed in large pages */
     size_t page;          /* GetLargePageMinimum() */
     const char* reason;   /* why not active (NULL when active or not requested) */
+    int watched;          /* the normal-page parts have MEM_WRITE_WATCH */
 } port_large_pages;
 
 static inline int port_large_pages_env(void) { return port_native_parse_bool(getenv("PORT_LARGE_PAGES"), 0); }
@@ -60,8 +61,10 @@ static inline const char* port_mem_lock_privilege(void)
 /* Reserves `total` bytes in one place with [off, off + len) committed read/write in large pages and the rest
  * reserved as normal pages around it (up to three allocations: a commit that crosses a boundary must be split
  * per allocation, see the callers). Returns the base, or NULL with st->reason set when large pages cannot be had
- * (nothing is left allocated; the caller reserves normally). off and len must be multiples of the large-page size. */
-static inline void* port_mem_reserve_large_window(size_t total, size_t off, size_t len, port_large_pages* st)
+ * (nothing is left allocated; the caller reserves normally). off and len must be multiples of the large-page size.
+ * watch: reserve the normal-page parts with MEM_WRITE_WATCH (large pages cannot have it); a part whose reserve
+ * fails with it is reserved without, and st->watched says whether both got it. */
+static inline void* port_mem_reserve_large_window(size_t total, size_t off, size_t len, port_large_pages* st, int watch)
 {
     st->active = 0; st->bytes = 0; st->reason = NULL;
     st->page = GetLargePageMinimum();
@@ -82,15 +85,25 @@ static inline void* port_mem_reserve_large_window(size_t total, size_t off, size
                              ? "not enough contiguous memory" : (e == ERROR_PRIVILEGE_NOT_HELD ? "no privilege" : "allocation failed");
             return NULL;
         }
-        void* lo = off ? VirtualAlloc(base, off, MEM_RESERVE, PAGE_READWRITE) : base;
-        void* hi = off + len < total ? VirtualAlloc(base + off + len, total - off - len, MEM_RESERVE, PAGE_READWRITE) : base;
+        const DWORD wf = watch ? MEM_WRITE_WATCH : 0;
+        int watched = watch;
+        void* lo = base;
+        if (off) {
+            lo = VirtualAlloc(base, off, MEM_RESERVE | wf, PAGE_READWRITE);
+            if (!lo && wf) { watched = 0; lo = VirtualAlloc(base, off, MEM_RESERVE, PAGE_READWRITE); }
+        }
+        void* hi = base;
+        if (off + len < total) {
+            hi = VirtualAlloc(base + off + len, total - off - len, MEM_RESERVE | wf, PAGE_READWRITE);
+            if (!hi && wf) { watched = 0; hi = VirtualAlloc(base + off + len, total - off - len, MEM_RESERVE, PAGE_READWRITE); }
+        }
         if (!lo || !hi) {
             if (lo && off) VirtualFree(lo, 0, MEM_RELEASE);
             if (hi && off + len < total) VirtualFree(hi, 0, MEM_RELEASE);
             VirtualFree(lp, 0, MEM_RELEASE);
             continue;
         }
-        st->active = 1; st->bytes = len;
+        st->active = 1; st->bytes = len; st->watched = watched;
         return base;
     }
     st->reason = "no address space";

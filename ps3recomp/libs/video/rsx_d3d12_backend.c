@@ -9021,6 +9021,52 @@ static int tex_mips_on(void)
     if (en < 0) { const char* e = getenv("RSX_TEX_MIPS"); en = e ? atoi(e) : 1; }
     return en;
 }
+/* RSX_CUBE_FACE_EXACT (default 1): cube face stride as RPCS3 lays it out
+ * (TextureUtils.cpp get_subresources_layout_impl). A face is its whole mip
+ * chain (exact mip count), DXT levels use the format's block size (8 for DXT1,
+ * 16 for DXT2/3/4/5), swizzled and DXT faces are 128-byte aligned, and linear
+ * (LN) faces use TEXTURE_CONTROL3's pitch for every row without alignment.
+ * 0 = the old stride (8-byte DXT blocks, packed rows, always 128-aligned). */
+static int cube_face_exact(void)
+{
+    static int en = -1;
+    if (en < 0) { const char* e = getenv("RSX_CUBE_FACE_EXACT"); en = e ? atoi(e) != 0 : 1; }
+    return en;
+}
+static u32 tex_layout_pitch(u32 fmt, int cube, u32 mips, u32 tpitch)
+{
+    if (cube && (fmt & 0x20u) && cube_face_exact()) return tpitch;
+    return (cube || mips > 1) ? 0 : tpitch;
+}
+static u32 tex_cube_face_bytes(u32 fmt, u32 w, u32 h, u32 mips, const rsx_tex_layout* tl)
+{
+    const int dxt = tl->compressed;
+    const u32 bpp = dxt ? 1u : tl->bytes_per_texel;
+    u32 n = mips ? mips : 1u;
+    if (!cube_face_exact()) {
+        u32 total = 0;
+        for (u32 lw = w, lh = h, l = 0; l < n; l++) {
+            total += dxt ? (((lw + 3) / 4) * 8u * ((lh + 3) / 4)) : (lw * lh * bpp);
+            if (lw > 1) lw >>= 1;
+            if (lh > 1) lh >>= 1;
+        }
+        return (total + 127u) & ~127u;
+    }
+    u32 maxl = 1;
+    for (u32 m = w > h ? w : h; m > 1; m >>= 1) maxl++;
+    if (n > maxl) n = maxl;
+    const int ln = (fmt & 0x20u) != 0;
+    u64 total = 0;
+    for (u32 lw = w, lh = h, l = 0; l < n; l++) {
+        const u32 rows = dxt ? (lh + 3) / 4 : lh;
+        const u32 rb = dxt ? ((lw + 3) / 4) * (tl->block_bytes ? tl->block_bytes : 16u) : lw * bpp;
+        total += (u64)(ln && tl->row_bytes > rb ? tl->row_bytes : rb) * rows;
+        if (lw > 1) lw >>= 1;
+        if (lh > 1) lh >>= 1;
+    }
+    if (!ln) total = (total + 127u) & ~127ull;
+    return total > 0xFFFFFFFFull ? 0xFFFFFFFFu : (u32)total;
+}
 /* Guest bytes from the texture's offset that vp_upload_tex_slot_impl reads --
  * the range the change check (hash or write watch) covers. RSX_TEXCSUM_EXACT:
  * level 0 with its pitch padding, every cube face (each face is a whole mip
@@ -9029,7 +9075,7 @@ static int tex_mips_on(void)
 static u32 tex_src_nb(u32 fmt, u32 w, u32 h, int cube, u32 mips, u32 tpitch)
 {
     rsx_tex_layout tl;
-    rsx_texture_layout_pitched(fmt, w, h, (cube || mips > 1) ? 0 : tpitch, &tl);
+    rsx_texture_layout_pitched(fmt, w, h, tex_layout_pitch(fmt, cube, mips, tpitch), &tl);
     const int dxt = tl.compressed;
     const u32 bpp = dxt ? 1u : tl.bytes_per_texel;
     const u32 legacy = dxt ? tl.dst_row_bytes * tl.rows : w * h * bpp;
@@ -9038,14 +9084,7 @@ static u32 tex_src_nb(u32 fmt, u32 w, u32 h, int cube, u32 mips, u32 tpitch)
     if (lvl0 < legacy) lvl0 = legacy;
     u64 span = lvl0;
     if (cube) {
-        u32 total = 0;   /* same face stride as the upload's _face_bytes */
-        for (u32 lw = w, lh = h, l = 0; l < (mips ? mips : 1u); l++) {
-            total += dxt ? (((lw + 3) / 4) * (bpp == 8 ? 16u : 8u) * ((lh + 3) / 4))
-                         : (lw * lh * bpp);
-            if (lw > 1) lw >>= 1;
-            if (lh > 1) lh >>= 1;
-        }
-        span = 5ull * ((total + 127u) & ~127u) + lvl0;
+        span = 5ull * tex_cube_face_bytes(fmt, w, h, mips, &tl) + lvl0;   /* the upload's face stride */
     } else if (tex_mips_on() && mips > 1 && (dxt || tl.swizzled)) {
         u64 goff = 0;
         u32 lw = w, lh = h;
@@ -9090,7 +9129,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     /* Resistance port: honour TEXTURE_CONTROL3's pitch for linear images
      * (its 1280x720 linear DXT5 menu backdrop is stored with a wider row
      * stride than its block row -- read packed, it came out striped). */
-    rsx_texture_layout_pitched(fmt, w, h, (cube || mips > 1) ? 0 : tpitch, &tl);
+    rsx_texture_layout_pitched(fmt, w, h, tex_layout_pitch(fmt, cube, mips, tpitch), &tl);
     u32 basef = fmt & 0x9F;              /* still needed for the SRV remap */
     /* Resistance port diagnostic: TEX_DUMP_RAW=<hex vm offset> writes the
      * guest bytes of that texture (3 snapshots, 1 s apart) to
@@ -9494,16 +9533,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
      * mip chain -- which is exactly what the dumps showed, every face after the
      * first a progressively smaller copy of the first. */
     u32 _face_bytes = dxt ? (blkrow * blkrows) : (w * h * bpp);
-    if (cube) {
-        u32 total = 0;
-        for (u32 lw = w, lh = h, l = 0; l < (mips ? mips : 1u); l++) {
-            total += dxt ? (((lw + 3) / 4) * (bpp == 8 ? 16u : 8u) * ((lh + 3) / 4))
-                         : (lw * lh * bpp);
-            if (lw > 1) lw >>= 1;
-            if (lh > 1) lh >>= 1;
-        }
-        _face_bytes = (total + 127u) & ~127u;
-    }
+    if (cube) _face_bytes = tex_cube_face_bytes(fmt, w, h, mips, &tl);
     const u32 _nfaces     = cube ? 6u : 1u;
     const u32 _off0 = off; u8* const _map0 = (u8*)mapped;
     for (u32 _f = 0; _f < _nfaces; _f++) {

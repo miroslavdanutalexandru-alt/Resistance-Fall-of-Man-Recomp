@@ -605,21 +605,20 @@ static bool alloc_guest_vm(void)
     AddVectoredExceptionHandler(1, vm_commit_veh);
     /* PORT_LARGE_PAGES: guest [0, 0x20000000) -- code, data and the sys_memory heap, the game's hot range --
      * committed up front in large pages. Nothing in R1 changes the protection of that range (vm_protect is used
-     * for the stack guards at 0xD0000000 only; the D3D12 renderer's write watch is on the normal-page reservation
-     * below, so with large pages it hashes textures instead), and nothing decommits
-     * guest memory; vm_commit and the commit-on-fault handler skip committed runs. */
+     * for the stack guards at 0xD0000000 only), and nothing decommits guest memory; vm_commit and the
+     * commit-on-fault handler skip committed runs. Large pages cannot have a write watch, so the D3D12 renderer
+     * hashes textures in that range; the normal-page rest (RSX local memory included) keeps MEM_WRITE_WATCH. */
+    const char* ww = getenv("RSX_TEX_WRITEWATCH");
+    const int want_watch = !ww || atoi(ww) != 0;
     s_large_pages.requested = port_large_pages_env();
     vm_base = s_large_pages.requested
-                  ? (uint8_t*)port_mem_reserve_large_window(VM_SIZE, 0, 0x20000000u, &s_large_pages) : nullptr;
+                  ? (uint8_t*)port_mem_reserve_large_window(VM_SIZE, 0, 0x20000000u, &s_large_pages, want_watch) : nullptr;
     /* MEM_WRITE_WATCH (RSX_TEX_WRITEWATCH, default on): the renderer asks which guest pages were written since it
      * last looked instead of hashing every bound texture. It must be set at reserve time; commits (vm_commit,
      * vm_commit_veh) inherit it, and pages are only reset when a texture check finds them dirty, so writes to
      * other memory cost nothing. Without it (switch off, or the reserve fails) the renderer hashes as before. */
-    if (!vm_base) {
-        const char* ww = getenv("RSX_TEX_WRITEWATCH");
-        if (!ww || atoi(ww) != 0)
-            vm_base = (uint8_t*)VirtualAlloc(NULL, VM_SIZE, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
-    }
+    if (!vm_base && want_watch)
+        vm_base = (uint8_t*)VirtualAlloc(NULL, VM_SIZE, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
     if (!vm_base) vm_base = (uint8_t*)VirtualAlloc(NULL, VM_SIZE, MEM_RESERVE, PAGE_READWRITE);
     ppu_vm_size = 0;              /* the whole space is backed; no OOB guard needed */
 #else

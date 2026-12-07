@@ -383,6 +383,11 @@ static void lx_register()
            "texture (every face, mip level and padded row the port reads) is sent to the graphics card again exactly "
            "when the game changed it, without reading it every frame. Off: compare the texture's bytes (slower).",
            "RSX_TEX_WRITEWATCH", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_cubeface", "Accurate cube map faces",
+           "Accuracy fix. The six faces of a cube map (reflections, sky boxes) are read from where the PS3 GPU "
+           "stores them, as in RPCS3. Before, faces 2 to 6 of the larger compressed kind were read from the wrong "
+           "place. Off: the old face positions.",
+           "RSX_CUBE_FACE_EXACT", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_sampaddr", "Game's texture edge modes",
            "Accuracy fix. Textures repeat, mirror or stop at their edges the way the game asks, as on the PS3 "
            "and in RPCS3. Off: textures repeat unless the port's own edge fixes apply (old).",
