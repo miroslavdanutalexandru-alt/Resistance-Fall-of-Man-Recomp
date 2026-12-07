@@ -361,6 +361,32 @@ static void lx_register()
            "remembers the functions it called recently instead of searching the whole function list every time. "
            "The same functions are called; only the search is skipped. Off: search every time (old).",
            "PPU_ICALL_CACHE", { {"On", "1"}, {"Off", "0"} });
+    // Accuracy pass (ACCURACY_GFX_R1.md): RSX behaviour as RPCS3's most accurate settings
+    lx_add(6, "t_fpprec", "Accurate shader precision",
+           "Accuracy fix. The game's pixel shaders keep half their working values at the PS3 GPU's 16-bit "
+           "precision, as the real console and RPCS3 do, and apply the shader's own range limits. Colours and "
+           "lighting follow the PS3 more closely. Costs a little GPU time; every shader is built again once "
+           "(a few seconds of extra stutter the first time). Off: full 32-bit precision everywhere (old).",
+           "RSX_FP_PRECISION", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_vtxexact", "Accurate model data",
+           "Accuracy fix. Packed vertex data (normals and similar) is converted with the PS3 GPU's exact "
+           "scaling, as RPCS3 does. The difference is a fraction of a percent. Off: the old scaling.",
+           "RSX_VTX_EXACT", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_texexact", "Notice every texture change",
+           "Accuracy fix. To decide whether a texture the game changed must be sent to the graphics card again, "
+           "every byte the port reads for it is compared instead of a sample -- all six faces of a cube, the "
+           "smaller mip levels and the padding at the end of each row -- so a small change is never missed. "
+           "Costs some CPU time per frame. Off: sample the first image only (old, faster).",
+           "RSX_TEXCSUM_EXACT", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_texwatch", "Notice texture changes (fast exact check)",
+           "Speed-up, same result. Windows tells the port which parts of the game's memory were written, so a "
+           "texture (every face, mip level and padded row the port reads) is sent to the graphics card again exactly "
+           "when the game changed it, without reading it every frame. Off: compare the texture's bytes (slower).",
+           "RSX_TEX_WRITEWATCH", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_sampaddr", "Game's texture edge modes",
+           "Accuracy fix. Textures repeat, mirror or stop at their edges the way the game asks, as on the PS3 "
+           "and in RPCS3. Off: textures repeat unless the port's own edge fixes apply (old).",
+           "RSX_GUEST_SAMPLER_ADDR", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_hitchlog", "Hitch breakdown log",
            "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "

@@ -12,6 +12,11 @@ data can end up in the shipped file.
 
   python tools\\shader_seed.py merge [recorded.txt ...] [--seed FILE] [--manifest pso_manifest_*3.bin ...]
   python tools\\shader_seed.py stats [--seed FILE]
+  python tools\\shader_seed.py rekey KEYMAP [--seed FILE]
+
+rekey moves the seed to new shader cache keys after a renderer change that alters the shader text: KEYMAP is
+shaderscan's SHADERSCAN_KEYMAP output ("old new" key pairs from the same program and state built both ways).
+Records whose keys the map does not know are kept as they are and counted.
 
 Both print how many pipelines a fresh install can build from identifiers alone: both shader keys must be in the
 offline shader scan's output (shadercache\\shaderscan_manifest.txt, made from the player's own game files); the rest
@@ -151,6 +156,40 @@ def print_stats(entries, scan_path):
               % (ok, tot, 100.0 * ok / tot, tot - ok))
 
 
+def read_keymap(path):
+    """{old: new} from shaderscan's SHADERSCAN_KEYMAP file; an old key mapped two ways is dropped."""
+    m, bad = {}, set()
+    with open(path, "r", encoding="ascii") as f:
+        for line in f:
+            p = line.split()
+            if len(p) != 2:
+                continue
+            a, b = int(p[0], 16), int(p[1], 16)
+            if m.get(a, b) != b:
+                bad.add(a)
+            m[a] = b
+    for a in bad:
+        del m[a]
+    return m, len(bad)
+
+
+def rekey(entries, kmap):
+    """(entries with mapped keys, stats). The rest of each record (pipeline state) is unchanged."""
+    out, st = [], {"vs_mapped": 0, "vs_changed": 0, "ps_mapped": 0, "ps_changed": 0, "both_mapped": 0}
+    for prog, lv, caps, rec in entries:
+        raw = bytearray(bytes.fromhex(rec))
+        vs, ps = struct.unpack_from("<QQ", raw)
+        nv, np_ = kmap.get(vs), kmap.get(ps)
+        st["vs_mapped"] += nv is not None
+        st["ps_mapped"] += np_ is not None
+        st["both_mapped"] += nv is not None and np_ is not None
+        st["vs_changed"] += nv is not None and nv != vs
+        st["ps_changed"] += np_ is not None and np_ != ps
+        struct.pack_into("<QQ", raw, 0, vs if nv is None else nv, ps if np_ is None else np_)
+        out.append((prog, lv, caps, raw.hex().upper()))
+    return out, st
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -163,12 +202,29 @@ def main(argv=None):
     s = sub.add_parser("stats", help="per-level counts and coverage of the seed file")
     s.add_argument("--seed", default=DEF_SEED)
     s.add_argument("--scan", default=DEF_SCAN)
+    r = sub.add_parser("rekey", help="move the seed file to new shader cache keys (shaderscan SHADERSCAN_KEYMAP file)")
+    r.add_argument("keymap")
+    r.add_argument("--seed", default=DEF_SEED)
+    r.add_argument("--scan", default=DEF_SCAN)
+    r.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     try:
         seed = read_list(a.seed, True) if os.path.exists(a.seed) else []
         if a.cmd == "stats":
             print("%s: %d pipelines" % (a.seed, len(seed)))
             print_stats(seed, a.scan)
+            return 0
+        if a.cmd == "rekey":
+            kmap, amb = read_keymap(a.keymap)
+            out, st = rekey(seed, kmap)
+            out, _ = merge([], out)
+            print("%s: %d key pairs (%d ambiguous, dropped)" % (a.keymap, len(kmap), amb))
+            print("%d pipelines: vertex key known %d (changed %d), pixel key known %d (changed %d), both known %d; %d after"
+                  " removing duplicates" % (len(seed), st["vs_mapped"], st["vs_changed"], st["ps_mapped"], st["ps_changed"],
+                                            st["both_mapped"], len(out)))
+            if not a.dry_run:
+                write_seed(a.seed, out)
+            print_stats(out, a.scan)
             return 0
         files = a.recorded or ([DEF_RECORDED] if os.path.exists(DEF_RECORDED) else [])
         if not files and not a.manifest:

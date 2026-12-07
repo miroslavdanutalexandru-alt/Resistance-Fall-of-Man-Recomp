@@ -49,6 +49,22 @@ static int fp_rfl_rpcs3(void)
     if (v < 0) { const char* e = getenv("RSX_FP_RFL"); v = e ? atoi(e) != 0 : 0; }
     return v;
 }
+/* RSX_FP_PRECISION (default 1): register precision as the RSX has it (RPCS3
+ * FragmentProgramDecompiler::SetDst / ClampValue with native half types).
+ * Every write to an H register goes through fp16 (finite values first clamped
+ * to +-65504, so the overflow cannot make a new Inf -- the #46 Inf guard);
+ * OPDEST.prec 2 (fixed12) and 3 (fixed9) clamp the result to [-2,2] / [-1,1]
+ * with NaN -> 0, except for the opcodes RPCS3 exempts. 0 = the old fp32
+ * registers with only _sat applied. rsx_fp_precision_force >= 0 overrides the
+ * switch (shaderscan rebuilds the old text to match caches made before it). */
+int rsx_fp_precision_force = -1;
+static int fp_precision(void)
+{
+    static int v = -1;
+    if (rsx_fp_precision_force >= 0) return rsx_fp_precision_force;
+    if (v < 0) { const char* e = getenv("RSX_FP_PRECISION"); v = e ? atoi(e) != 0 : 1; }
+    return v;
+}
 
 /* ---- DWORD 0 (OPDEST) --------------------------------------------------- */
 #define FP_END              (1u << 0)
@@ -1279,6 +1295,29 @@ static int rsx_fp_decompile_internal(
             dest_mask(w0, m);
 
             const char* sat = (w0 & FP_OUT_SAT) ? " _v = saturate(_v);" : "";
+            /* RSX_FP_PRECISION: fp16 rounding of H destinations (not the
+             * packers, whose result is a bit pattern), then saturate or the
+             * fixed-point precision clamp (RPCS3 SetDst order). */
+            char precbuf[96];
+            if (fp_precision() && has_dest) {
+                const u32 prec = (w0 >> 22) & 3u;
+                const int packer = opcode == OP_PK4UB || opcode == OP_PKG || opcode == OP_PK4B ||
+                                   opcode == OP_PK2US || opcode == OP_PK2H;
+                const int exempt = opcode == OP_NRM || opcode == OP_MAX || opcode == OP_MIN ||
+                                   opcode == OP_COS || opcode == OP_SIN || opcode == OP_RFL ||
+                                   opcode == OP_FRC || opcode == OP_LIT || opcode == OP_LIF ||
+                                   opcode == OP_LG2 ||
+                                   (opcode == OP_MOV && dst_half && s0.half &&
+                                    s0.type == FP_REG_TYPE_TEMP);
+                const char* r16 = (dst_half && !packer) ? " _v = _rsx_f16(_v);" : "";
+                const char* pc = "";
+                if (!(w0 & FP_OUT_SAT) && !exempt && !packer) {
+                    if (prec == 2u) pc = " _v = _rsx_pclamp(_v, 2.0);";
+                    else if (prec == 3u) pc = " _v = _rsx_pclamp(_v, 1.0);";
+                }
+                snprintf(precbuf, sizeof precbuf, "%s%s%s", r16, sat, pc);
+                sat = precbuf;
+            }
             /* NV40 per-instruction result-scale modifier (SRC1 word bits
              * 28-30): 1/2/3 = *2/*4/*8, 5/6/7 = /2//4//8; applied to the
              * result BEFORE saturate (RPCS3 FragmentProgramDecompiler.cpp
@@ -1468,6 +1507,18 @@ static int rsx_fp_decompile_internal(
             "#else\n"
             "#define _rsx_inv_w(p) (1.0 / (p).w)\n"
             "#endif\n");
+    /* RSX_FP_PRECISION helpers, only where the body uses them. */
+    if (strstr(o.p, "_rsx_f16("))
+        out_puts(&p,
+            "float4 _rsx_f16(float4 x) {\n"
+            "    const float4 q = f16tof32(f32tof16(clamp(x, -65504.0, 65504.0)));\n"
+            "    return ((asuint(x) & 0x7F800000u) != 0x7F800000u) ? q : x;\n"
+            "}\n");
+    if (strstr(o.p, "_rsx_pclamp("))
+        out_puts(&p,
+            "float4 _rsx_pclamp(float4 x, float m) {\n"
+            "    return ((asuint(x) & 0x7FFFFFFFu) > 0x7F800000u) ? (float4)0 : clamp(x, -m, m);\n"
+            "}\n");
     /* v125: the RSX window position. rsx_shscale.z = 1 when the guest's
      * SHADER_WINDOW origin is the bottom edge, .w = the window height (the
      * D3D12 backend writes both per draw; other backends leave them 0 = no

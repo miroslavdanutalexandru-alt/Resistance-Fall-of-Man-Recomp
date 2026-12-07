@@ -198,8 +198,13 @@ static inline int32_t vm_init(void)
         uint8_t* aligned = (uint8_t*)(((uintptr_t)probe + (uintptr_t)VM_TOTAL_SIZE - 1u)
                                       & ~((uintptr_t)VM_TOTAL_SIZE - 1u));
         VirtualFree(probe, 0, MEM_RELEASE);
+        /* MEM_WRITE_WATCH lets a renderer ask which pages were written (exact texture change checks); it can only
+         * be set at reserve time and commits inherit it. Without it the caller hashes. */
         vm_base = (uint8_t*)VirtualAlloc(aligned, (SIZE_T)VM_TOTAL_SIZE,
-                                         MEM_RESERVE, PAGE_NOACCESS);
+                                         MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS);
+        if (!vm_base)
+            vm_base = (uint8_t*)VirtualAlloc(aligned, (SIZE_T)VM_TOTAL_SIZE,
+                                             MEM_RESERVE, PAGE_NOACCESS);
     }
     if (!vm_base) return CELL_ENOMEM;
 
