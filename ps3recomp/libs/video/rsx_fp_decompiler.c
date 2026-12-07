@@ -52,12 +52,13 @@ static int fp_rfl_rpcs3(void)
 /* RSX_FP_PRECISION (default 1): register precision as the RSX has it (RPCS3
  * FragmentProgramDecompiler::SetDst / ClampValue with native half types).
  * Every write to an H register goes through fp16 (finite values first clamped
- * to +-65504, so the overflow cannot make a new Inf -- the #46 Inf guard);
+ * to +-65504, so the overflow cannot make a new Inf, as RPCS3's clamp16);
  * OPDEST.prec 2 (fixed12) and 3 (fixed9) clamp the result to [-2,2] / [-1,1]
  * with NaN -> 0, except for the opcodes RPCS3 exempts. 0 = the old fp32
  * registers with only _sat applied. rsx_fp_precision_force >= 0 overrides the
  * switch (shaderscan rebuilds the old text to match caches made before it). */
 int rsx_fp_precision_force = -1;
+int rsx_fp_finite_force = -1;
 static int fp_precision(void)
 {
     static int v = -1;
@@ -1449,9 +1450,11 @@ static int rsx_fp_decompile_internal(
      * RSX_FP_FINITE (default on) tests the bits instead: NaN -> 0 as before.
      * +-Inf passes through like on RSX (fp16 targets store Inf, 8-bit targets
      * clamp it to 1 / 0 in the output conversion; RPCS3 adds no Inf guard).
-     * RSX_FP_FINITE=0 emits the old float compare (old shader keys). */
-    static int fp_finite = -1;
-    if (fp_finite < 0) { const char* e = getenv("RSX_FP_FINITE"); fp_finite = (e && *e == '0') ? 0 : 1; }
+     * RSX_FP_FINITE=0 emits the old float compare (old shader keys);
+     * rsx_fp_finite_force >= 0 overrides it (shaderscan re-creating old text). */
+    static int fp_finite_env = -1;
+    if (fp_finite_env < 0) { const char* e = getenv("RSX_FP_FINITE"); fp_finite_env = (e && *e == '0') ? 0 : 1; }
+    const int fp_finite = rsx_fp_finite_force >= 0 ? rsx_fp_finite_force : fp_finite_env;
     if (targets == 1 && !depth_export) {
         char tail[512];
         /* Resistance port diagnostic: FP_SWAP_RB=1 swaps red/blue in every
