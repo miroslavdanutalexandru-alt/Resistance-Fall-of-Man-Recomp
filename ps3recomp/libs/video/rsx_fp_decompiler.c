@@ -1462,8 +1462,10 @@ static int rsx_fp_decompile_internal(
             snprintf(tail, sizeof(tail),
                      "    float4 _o = %s[0]%s;\n"
                      "    uint4 _ob = asuint(_o);\n"
-                     "    return ((_ob & 0x7F800000u) != 0x7F800000u) ? _o : (((_ob & 0x007FFFFFu) != 0u) ? (float4)0"
-                     " : asfloat((_ob & 0x80000000u) | 0x477FE000u));\n}\n", export_file,
+                     "    float4 _of = ((_ob & 0x7F800000u) != 0x7F800000u) ? _o : (((_ob & 0x007FFFFFu) != 0u) ? (float4)0"
+                     " : asfloat((_ob & 0x80000000u) | 0x477FE000u));\n"
+                     /* a short return expression: the alpha-test / sRGB patchers rewrite it and cap it at 96 chars */
+                     "    return _of;\n}\n", export_file,
                      swap_rb ? ".bgra" : "");
         else
             snprintf(tail, sizeof(tail),

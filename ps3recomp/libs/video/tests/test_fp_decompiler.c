@@ -139,7 +139,24 @@ int main(void)
         check("mov_entry",  hlsl, "float4 main(PSInput input) : SV_TARGET {");
         check("mov_return", hlsl, "    float4 _o = r[0];\n"
                                   "    uint4 _ob = asuint(_o);\n"
-                                  "    return ((_ob & 0x7F800000u) != 0x7F800000u) ? _o : (((_ob & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob & 0x80000000u) | 0x477FE000u));\n}\n");
+                                  "    float4 _of = ((_ob & 0x7F800000u) != 0x7F800000u) ? _o : (((_ob & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob & 0x80000000u) | 0x477FE000u));\n"
+                                  "    return _of;\n}\n");
+
+        /* The finite guard keeps the return expression short enough for the
+         * return-line patchers (alpha test, framebuffer sRGB). */
+        char base[sizeof hlsl];
+        strcpy(base, hlsl);
+        check_true("single_alpha_patched", rsx_fp_apply_alpha_test(hlsl, sizeof(hlsl), 0x204u, 0.5f) == 1);
+        check("single_alpha_out", hlsl, "float4 _rsx_out = _of;");
+        check("single_alpha_cmp", hlsl, "if (!(_rsx_out.a > _rsx_alpha_ref)) discard;");
+        strcpy(hlsl, base);
+        check_true("single_alpha_dynamic", rsx_fp_apply_alpha_test_dynamic(hlsl, sizeof(hlsl)) == 1);
+        strcpy(hlsl, base);
+        check_true("single_alpha_buffered", rsx_fp_apply_alpha_test_buffered(hlsl, sizeof(hlsl), 0x204u) == 1);
+        check("single_alpha_buffered_ref", hlsl, "fp_alpha.x");
+        strcpy(hlsl, base);
+        check_true("single_srgb_patched", rsx_fp_apply_srgb_output(hlsl, sizeof(hlsl)) == 1);
+        check("single_srgb_out", hlsl, "_rsx_srgb_output(");
     }
 
     /* Test 2: MUL r1.xy, r0, r0  (partial write mask). */
@@ -387,7 +404,7 @@ int main(void)
                n, strlen(backend_hlsl));
         check_true("backend_source_capacity", n == INSTRUCTION_COUNT);
         check_true("source_exceeds_old_capacity", strlen(backend_hlsl) > 32768u);
-        check("large_program_return", backend_hlsl, "return ((_ob & 0x7F800000u) != 0x7F800000u) ? _o");
+        check("large_program_return", backend_hlsl, "    return _of;\n}\n");
     }
 
     /* A predicated write is a select, not a blend: MOV r0, COL0 executed
