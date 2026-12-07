@@ -61,6 +61,14 @@ float rsx_rd_half_be(const u8* p)
 extern const float (*g_rsx_imm_verts)[RSX_MAX_VERTEX_ATTRIBS][4];
 extern u32 g_rsx_imm_count;
 
+int g_rsx_vtx_exact = -1;
+int rsx_vtx_exact_init(void)
+{
+    const char* e = getenv("RSX_VTX_EXACT");
+    g_rsx_vtx_exact = e ? atoi(e) != 0 : 1;
+    return g_rsx_vtx_exact;
+}
+
 void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4])
 {
     /* Immediate-mode draw in flight (rsx_commands.c rsx_imm_flush). */
@@ -135,10 +143,8 @@ void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4])
         for (u32 k = 0; k < n; k++) out[k] = p[k] / 255.0f;
         break;
     case 1: /* S1: s16 normalized [-1,1] */
-        for (u32 k = 0; k < n; k++) {
-            s16 s = (s16)((p[k*2] << 8) | p[k*2+1]);
-            out[k] = (float)s / 32767.0f;
-        }
+        for (u32 k = 0; k < n; k++)
+            out[k] = rsx_vtx_s1((s16)((p[k*2] << 8) | p[k*2+1]));
         break;
     case 5: /* S32K: s16 integer */
         for (u32 k = 0; k < n; k++)
@@ -146,8 +152,7 @@ void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4])
         break;
     case 6: /* CMP: one BE word, x11 y11 z10 signed normalized (normals) */
         { u32 w = ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
-          int x = (int)(w << 21) >> 21, y = (int)(w << 10) >> 21, z = (int)w >> 22;
-          out[0] = (float)x / 1023.0f; out[1] = (float)y / 1023.0f; out[2] = (float)z / 511.0f;
+          rsx_vtx_cmp(w, out);
           out[3] = 1.0f; }
         break;
     case 7: /* UB256: u8 unnormalized */

@@ -3274,7 +3274,9 @@ static int gsamp_env(void)
 {
     static int on = -1;
     if (on < 0) { const char* e = getenv("RSX_GUEST_SAMPLER"); on = e && *e ? atoi(e) : 1;
-                  e = getenv("RSX_GUEST_SAMPLER_ADDR"); s_gsamp_addr = e && *e ? atoi(e) : 0; }
+                  /* accuracy pass: the game's wrap / clamp / mirror / border mode is
+                   * the sampler's, as on RSX and in RPCS3; 0 = shader-emulated (wrap) */
+                  e = getenv("RSX_GUEST_SAMPLER_ADDR"); s_gsamp_addr = e && *e ? atoi(e) : 1; }
     return on;
 }
 static D3D12_SAMPLER_DESC gsamp_desc(const rsx_gsamp* g)
@@ -5738,18 +5740,44 @@ static const char s_gf_hlsl_helpers[] =
 
 static ID3DBlob* gf_compile_vs_ex(const char* hlsl, int cache_only);
 static ID3DBlob* gf_compile_vs(const char* hlsl) { return gf_compile_vs_ex(hlsl, 0); }
+/* RSX_VTX_EXACT: the same helpers with the S1 and CMP lines in RPCS3's form
+ * (rsx_vtx_s1 / rsx_vtx_cmp); 0 keeps the old text byte for byte. */
+static int fp_str_replace(char* h, size_t cap, const char* from, const char* to);
+static const char* gf_hlsl_helpers(size_t* len)
+{
+    static char* volatile exact;
+    if (!rsx_vtx_exact()) { *len = sizeof s_gf_hlsl_helpers - 1; return s_gf_hlsl_helpers; }
+    if (!exact) {
+        static const char s1_old[] = "(float)((int)(vp_be16(a + 2u * k) << 16) >> 16) / 32767.0;";
+        static const char s1_new[] = "((float)((int)(vp_be16(a + 2u * k) << 16) >> 16) + 0.5) / 32767.5;";
+        static const char cmp_old[] = "(float)x / 1023.0, (float)y / 1023.0, (float)z / 511.0, 1.0)";
+        static const char cmp_new[] = "(float)(x * 32) / 32767.0, (float)(y * 32) / 32767.0, (float)(z * 64) / 32767.0, 1.0)";
+        const size_t cap = sizeof s_gf_hlsl_helpers + sizeof s1_new + sizeof cmp_new;
+        char* t = (char*)malloc(cap);
+        if (!t) { *len = sizeof s_gf_hlsl_helpers - 1; return s_gf_hlsl_helpers; }
+        memcpy(t, s_gf_hlsl_helpers, sizeof s_gf_hlsl_helpers);
+        if (fp_str_replace(t, cap, s1_old, s1_new) != 1 || fp_str_replace(t, cap, cmp_old, cmp_new) != 1) {
+            free(t); *len = sizeof s_gf_hlsl_helpers - 1; return s_gf_hlsl_helpers;
+        }
+        if (InterlockedCompareExchangePointer((void* volatile*)&exact, t, NULL) != NULL) free(t);
+    }
+    *len = strlen(exact);
+    return exact;
+}
 static char* gf_make_text(const char* hlsl, size_t* olen)
 {
     if (!hlsl) return NULL;
     static const char sig[] = "VSOutput main(VSInput input) {";
     const char* m = strstr(hlsl, sig);
     if (!m) return NULL;
-    const size_t cap = strlen(hlsl) * 2 + sizeof s_gf_hlsl_helpers + 4096;
+    size_t hl;
+    const char* helpers = gf_hlsl_helpers(&hl);
+    const size_t cap = strlen(hlsl) * 2 + hl + 4096;
     char* out = (char*)malloc(cap);
     if (!out) return NULL;
     size_t o = 0;
     memcpy(out, hlsl, (size_t)(m - hlsl)); o = (size_t)(m - hlsl);
-    memcpy(out + o, s_gf_hlsl_helpers, sizeof s_gf_hlsl_helpers - 1); o += sizeof s_gf_hlsl_helpers - 1;
+    memcpy(out + o, helpers, hl); o += hl;
     static const char nsig[] = "VSOutput main(uint _vid : SV_VertexID) {";
     memcpy(out + o, nsig, sizeof nsig - 1); o += sizeof nsig - 1;
     for (const char* p = m + sizeof sig - 1; *p && o + 64 < cap; ) {
@@ -8591,8 +8619,37 @@ static u32 tex_csum_n(const u8* base, u32 nbytes, u32 samples)
     }
     return h;
 }
+/* RSX_TEXCSUM_EXACT (default 1): the "did it change" test reads every byte of
+ * the texture instead of 1024 (or 128) samples, so an update that touches
+ * none of the sampled words is still seen on the next bind -- RPCS3 gets the
+ * same from page write-protection. Four independent 64-bit lanes keep it at
+ * memory speed. 0 = the sparse sums (and RSX_TEXCSUM_QUICK) as before. */
+static int texcsum_exact(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("RSX_TEXCSUM_EXACT"); v = e ? atoi(e) != 0 : 1; }
+    return v;
+}
+static u32 tex_csum_all(const u8* base, u32 nbytes)
+{
+    const u64 m = 0x9E3779B97F4A7C15ull;
+    u64 a = 0x243F6A8885A308D3ull, b = 0x13198A2E03707344ull, c = 0xA4093822299F31D0ull, d = 0x082EFA98EC4E6C89ull;
+    u32 i = 0;
+    for (; i + 32u <= nbytes; i += 32u) {
+        u64 w0, w1, w2, w3;
+        memcpy(&w0, base + i, 8); memcpy(&w1, base + i + 8, 8);
+        memcpy(&w2, base + i + 16, 8); memcpy(&w3, base + i + 24, 8);
+        a = (a ^ w0) * m; b = (b ^ w1) * m; c = (c ^ w2) * m; d = (d ^ w3) * m;
+        a ^= a >> 29; b ^= b >> 29; c ^= c >> 29; d ^= d >> 29;
+    }
+    for (; i < nbytes; i++) { a = (a ^ base[i]) * m; a ^= a >> 29; }
+    u64 h = a ^ (b * 3u) ^ (c * 5u) ^ (d * 7u) ^ nbytes;
+    h *= m; h ^= h >> 32;
+    return (u32)h;
+}
 static u32 tex_csum(const u8* base, u32 nbytes)
 {
+    if (texcsum_exact()) return tex_csum_all(base, nbytes);
     u32 h = 2166136261u;
     u32 step = nbytes > 4096u ? nbytes / 1024u : 4u;
     for (u32 i = 0; i + 3 < nbytes; i += step) {
@@ -8604,7 +8661,7 @@ static u32 tex_csum(const u8* base, u32 nbytes)
 static int texcsum_quick(void)
 {
     static int quick = -1;
-    if (quick < 0) { const char* e = getenv("RSX_TEXCSUM_QUICK"); quick = e ? atoi(e) : 1; }
+    if (quick < 0) { const char* e = getenv("RSX_TEXCSUM_QUICK"); quick = texcsum_exact() ? 0 : e ? atoi(e) : 1; }
     return quick;
 }
 /* RSX_MT_RECORD_CSUM: the frame's texture checksums, computed ahead on the
@@ -15243,15 +15300,13 @@ static void vp_fast_vertex_tb(const rsx_state* st, u32 base, u32 vi, VPSlot* o, 
         case 3: for (u32 k = 0; k < n; k++) out[k] = rsx_rd_half_be(p + k * 2); break;
         case 4: for (u32 k = 0; k < n; k++) out[k] = p[k] * (1.0f / 255.0f); break;
         case 1: for (u32 k = 0; k < n; k++)
-                    out[k] = (float)(s16)((p[k*2] << 8) | p[k*2+1]) / 32767.0f;
+                    out[k] = rsx_vtx_s1((s16)((p[k*2] << 8) | p[k*2+1]));
                 break;
         case 5: for (u32 k = 0; k < n; k++)
                     out[k] = (float)(s16)((p[k*2] << 8) | p[k*2+1]);
                 break;
         case 6: { u32 w = ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
-                  int x = (int)(w << 21) >> 21, y = (int)(w << 10) >> 21, z = (int)w >> 22;
-                  out[0] = (float)x / 1023.0f; out[1] = (float)y / 1023.0f;
-                  out[2] = (float)z / 511.0f; out[3] = 1.0f; }
+                  rsx_vtx_cmp(w, out); out[3] = 1.0f; }
                 break;
         case 7: for (u32 k = 0; k < n; k++) out[k] = (float)p[k]; break;
         }
