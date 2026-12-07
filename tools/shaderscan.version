@@ -2,4 +2,4 @@
 # Read by tools\get_shaderscan.ps1 (run by build.bat and so by Setup). To update: change all three lines.
 version=v1.0.5
 url=https://github.com/miroslavdanutalexandru-alt/shaderscan/releases/download/v1.0.5/shaderscan.exe
-sha256=739d21bf679a4dd5a235861ec7cf979495ea7a9b04a415c295ff30726394018e
+sha256=44cce06c3d2fe0b1d592e8fefbd125254801eae76d6e1c317c637e0bd32b48a5
