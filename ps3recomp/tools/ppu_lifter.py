@@ -161,6 +161,8 @@ static inline void vm_raw_st16(uint64_t ea, const void* src) {
     uint64_t lo, hi; memcpy(&lo, src, 8); memcpy(&hi, (const uint8_t*)src + 8, 8);
     VM_RAW_ST(uint64_t, ea, lo); VM_RAW_ST(uint64_t, ea + 8, hi); }
 extern int      vm_inline_ok;
+/* PS3_PPU_FMADDS_INTERP (runtime/ppu/ppu_loader.cpp), read once at start-up. */
+extern int      ppu_fp_fmadds_interp;
 extern uint32_t ppu_vm_size;
 extern uint32_t ppu_hle_inject_base;
 #ifdef __cplusplus
@@ -405,6 +407,24 @@ static inline double ppu_fmadd_core(double a, double c, double b, int neg_b, int
 static inline double ppu_fp_single(double r)
 {
     return (double)(float)r;
+}
+/* fmadds. ppu_fp_fmadds_interp (PS3_PPU_FMADDS_INTERP, default 1): a*c is
+ * rounded to double before the add, as RPCS3's PPU interpreter does for fmadds
+ * only (its fmsubs / fnmadds / fnmsubs stay fused); 0 = fused with one rounding
+ * to double, then to single (hardware, RPCS3's LLVM recompiler). The lifted
+ * code is built with -ffp-contract=off, so the two statements stay unfused. */
+static inline double ppu_fmadds(double a, double c, double b)
+{
+    if (ppu_fp_fmadds_interp) {
+        if (a != a) return ppu_fp_single(ppu_fp_quiet(a));
+        if (b != b) return ppu_fp_single(ppu_fp_quiet(b));
+        if (c != c) return ppu_fp_single(ppu_fp_quiet(c));
+        double p = a * c;
+        double r = p + b;
+        if (r != r) return ppu_fp_default_qnan();
+        return ppu_fp_single(r);
+    }
+    return ppu_fp_single(ppu_fmadd_core(a, c, b, 0, 0));
 }
 /* frsp of a NaN (Book I 4.6.6): FRB[0:34] quieted, then 29 zero bits -- the
  * payload truncated to the single fraction. Explicit, not host conversion. */
@@ -2315,6 +2335,9 @@ class PPULifter:
         if mn_base in fma_map:
             frd, fra, frc, frb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2]), _reg_idx(ops[3])
             neg_b, neg_res = fma_map[mn_base]
+            if mn_base == "fmadds":
+                return (f"ctx->fpr[{frd}] = ppu_fmadds(ctx->fpr[{fra}], ctx->fpr[{frc}], "
+                        f"ctx->fpr[{frb}]);")
             expr = (f"ppu_fmadd_core(ctx->fpr[{fra}], ctx->fpr[{frc}], "
                     f"ctx->fpr[{frb}], {neg_b}, {neg_res})")
             if mn_base.endswith("s"):

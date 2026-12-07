@@ -11,6 +11,7 @@
 
 #include "../../include/ps3emu/ps3types.h"
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __cplusplus
@@ -46,6 +47,22 @@ extern "C" {
 /* VSCR bits */
 #define PPU_VSCR_NJ  (1u << 16)  /* Non-Java mode */
 #define PPU_VSCR_SAT (1u << 0)   /* Saturation */
+
+/* VSCR of a new PPU thread / callback context. The Cell starts every PPU
+ * thread with NJ = 1 (RPCS3: ppu_thread::nj = true), so VMX float ops flush
+ * denormal inputs and results to zero; games rely on that and never write
+ * VSCR. A zeroed context had NJ = 0 (IEEE denormals in every vector op).
+ * PS3_PPU_VMX_NJ=0 restores that old behaviour. */
+static inline uint32_t ppu_vscr_reset_value(void)
+{
+    static int nj = -1;
+    if (nj < 0) {
+        const char* e = getenv("PS3_PPU_VMX_NJ");
+        nj = !(e && (e[0] == '0' || e[0] == 'n' || e[0] == 'N' || e[0] == 'f' || e[0] == 'F' ||
+                     ((e[0] == 'o' || e[0] == 'O') && (e[1] == 'f' || e[1] == 'F'))));
+    }
+    return nj ? PPU_VSCR_NJ : 0u;
+}
 
 /* ---------------------------------------------------------------------------
  * PPU thread context
@@ -106,6 +123,7 @@ typedef struct ppu_context {
 static inline void ppu_context_init(ppu_context* ctx)
 {
     memset(ctx, 0, sizeof(*ctx));
+    ctx->vscr = ppu_vscr_reset_value();
     /* r1 (stack pointer) gets set during thread creation.
      * r2 (TOC) gets set from the ELF entry descriptor.
      * r13 (SDA base) gets set from the module loader. */

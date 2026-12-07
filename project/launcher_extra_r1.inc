@@ -361,6 +361,24 @@ static void lx_register()
            "remembers the functions it called recently instead of searching the whole function list every time. "
            "The same functions are called; only the search is skipped. Off: search every time (old).",
            "PPU_ICALL_CACHE", { {"On", "1"}, {"Off", "0"} });
+    // ppu_recomp.h ppu_fmadds / ppu_loader.cpp ppu_fp_fmadds_interp (shared lifter with R2 #36)
+    lx_add(6, "t_fmadds_interp", "CPU maths: RPCS3 interpreter rounding (fmadds)",
+           "Accuracy fix. One PS3 multiply-add instruction (fmadds) now rounds like RPCS3's most exact CPU mode, its "
+           "interpreter. In Resistance 2 the fast rounding stops the Holar Tower crew from boarding an elevator, in "
+           "RPCS3 too; all three ports share this code. On: like RPCS3's interpreter. Off: as before.",
+           "PS3_PPU_FMADDS_INTERP", { {"On", "1"}, {"Off", "0"} });
+    // ppu_context.h ppu_vscr_reset_value / ppu_loader.cpp ppu_vmx_nj
+    lx_add(6, "t_vmx_nj", "CPU maths: tiny vector values become zero (as on a PS3)",
+           "Accuracy fix. A PS3 starts every thread with its vector unit turning extremely small numbers into zero, and "
+           "the game's code expects that. The PC version kept them, so some physics, animation and AI maths could "
+           "come out slightly different. On: like a PS3 (and RPCS3). Off: keep them, as before.",
+           "PS3_PPU_VMX_NJ", { {"On", "1"}, {"Off", "0"} });
+    // ppu_vmx.h vmx_vexptefp / vmx_vlogefp (RPCS3 Common.h ppu_vexptefp / ppu_vlogefp)
+    lx_add(6, "t_vexplog", "CPU maths: PS3 vector 2^x / log2 estimates",
+           "Accuracy fix. Two PS3 vector instructions (vexptefp, vlogefp) only estimate 2^x and log2(x); the PS3 "
+           "returns fixed values that RPCS3 reproduces bit for bit. The PC version computed the exact result instead. "
+           "On: the PS3's values. Off: exact, as before.",
+           "PS3_PPU_ACCURATE_VEXPLOG", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_hitchlog", "Hitch breakdown log",
            "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "
