@@ -384,6 +384,7 @@ s32 cellFiberPpuCreateFiber(CellFiberPpuScheduler* scheduler, CellFiberPpu* fibe
     const ppu_context* parent = g_active_ctx;
     f->ctx.gpr[13]   = parent ? parent->gpr[13] : 0;
     f->ctx.thread_id = parent ? parent->thread_id : FIBER_FALLBACK_THREAD_ID;
+    f->ctx.vscr      = ppu_vscr_reset_value();   /* VSCR[NJ] = 1, as on a new PPU context */
 
     if (!host_create(f)) {
         free(f);

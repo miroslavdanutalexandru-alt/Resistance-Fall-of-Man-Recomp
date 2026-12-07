@@ -161,6 +161,10 @@ static inline void vm_raw_st16(uint64_t ea, const void* src) {
     uint64_t lo, hi; memcpy(&lo, src, 8); memcpy(&hi, (const uint8_t*)src + 8, 8);
     VM_RAW_ST(uint64_t, ea, lo); VM_RAW_ST(uint64_t, ea + 8, hi); }
 extern int      vm_inline_ok;
+/* PS3_PPU_FMADDS_INTERP (runtime/ppu/ppu_loader.cpp), read once at start-up. */
+extern int      ppu_fp_fmadds_interp;
+/* PS3_PPU_FMAS_EXACT (runtime/ppu/ppu_loader.cpp): single-rounded fmadds family. */
+extern int      ppu_fp_fmas_exact;
 extern uint32_t ppu_vm_size;
 extern uint32_t ppu_hle_inject_base;
 #ifdef __cplusplus
@@ -405,6 +409,113 @@ static inline double ppu_fmadd_core(double a, double c, double b, int neg_b, int
 static inline double ppu_fp_single(double r)
 {
     return (double)(float)r;
+}
+/* Single-precision multiply-add family (fmadds / fmsubs / fnmadds / fnmsubs),
+ * PS3-exact. The Cell rounds the exact a*c+b ONCE, to single. fma() to double
+ * followed by a conversion to single rounds twice and is wrong when the double
+ * lands exactly on a single halfway point (a = c = 1+2^-12, b = 2^-100: PS3
+ * 0x1.002002p+0, double-then-single 0x1.002p+0). Fix: make the double step
+ * round-to-odd (53 >= 24+2 bits, so the following single rounding is then
+ * correct). Only results on a single halfway pattern (or in the single
+ * subnormal range) can be affected, so the fast path is one integer test; the
+ * cold path computes the sign of the exact error a*c+b-r with error-free
+ * transforms and, when it is non-zero, moves r one double ulp toward it (r is
+ * even there, so that is the odd neighbour). ppu_fp_fmas_exact
+ * (PS3_PPU_FMAS_EXACT, default 1); 0 = round twice, as before. FPSCR status
+ * bits (FI/FR/XX) are not modelled by the port, as for every other FP op. */
+static inline void ppu_fp_two_sum(double a, double b, double* s, double* e)
+{
+    double x = a + b, bv = x - a, av = x - bv;
+    *s = x;
+    *e = (a - av) + (b - bv);
+}
+/* Sign of t[0]+t[1]+t[2]+t[3], exactly (Shewchuk grow-expansion: the largest
+ * non-zero component of a non-overlapping expansion has the sign of the sum). */
+static inline int ppu_fp_sign_sum4(const double* t)
+{
+    double e[4];
+    int n = 0;
+    for (int i = 0; i < 4; i++) {
+        double q = t[i];
+        int m = 0;
+        for (int j = 0; j < n; j++) {
+            double s, h;
+            ppu_fp_two_sum(q, e[j], &s, &h);
+            if (h != 0.0) e[m++] = h;
+            q = s;
+        }
+        if (q != 0.0) e[m++] = q;
+        n = m;
+    }
+    return n ? (e[n - 1] > 0.0 ? 1 : -1) : 0;
+}
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+static double ppu_fp_fmas_rto(double a, double c, double b, double r)
+{
+    uint64_t u;
+    double p = a * c, t[4];
+    int s;
+    if (a == 0.0 || c == 0.0) return r;               /* exact = b (+-0 rules done by fma) */
+    if (fabs(p) < 0x1p-960) {
+        /* a*c far below any single ulp: p / p_lo may be inexact, but the sum is
+         * b nudged by a*c, whose sign is all that matters. */
+        if (r != b) return r;                         /* tiny result: rounds to +-0 */
+        s = (signbit(a) != signbit(c)) ? -1 : 1;
+    } else {
+        t[0] = p;
+        t[1] = fma(a, c, -p);                         /* exact product residual */
+        t[2] = b;
+        t[3] = -r;
+        s = ppu_fp_sign_sum4(t);
+    }
+    if (s == 0) return r;
+    memcpy(&u, &r, 8);
+    if (u & 1) return r;                              /* already the odd neighbour */
+    /* one ulp toward the error (|r| < 2^129 here, so no overflow / exponent edge
+     * issues: integer +-1 on the magnitude bits is nextafter) */
+    if ((s > 0) == !signbit(r)) u += 1; else u -= 1;
+    memcpy(&r, &u, 8);
+    return r;
+}
+/* FRT = round_single((neg_res ? - : +)([FRA*FRC] + (neg_b ? -FRB : FRB))).
+ * NaN priority FRA, FRB, FRC; NaN payloads truncate to single (ppu_fp_single). */
+static inline double ppu_fmas(double a, double c, double b, int neg_b, int neg_res)
+{
+    if (a != a) return ppu_fp_single(ppu_fp_quiet(a));
+    if (b != b) return ppu_fp_single(ppu_fp_quiet(b));
+    if (c != c) return ppu_fp_single(ppu_fp_quiet(c));
+    double bb = neg_b ? -b : b;
+    double r = fma(a, c, bb);
+    if (r != r) return ppu_fp_default_qnan();
+    uint64_t u; memcpy(&u, &r, 8);
+    uint32_t ex = (uint32_t)(u >> 52) & 0x7FF;
+    /* single halfway pattern for normal singles (|r| in [2^-126, 2^129)), or
+     * the single subnormal range [2^-150, 2^-126) */
+    if (__builtin_expect((((u & 0x1FFFFFFFull) == 0x10000000ull) && ex >= 897 && ex < 1152) ||
+                         (ex >= 873 && ex < 897), 0) && ppu_fp_fmas_exact)
+        r = ppu_fp_fmas_rto(a, c, bb, r);
+    double f = (double)(float)r;
+    return neg_res ? -f : f;
+}
+/* fmadds. ppu_fp_fmadds_interp (PS3_PPU_FMADDS_INTERP, default 0): 1 = a*c is
+ * rounded to double before the add, as RPCS3's PPU interpreter does for fmadds
+ * only (its fmsubs / fnmadds / fnmsubs stay fused); 0 = fused, rounded once to
+ * single as on the Cell (ppu_fmas). The lifted code is built with
+ * -ffp-contract=off, so the two interpreter statements stay unfused. */
+static inline double ppu_fmadds(double a, double c, double b)
+{
+    if (ppu_fp_fmadds_interp) {
+        if (a != a) return ppu_fp_single(ppu_fp_quiet(a));
+        if (b != b) return ppu_fp_single(ppu_fp_quiet(b));
+        if (c != c) return ppu_fp_single(ppu_fp_quiet(c));
+        double p = a * c;
+        double r = p + b;
+        if (r != r) return ppu_fp_default_qnan();
+        return ppu_fp_single(r);
+    }
+    return ppu_fmas(a, c, b, 0, 0);
 }
 /* frsp of a NaN (Book I 4.6.6): FRB[0:34] quieted, then 29 zero bits -- the
  * payload truncated to the single fraction. Explicit, not host conversion. */
@@ -2315,10 +2426,15 @@ class PPULifter:
         if mn_base in fma_map:
             frd, fra, frc, frb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2]), _reg_idx(ops[3])
             neg_b, neg_res = fma_map[mn_base]
+            if mn_base == "fmadds":
+                return (f"ctx->fpr[{frd}] = ppu_fmadds(ctx->fpr[{fra}], ctx->fpr[{frc}], "
+                        f"ctx->fpr[{frb}]);")
+            if mn_base.endswith("s"):
+                # single forms: one rounding of the exact result, to single
+                return (f"ctx->fpr[{frd}] = ppu_fmas(ctx->fpr[{fra}], ctx->fpr[{frc}], "
+                        f"ctx->fpr[{frb}], {neg_b}, {neg_res});")
             expr = (f"ppu_fmadd_core(ctx->fpr[{fra}], ctx->fpr[{frc}], "
                     f"ctx->fpr[{frb}], {neg_b}, {neg_res})")
-            if mn_base.endswith("s"):
-                expr = f"ppu_fp_single({expr})"
             return f"ctx->fpr[{frd}] = {expr};"
 
         if mn_base in ("frsp",):

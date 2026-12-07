@@ -293,8 +293,60 @@ VMX_INL void name(VMX_D, VMX_B, uint32_t vscr) { const uint8_t* b = (const uint8
         vmx_sw(r, i, nanmode == 2 ? vmx_flush(vmx_vnan1(z, y), vscr) : vmx_fix(z)); } VMX_OUT; }
 VMX_FUN(vmx_vrefp, 1.0f / f, 1, 2)
 VMX_FUN(vmx_vrsqrtefp, 1.0f / sqrtf(f), 1, 2)
-VMX_FUN(vmx_vexptefp, exp2f(f), 0, 1)
-VMX_FUN(vmx_vlogefp, log2f(f), 0, 1)
+VMX_FUN(vmx_vexptefp_ieee, exp2f(f), 0, 1)
+VMX_FUN(vmx_vlogefp_ieee, log2f(f), 0, 1)
+
+/* vexptefp / vlogefp estimates: the Cell's piecewise-linear 2^x and log2(x)
+ * (12-bit fraction), bit for bit as RPCS3's interpreter and LLVM recompiler
+ * (rpcs3/Emu/Cell/Common.h ppu_vexptefp / ppu_vlogefp, which RPCS3 always uses).
+ * ppu_vmx_explog_hw (PS3_PPU_ACCURATE_VEXPLOG, default 1; ppu_loader.cpp);
+ * 0 = the exact exp2f / log2f, as before. */
+extern int ppu_vmx_explog_hw;
+static const uint16_t vmx_vlogefp_seg[16][2] = {
+    {0x0000, 12}, {0x0600, 10}, {0x0b00, 10}, {0x1000, 9},
+    {0x1480, 9}, {0x1900, 9}, {0x1d80, 8}, {0x2180, 8},
+    {0x2580, 8}, {0x297f, 7}, {0x2cff, 7}, {0x307f, 7},
+    {0x33fe, 6}, {0x36fe, 6}, {0x39fe, 6}, {0x3cfe, 6},
+};
+static const uint16_t vmx_vexptefp_seg[16][2] = {
+    {0x0006, 6}, {0x0306, 6}, {0x0606, 6}, {0x0906, 6},
+    {0x0c07, 7}, {0x0f87, 7}, {0x1307, 7}, {0x1680, 8},
+    {0x1a80, 8}, {0x1e80, 8}, {0x2288, 9}, {0x2708, 9},
+    {0x2b88, 9}, {0x3008, 10}, {0x3508, 10}, {0x3a08, 12},
+};
+VMX_INL uint32_t vmx_vlogefp1(uint32_t x, int nj) {
+    uint32_t s = x & 0x80000000u, m = x & 0x7FFFFFu; int32_t e = (int32_t)((x >> 23) & 0xFF);
+    if (e == 0xFF) return m ? x | 0x400000u : s ? 0x7FC00000u : x;
+    if (e == 0 && (nj || m == 0)) return 0xFF800000u;
+    if (s) return 0x7FC00000u;
+    if (e == 0) { int sh = __builtin_clz(m) - 8; m = (m << sh) & 0x7FFFFFu; e = 1 - sh; }
+    uint32_t key = m >> 12;
+    const uint16_t* seg = vmx_vlogefp_seg[key >> 7];
+    int32_t fixed = (e - 127) * 2048 + (int32_t)((seg[0] + seg[1] * (key & 0x7F)) >> 3);
+    return vmx_u((float)fixed / 2048);
+}
+VMX_INL uint32_t vmx_vexptefp1(uint32_t x) {
+    uint32_t s = x & 0x80000000u, e = (x >> 23) & 0xFF, m = x & 0x7FFFFFu;
+    if (e == 0xFF) return m ? x | 0x400000u : s ? 0 : x;
+    if (e > 150) return s ? 0 : 0x7F800000u;
+    int64_t mag = e >= 135 ? (int64_t)(m | 0x800000u) << (e - 135) : e > 111 ? (int64_t)((m | 0x800000u) >> (135 - e)) : 0;
+    int64_t fixed = (s ? -mag : mag) >> 4;
+    int64_t ex = 127 + (fixed >> 11);
+    if (ex >= 0xFF) return 0x7F800000u;
+    if (ex <= 0) return 0;
+    const uint16_t* seg = vmx_vexptefp_seg[(fixed >> 7) & 0xF];
+    return (uint32_t)ex << 23 | ((seg[0] + seg[1] * (uint32_t)(fixed & 0x7F)) >> 3) << 12;
+}
+VMX_INL void vmx_vexptefp(VMX_D, VMX_B, uint32_t vscr) {
+    if (!ppu_vmx_explog_hw) { vmx_vexptefp_ieee(d_, b_, vscr); return; }
+    const uint8_t* b = (const uint8_t*)b_; uint8_t r[16];
+    for (int i = 0; i < 4; i++) vmx_sw(r, i, vmx_vexptefp1(vmx_w(b, i)));
+    VMX_OUT; }
+VMX_INL void vmx_vlogefp(VMX_D, VMX_B, uint32_t vscr) {
+    if (!ppu_vmx_explog_hw) { vmx_vlogefp_ieee(d_, b_, vscr); return; }
+    const uint8_t* b = (const uint8_t*)b_; uint8_t r[16]; int nj = (vscr & VMX_NJ) != 0;
+    for (int i = 0; i < 4; i++) vmx_sw(r, i, vmx_vlogefp1(vmx_w(b, i), nj));
+    VMX_OUT; }
 VMX_FUN(vmx_vrfin, nearbyintf(f), 0, 2)      /* host default rounding: to nearest even */
 VMX_FUN(vmx_vrfiz, truncf(f), 0, 2)
 VMX_FUN(vmx_vrfip, ceilf(f), 1, 2)

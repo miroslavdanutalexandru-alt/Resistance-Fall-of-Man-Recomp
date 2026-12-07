@@ -1643,6 +1643,32 @@ extern "C" void vm_inline_refresh(void)
     vm_inl_poll = ppu_hle_inject_base + 0x2008u;
     vm_inl_span = (vm_inline_ok && lim > 0x10000u + 8u) ? lim - 8u - 0x10000u : 0u;
 }
+/* CPU maths switches, read once at start-up (1 / on / yes = on, 0 / off / no / false = off):
+ *   PS3_PPU_FMADDS_INTERP (default 0): 0 = fmadds fused (fma to double, then to
+ *     single: RPCS3 LLVM, the closest form to the Cell's single rounding). 1 = a*c
+ *     rounded to double before the add, as RPCS3's PPU interpreter does (one more
+ *     rounding; fixes no known bug, see tmp/audit ACCURACY_CPU.md fmadds verdict).
+ *   PS3_PPU_FMAS_EXACT (default 1): fmadds / fmsubs / fnmadds / fnmsubs round the
+ *     exact result once, to single, as the Cell does (round-to-odd double step,
+ *     ppu_fmas in the lifter preamble). 0 = fma to double, then to single (two
+ *     roundings, wrong on single halfway cases; the old behaviour).
+ *   PS3_PPU_VMX_NJ (default 1): new PPU contexts start with VSCR[NJ] = 1 like the
+ *     Cell's (see ppu_vscr_reset_value() in ppu_context.h), so VMX float ops flush
+ *     denormals. 0 = the old zeroed VSCR (NJ = 0). */
+static int ppu_fp_env(const char* name, int def)
+{
+    const char* e = getenv(name);
+    if (!e || !*e) return def;
+    if (e[0] == '0' || e[0] == 'n' || e[0] == 'N' || e[0] == 'f' || e[0] == 'F') return 0;
+    if ((e[0] == 'o' || e[0] == 'O') && (e[1] == 'f' || e[1] == 'F')) return 0;
+    return 1;
+}
+extern "C" int ppu_fp_fmadds_interp = ppu_fp_env("PS3_PPU_FMADDS_INTERP", 0);
+extern "C" int ppu_fp_fmas_exact = ppu_fp_env("PS3_PPU_FMAS_EXACT", 1);
+extern "C" int ppu_vmx_nj = ppu_fp_env("PS3_PPU_VMX_NJ", 1);
+/* PS3_PPU_ACCURATE_VEXPLOG (default 1): vexptefp / vlogefp return the Cell's estimates (ppu_vmx.h,
+ * bit-exact with RPCS3, which always uses them). 0 = the exact exp2f / log2f, as before. */
+extern "C" int ppu_vmx_explog_hw = ppu_fp_env("PS3_PPU_ACCURATE_VEXPLOG", 1);
 static struct VmInlineInit {
     VmInlineInit() {
         static const char* const vars[] = {
@@ -4059,6 +4085,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
 
     ppu_context ctx;
     memset(&ctx, 0, sizeof(ctx));
+    ctx.vscr = ppu_vmx_nj ? 0x00010000u : 0u;   /* VSCR[NJ], as on a PS3 thread */
     ctx.gpr[1]  = ppu_callback_sp();
     ctx.gpr[2]  = toc;
     ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
@@ -4101,6 +4128,7 @@ extern "C" uint64_t ppu_guest_call_ct(uint32_t code, uint32_t toc,
 
     ppu_context ctx;
     memset(&ctx, 0, sizeof(ctx));
+    ctx.vscr = ppu_vmx_nj ? 0x00010000u : 0u;   /* VSCR[NJ], as on a PS3 thread */
     ctx.gpr[1]  = ppu_callback_sp();
     ctx.gpr[2]  = toc;
     ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
@@ -4148,6 +4176,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
 
     ppu_context ctx;
     memset(&ctx, 0, sizeof(ctx));
+    ctx.vscr = ppu_vmx_nj ? 0x00010000u : 0u;   /* VSCR[NJ], as on a PS3 thread */
     ctx.gpr[1] = stack_top;   /* stack pointer */
     ctx.gpr[2] = toc;         /* TOC base (r2) */
 
