@@ -165,6 +165,8 @@ extern int      vm_inline_ok;
 extern int      ppu_fp_fmadds_interp;
 /* PS3_PPU_FMAS_EXACT (runtime/ppu/ppu_loader.cpp): single-rounded fmadds family. */
 extern int      ppu_fp_fmas_exact;
+/* PS3_PPU_FARITH_EXACT (runtime/ppu/ppu_loader.cpp): single-rounded fadds/fsubs/fmuls/fdivs. */
+extern int      ppu_fp_farith_exact;
 extern uint32_t ppu_vm_size;
 extern uint32_t ppu_hle_inject_base;
 #ifdef __cplusplus
@@ -498,6 +500,95 @@ static inline double ppu_fmas(double a, double c, double b, int neg_b, int neg_r
         r = ppu_fp_fmas_rto(a, c, bb, r);
     double f = (double)(float)r;
     return neg_res ? -f : f;
+}
+/* Single-precision add / subtract / multiply / divide (fadds / fsubs / fmuls /
+ * fdivs), PS3-exact. The Cell rounds the exact result once, to single; the
+ * double operation followed by a conversion to single rounds twice. That is
+ * harmless when both inputs are singles (53 >= 2*24+2, Figueroa), but with
+ * true double inputs (lfd, fsqrt, fcfid results, double-precision arithmetic)
+ * a double result exactly on a single halfway point may round the wrong way.
+ * Same fix as ppu_fmas: round-to-odd double step from an exact error term
+ * (TwoSum / fma product residual / fma division residual), then to single.
+ * Only results on a single halfway pattern, or in the single subnormal range,
+ * take the cold path. ppu_fp_farith_exact (PS3_PPU_FARITH_EXACT, default 1);
+ * 0 = round twice, as before. */
+/* r on a single halfway pattern (low 29 bits 1000..0), or |r| in the single
+ * subnormal range [2^-150, 2^-126): two integer tests, branch-free. Out-of-range
+ * ties (|r| >= 2^129 or < 2^-150, NaN payloads) only reach the cold path, which
+ * leaves them alone or rounds to odd harmlessly. */
+static inline int ppu_fp_s_tie(double r)
+{
+    uint64_t u; memcpy(&u, &r, 8);
+    return ((u & 0x1FFFFFFFull) == 0x10000000ull) | ((u << 1) - (873ull << 53) < (24ull << 53));
+}
+/* both inputs exact singles: the double result rounded to single is already
+ * correctly rounded (53 >= 2*24+2), so no correction is needed */
+static inline int ppu_fp_both_single(double a, double b)
+{
+    return (double)(float)a == a && (double)(float)b == b;
+}
+/* op 0: r = a + b, 1: r = a * b, 2: r = a / b; r non-zero, no NaN inputs */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+static double ppu_fp_arith_rto(int op, double a, double b, double r)
+{
+    int s;
+    uint64_t u;
+    if (!isfinite(r)) return r;
+    if (op == 0) {
+        double bv = r - a, av = r - bv;
+        double e = (a - av) + (b - bv);               /* exact a + b - r */
+        s = (e > 0.0) - (e < 0.0);
+    } else if (op == 1) {
+        double e = fma(a, b, -r);                     /* exact a * b - r */
+        s = (e > 0.0) - (e < 0.0);
+    } else {
+        /* scale both by a power of two (quotient unchanged) so the residual
+         * a - r*b cannot underflow; |r| in [2^-150, 2^129) bounds |a| then */
+        if (fabs(b) < 0x1p-500)      { a *= 0x1p600;  b *= 0x1p600; }
+        else if (fabs(b) > 0x1p500)  { a *= 0x1p-600; b *= 0x1p-600; }
+        double e = fma(-r, b, a);                     /* exact a - r*b */
+        s = (e > 0.0) - (e < 0.0);
+        if (b < 0.0) s = -s;                          /* sign of a/b - r */
+    }
+    if (s == 0) return r;
+    memcpy(&u, &r, 8);
+    if (u & 1) return r;
+    if ((s > 0) == !signbit(r)) u += 1; else u -= 1;
+    memcpy(&r, &u, 8);
+    return r;
+}
+/* fadds / fsubs: single + single often lands exactly on a single halfway point
+ * (a 25-bit sum), so the input test is folded in branch-free (no mispredicted
+ * branch on those exact ties); fmuls / fdivs single ties are rare. */
+static inline double ppu_fadds(double a, double b)
+{
+    double r = ppu_fadd(a, b);
+    if (__builtin_expect(ppu_fp_s_tie(r) & !ppu_fp_both_single(a, b), 0) && ppu_fp_farith_exact)
+        r = ppu_fp_arith_rto(0, a, b, r);
+    return ppu_fp_single(r);
+}
+static inline double ppu_fsubs(double a, double b)
+{
+    double r = ppu_fsub(a, b);
+    if (__builtin_expect(ppu_fp_s_tie(r) & !ppu_fp_both_single(a, b), 0) && ppu_fp_farith_exact)
+        r = ppu_fp_arith_rto(0, a, -b, r);
+    return ppu_fp_single(r);
+}
+static inline double ppu_fmuls(double a, double b)
+{
+    double r = ppu_fmul(a, b);
+    if (__builtin_expect(ppu_fp_s_tie(r), 0) && ppu_fp_farith_exact && !ppu_fp_both_single(a, b))
+        r = ppu_fp_arith_rto(1, a, b, r);
+    return ppu_fp_single(r);
+}
+static inline double ppu_fdivs(double a, double b)
+{
+    double r = ppu_fdiv(a, b);
+    if (__builtin_expect(ppu_fp_s_tie(r), 0) && ppu_fp_farith_exact && !ppu_fp_both_single(a, b))
+        r = ppu_fp_arith_rto(2, a, b, r);
+    return ppu_fp_single(r);
 }
 /* fmadds. ppu_fp_fmadds_interp (PS3_PPU_FMADDS_INTERP, default 0): 1 = a*c is
  * rounded to double before the add, as RPCS3's PPU interpreter does for fmadds
@@ -2391,7 +2482,7 @@ class PPULifter:
             # Book I 4.6.5: the single forms round the result to single
             # precision (NaN payloads truncate to the single fraction).
             if mn_base.endswith("s"):
-                expr = f"ppu_fp_single({expr})"
+                expr = f"{helper}s(ctx->fpr[{fra}], ctx->fpr[{frb}])"  # one rounding to single
             return f"ctx->fpr[{frd}] = {expr};"
 
         if mn_base in ("fmr",):
