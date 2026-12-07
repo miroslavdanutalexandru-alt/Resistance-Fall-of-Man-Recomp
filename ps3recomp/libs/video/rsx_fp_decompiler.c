@@ -55,10 +55,13 @@ static int fp_rfl_rpcs3(void)
  * to +-65504, so the overflow cannot make a new Inf -- the #46 Inf guard);
  * OPDEST.prec 2 (fixed12) and 3 (fixed9) clamp the result to [-2,2] / [-1,1]
  * with NaN -> 0, except for the opcodes RPCS3 exempts. 0 = the old fp32
- * registers with only _sat applied. */
+ * registers with only _sat applied. rsx_fp_precision_force >= 0 overrides the
+ * switch (shaderscan rebuilds the old text to match caches made before it). */
+int rsx_fp_precision_force = -1;
 static int fp_precision(void)
 {
     static int v = -1;
+    if (rsx_fp_precision_force >= 0) return rsx_fp_precision_force;
     if (v < 0) { const char* e = getenv("RSX_FP_PRECISION"); v = e ? atoi(e) != 0 : 1; }
     return v;
 }

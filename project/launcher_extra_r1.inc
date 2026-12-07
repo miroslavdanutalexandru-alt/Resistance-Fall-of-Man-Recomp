@@ -374,13 +374,14 @@ static void lx_register()
            "RSX_VTX_EXACT", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_texexact", "Notice every texture change",
            "Accuracy fix. To decide whether a texture the game changed must be sent to the graphics card again, "
-           "every byte of it is compared instead of a sample, so a small change is never missed. Costs some CPU "
-           "time per frame. Off: sample the texture (old, faster).",
+           "every byte the port reads for it is compared instead of a sample -- all six faces of a cube, the "
+           "smaller mip levels and the padding at the end of each row -- so a small change is never missed. "
+           "Costs some CPU time per frame. Off: sample the first image only (old, faster).",
            "RSX_TEXCSUM_EXACT", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_texwatch", "Notice texture changes (fast exact check)",
            "Speed-up, same result. Windows tells the port which parts of the game's memory were written, so a "
-           "texture is sent to the graphics card again exactly when the game changed it, without reading the whole "
-           "texture every frame. Off: compare the texture's bytes (slower).",
+           "texture (every face, mip level and padded row the port reads) is sent to the graphics card again exactly "
+           "when the game changed it, without reading it every frame. Off: compare the texture's bytes (slower).",
            "RSX_TEX_WRITEWATCH", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_sampaddr", "Game's texture edge modes",
            "Accuracy fix. Textures repeat, mirror or stop at their edges the way the game asks, as on the PS3 "

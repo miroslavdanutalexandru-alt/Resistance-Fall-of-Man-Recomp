@@ -594,6 +594,7 @@ typedef struct {
     u32 csum_q;         /* Resistance port: 128-sample quick checksum (per-frame check) */
     u32 csum_n;         /* checks since the last full (1024-sample) one */
     u32 wgen;           /* RSX_TEX_WRITEWATCH: newest page generation at upload; 0 = range not watched (hash) */
+    u32 span;           /* guest bytes from off the upload reads (tex_src_nb), checked by hash or watch */
     int cube;           /* resource is a 6-face cube, sampled as TextureCube */
     u32 key;            /* the ORIGINAL bound offset -- the cache lookup key.
                          * off is the RESOLVED source after TEX_OFF_BIAS/TEX_REMAP
@@ -9014,6 +9015,54 @@ static void bc_unaligned_note(u32 fmt, u32 w, u32 h, int decoded, int mode)
 }
 #include "rsx_texpack.inc"   /* RSX_TEXPACK / RSX_TEXDUMP */
 
+static int tex_mips_on(void)
+{
+    static int en = -1;
+    if (en < 0) { const char* e = getenv("RSX_TEX_MIPS"); en = e ? atoi(e) : 1; }
+    return en;
+}
+/* Guest bytes from the texture's offset that vp_upload_tex_slot_impl reads --
+ * the range the change check (hash or write watch) covers. RSX_TEXCSUM_EXACT:
+ * level 0 with its pitch padding, every cube face (each face is a whole mip
+ * pyramid, the upload's face stride), and the lower levels the upload decodes.
+ * Mirrors the upload's own size rules; off = the old level-0 w*h*bpp range. */
+static u32 tex_src_nb(u32 fmt, u32 w, u32 h, int cube, u32 mips, u32 tpitch)
+{
+    rsx_tex_layout tl;
+    rsx_texture_layout_pitched(fmt, w, h, (cube || mips > 1) ? 0 : tpitch, &tl);
+    const int dxt = tl.compressed;
+    const u32 bpp = dxt ? 1u : tl.bytes_per_texel;
+    const u32 legacy = dxt ? tl.dst_row_bytes * tl.rows : w * h * bpp;
+    if (!texcsum_exact()) return legacy;
+    u64 lvl0 = (u64)tl.row_bytes * tl.rows;
+    if (lvl0 < legacy) lvl0 = legacy;
+    u64 span = lvl0;
+    if (cube) {
+        u32 total = 0;   /* same face stride as the upload's _face_bytes */
+        for (u32 lw = w, lh = h, l = 0; l < (mips ? mips : 1u); l++) {
+            total += dxt ? (((lw + 3) / 4) * (bpp == 8 ? 16u : 8u) * ((lh + 3) / 4))
+                         : (lw * lh * bpp);
+            if (lw > 1) lw >>= 1;
+            if (lh > 1) lh >>= 1;
+        }
+        span = 5ull * ((total + 127u) & ~127u) + lvl0;
+    } else if (tex_mips_on() && mips > 1 && (dxt || tl.swizzled)) {
+        u64 goff = 0;
+        u32 lw = w, lh = h;
+        for (u32 L = 1; L < mips && L < 16; L++) {
+            const u32 nw = lw > 1 ? lw >> 1 : 1, nh = lh > 1 ? lh >> 1 : 1;
+            if (dxt && (nw < 4 || nh < 4 || (nw & 3) || (nh & 3))) break;
+            goff += dxt ? (((lw + 3) / 4) * ((lh + 3) / 4) * (tl.block_bytes ? tl.block_bytes : 16u))
+                        : ((u64)lw * lh * bpp);
+            lw = nw; lh = nh;
+            rsx_tex_layout tll;
+            rsx_texture_layout_pitched(fmt, lw, lh, 0, &tll);
+            const u64 end = goff + (u64)tll.row_bytes * tll.rows;
+            if (end > span) span = end;
+        }
+    }
+    return span > 0xFFFFFFFFull ? 0xFFFFFFFFu : (u32)span;
+}
 static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 tpitch)
 {
     /* TEX_BUDGET=<n>: cap texture uploads per frame. Off by default -- it was
@@ -9105,7 +9154,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
             /* Held from an earlier frame: re-upload only if the guest bytes
              * changed. Most of this scene's textures are static, and converting
              * every one of them every frame was ~70% of the frame's CPU time. */
-            u32 nb = dxt ? (blkrow * blkrows) : (w * h * bpp);
+            const u32 nb = c->span ? c->span : (dxt ? (blkrow * blkrows) : (w * h * bpp));
             if (c->wgen) {
                 const u32 g = tw_poll(c->off, nb);
                 int clean = g && g <= c->wgen;
@@ -9201,7 +9250,8 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     if (slot < 0 && freeslot < 0) return -1;      /* out of slots this frame */
     /* RSX_TEX_WRITEWATCH: take in the range's pending writes before any byte
      * of it is read, so a write from here on is seen by the next check. */
-    const u32 up_wgen = tw_poll(off, dxt ? (blkrow * blkrows) : (w * h * bpp));
+    const u32 src_nb = tex_src_nb(fmt, w, h, cube, mips, tpitch);
+    const u32 up_wgen = tw_poll(off, src_nb);
     /* TEX_SRCDBG=<N>: is the guest memory this slot uploads FROM actually
      * populated? An empty source and a broken sampler both render flat. */
     { static int cap = -1, n = 0;
@@ -9268,7 +9318,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     u32 nm = 1;
     u32 lvl_off[16] = {0}, lvl_pitch[16] = {0}, lvl_rows[16] = {0};
     u64 up_total = (u64)pitch * (dxt ? blkrows : h) * (cube ? 6 : 1);
-    { static int en = -1; if (en < 0) { const char* e = getenv("RSX_TEX_MIPS"); en = e ? atoi(e) : 1; }
+    { const int en = tex_mips_on();
       if (en && !cube && mips > 1 && (dxt || tl.swizzled)) {
           u32 lw = w, lh = h;
           u64 o = up_total;
@@ -9977,7 +10027,8 @@ hd_staged:
     hd_after_upload(hd);
     { u32 b = tex_bucket(key_off); t->next = s_tex_head[b]; s_tex_head[b] = slot + 1;
       t->chained = 1; }
-    { u32 nb = dxt ? (blkrow * blkrows) : (w * h * bpp);
+    { const u32 nb = src_nb;
+      t->span = src_nb;
       t->wgen = up_wgen;
       t->csum = (up_wgen && texwatch_mode() == 1) ? 0u : TEX_CSUM(vm_base + off, nb);
       t->csum_q = tex_csum_n(vm_base + off, nb, 128u); t->csum_n = 0; }
@@ -11697,10 +11748,8 @@ static void mtr_csum_begin(D3D12DrawRecord* draws, u32 n)
                 if (seen[i] == seen_gen) break;
                 seen[i] = seen_gen;
                 if (c->wgen && texwatch_mode() == 1) break;   /* the write watch answers, no hash */
-                rsx_tex_layout tl;
-                rsx_texture_layout_pitched(fmt, w, h, (cube || dr->tex[u].mips > 1) ? 0 : dr->tex[u].pitch, &tl);
-                const u32 nb = tl.compressed ? tl.dst_row_bytes * tl.rows
-                                             : w * h * tl.bytes_per_texel;
+                const u32 nb = c->span ? c->span
+                             : tex_src_nb(fmt, w, h, cube, dr->tex[u].mips, dr->tex[u].pitch);
                 const int full = !(quick && c->csum_n + 1u < 16u);
                 rsx_mtr_memo_add(&s_csum_memo, vm_base + c->off, nb, full);
                 break;

@@ -42,6 +42,8 @@ typedef struct rsx_fp_constant_block {
 u32 rsx_fp_read_word(const u8* p);
 u32 rsx_fp_sanitize_constant_word(u32 w);
 extern unsigned long long g_rsx_fp_nonfinite_constants;
+/* -1 = RSX_FP_PRECISION decides; 0 / 1 force it (tools re-creating older text). */
+extern int rsx_fp_precision_force;
 
 /* Decompile an NV40 fragment program into an HLSL pixel shader.
  *
