@@ -138,8 +138,7 @@ int main(void)
         check("mov_input",  hlsl, "input.col0");
         check("mov_entry",  hlsl, "float4 main(PSInput input) : SV_TARGET {");
         check("mov_return", hlsl, "    float4 _o = r[0];\n"
-                                  "    uint4 _ob = asuint(_o);\n"
-                                  "    float4 _of = ((_ob & 0x7F800000u) != 0x7F800000u) ? _o : (((_ob & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob & 0x80000000u) | 0x477FE000u));\n"
+                                  "    float4 _of = ((asuint(_o) & 0x7FFFFFFFu) > 0x7F800000u) ? (float4)0 : _o;\n"
                                   "    return _of;\n}\n");
 
         /* The finite guard keeps the return expression short enough for the
@@ -260,11 +259,9 @@ int main(void)
                                    "};\n");
         check("mrt_entry",   hlsl, "PSOutput main(PSInput input) {");
         check("mrt_t0",      hlsl, "float4 _o0 = r[0];\n"
-                                   "    uint4 _ob0 = asuint(_o0);\n"
-                                   "    _out.t0 = ((_ob0 & 0x7F800000u) != 0x7F800000u) ? _o0 : (((_ob0 & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob0 & 0x80000000u) | 0x477FE000u));");
+                                   "    _out.t0 = ((asuint(_o0) & 0x7FFFFFFFu) > 0x7F800000u) ? (float4)0 : _o0;");
         check("mrt_t1",      hlsl, "float4 _o1 = r[2];\n"
-                                   "    uint4 _ob1 = asuint(_o1);\n"
-                                   "    _out.t1 = ((_ob1 & 0x7F800000u) != 0x7F800000u) ? _o1 : (((_ob1 & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob1 & 0x80000000u) | 0x477FE000u));");
+                                   "    _out.t1 = ((asuint(_o1) & 0x7FFFFFFFu) > 0x7F800000u) ? (float4)0 : _o1;");
         check("mrt_return",  hlsl, "    return _out;\n}\n");
         check_absent("mrt_no_target2", hlsl, "SV_TARGET2");
 
@@ -441,7 +438,7 @@ int main(void)
         rsx_fp_decompile(prog, sizeof(prog), CTRL_32BIT | 0xEu, hlsl, sizeof(hlsl));
         check("depth_export_semantic", hlsl, "    float depth : SV_Depth;\n");
         check("depth_export_entry",    hlsl, "PSOutput main(PSInput input) {");
-        check("depth_export_colour",   hlsl, "_out.t0 = ((_ob0 & 0x7F800000u) != 0x7F800000u) ? _o0 : (((_ob0 & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob0 & 0x80000000u) | 0x477FE000u));");
+        check("depth_export_colour",   hlsl, "_out.t0 = ((asuint(_o0) & 0x7FFFFFFFu) > 0x7F800000u) ? (float4)0 : _o0;");
         check("depth_export_value",    hlsl, "    float _d = r[1].z;\n"
                                              "    _out.depth = ((asuint(_d) & 0x7FFFFFFFu) > 0x7F800000u) ? 0.0 : saturate(_d);\n");
         rsx_fp_decompile(prog, sizeof(prog), CTRL_32BIT, hlsl, sizeof(hlsl));

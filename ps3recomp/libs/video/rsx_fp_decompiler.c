@@ -1446,9 +1446,9 @@ static int rsx_fp_decompile_internal(
     }
     /* Non-finite output guard. The float form `(x == x)` only catches NaN, and
      * FXC marks the blob refactoringAllowed, so the driver may fold it away.
-     * RSX_FP_FINITE (default on) tests the exponent bits instead: NaN -> 0 as
-     * before, +-Inf -> +-65504 (largest half): an 8-bit target still gets what
-     * RSX's clamped conversion gives (1 / 0) and an FP16 target stays finite.
+     * RSX_FP_FINITE (default on) tests the bits instead: NaN -> 0 as before.
+     * +-Inf passes through like on RSX (fp16 targets store Inf, 8-bit targets
+     * clamp it to 1 / 0 in the output conversion; RPCS3 adds no Inf guard).
      * RSX_FP_FINITE=0 emits the old float compare (old shader keys). */
     static int fp_finite = -1;
     if (fp_finite < 0) { const char* e = getenv("RSX_FP_FINITE"); fp_finite = (e && *e == '0') ? 0 : 1; }
@@ -1461,9 +1461,7 @@ static int rsx_fp_decompile_internal(
         if (fp_finite)
             snprintf(tail, sizeof(tail),
                      "    float4 _o = %s[0]%s;\n"
-                     "    uint4 _ob = asuint(_o);\n"
-                     "    float4 _of = ((_ob & 0x7F800000u) != 0x7F800000u) ? _o : (((_ob & 0x007FFFFFu) != 0u) ? (float4)0"
-                     " : asfloat((_ob & 0x80000000u) | 0x477FE000u));\n"
+                     "    float4 _of = ((asuint(_o) & 0x7FFFFFFFu) > 0x7F800000u) ? (float4)0 : _o;\n"
                      /* a short return expression: the alpha-test / sRGB patchers rewrite it and cap it at 96 chars */
                      "    return _of;\n}\n", export_file,
                      swap_rb ? ".bgra" : "");
@@ -1483,11 +1481,9 @@ static int rsx_fp_decompile_internal(
             if (fp_finite)
                 snprintf(line, sizeof(line),
                          "    float4 _o%u = %s[%u];\n"
-                         "    uint4 _ob%u = asuint(_o%u);\n"
-                         "    _out.t%u = ((_ob%u & 0x7F800000u) != 0x7F800000u) ? _o%u : (((_ob%u & 0x007FFFFFu) != 0u)"
-                         " ? (float4)0 : asfloat((_ob%u & 0x80000000u) | 0x477FE000u));\n",
+                         "    _out.t%u = ((asuint(_o%u) & 0x7FFFFFFFu) > 0x7F800000u) ? (float4)0 : _o%u;\n",
                          t, export_file, fp_export_reg[half_exports][t],
-                         t, t, t, t, t, t, t);
+                         t, t, t);
             else
                 snprintf(line, sizeof(line),
                          "    float4 _o%u = %s[%u];\n"
