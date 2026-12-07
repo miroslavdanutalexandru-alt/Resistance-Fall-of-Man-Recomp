@@ -1648,6 +1648,10 @@ extern "C" void vm_inline_refresh(void)
  *     single: RPCS3 LLVM, the closest form to the Cell's single rounding). 1 = a*c
  *     rounded to double before the add, as RPCS3's PPU interpreter does (one more
  *     rounding; fixes no known bug, see tmp/audit ACCURACY_CPU.md fmadds verdict).
+ *   PS3_PPU_FMAS_EXACT (default 1): fmadds / fmsubs / fnmadds / fnmsubs round the
+ *     exact result once, to single, as the Cell does (round-to-odd double step,
+ *     ppu_fmas in the lifter preamble). 0 = fma to double, then to single (two
+ *     roundings, wrong on single halfway cases; the old behaviour).
  *   PS3_PPU_VMX_NJ (default 1): new PPU contexts start with VSCR[NJ] = 1 like the
  *     Cell's (see ppu_vscr_reset_value() in ppu_context.h), so VMX float ops flush
  *     denormals. 0 = the old zeroed VSCR (NJ = 0). */
@@ -1660,6 +1664,7 @@ static int ppu_fp_env(const char* name, int def)
     return 1;
 }
 extern "C" int ppu_fp_fmadds_interp = ppu_fp_env("PS3_PPU_FMADDS_INTERP", 0);
+extern "C" int ppu_fp_fmas_exact = ppu_fp_env("PS3_PPU_FMAS_EXACT", 1);
 extern "C" int ppu_vmx_nj = ppu_fp_env("PS3_PPU_VMX_NJ", 1);
 /* PS3_PPU_ACCURATE_VEXPLOG (default 1): vexptefp / vlogefp return the Cell's estimates (ppu_vmx.h,
  * bit-exact with RPCS3, which always uses them). 0 = the exact exp2f / log2f, as before. */
