@@ -1444,16 +1444,32 @@ static int rsx_fp_decompile_internal(
             out_puts(&o, "    { float4 _d = _rsx_dbg; _d.w = 1.0;"
                          " r[0] = _d; h[0] = _d; }\n");
     }
+    /* Non-finite output guard. The float form `(x == x)` only catches NaN, and
+     * FXC marks the blob refactoringAllowed, so the driver may fold it away.
+     * RSX_FP_FINITE (default on) tests the exponent bits instead: NaN -> 0 as
+     * before, +-Inf -> +-65504 (largest half): an 8-bit target still gets what
+     * RSX's clamped conversion gives (1 / 0) and an FP16 target stays finite.
+     * RSX_FP_FINITE=0 emits the old float compare (old shader keys). */
+    static int fp_finite = -1;
+    if (fp_finite < 0) { const char* e = getenv("RSX_FP_FINITE"); fp_finite = (e && *e == '0') ? 0 : 1; }
     if (targets == 1 && !depth_export) {
-        char tail[96];
+        char tail[512];
         /* Resistance port diagnostic: FP_SWAP_RB=1 swaps red/blue in every
          * single-target fragment program's output. */
         static int swap_rb = -1;
         if (swap_rb < 0) { const char* e = getenv("FP_SWAP_RB"); swap_rb = (e && *e != '0') ? 1 : 0; }
-        snprintf(tail, sizeof(tail),
-                 "    float4 _o = %s[0]%s;\n"
-                 "    return (_o == _o) ? _o : (float4)0;\n}\n", export_file,
-                 swap_rb ? ".bgra" : "");
+        if (fp_finite)
+            snprintf(tail, sizeof(tail),
+                     "    float4 _o = %s[0]%s;\n"
+                     "    uint4 _ob = asuint(_o);\n"
+                     "    return ((_ob & 0x7F800000u) != 0x7F800000u) ? _o : (((_ob & 0x007FFFFFu) != 0u) ? (float4)0"
+                     " : asfloat((_ob & 0x80000000u) | 0x477FE000u));\n}\n", export_file,
+                     swap_rb ? ".bgra" : "");
+        else
+            snprintf(tail, sizeof(tail),
+                     "    float4 _o = %s[0]%s;\n"
+                     "    return (_o == _o) ? _o : (float4)0;\n}\n", export_file,
+                     swap_rb ? ".bgra" : "");
         out_puts(&o, tail);
     } else {
         /* Multiple render targets. The NaN guard is per target: a poisoned
@@ -1461,17 +1477,30 @@ static int rsx_fp_decompile_internal(
          * are computed independently. */
         out_puts(&o, "    PSOutput _out;\n");
         for (u32 t = 0; t < targets; t++) {
-            char line[192];
-            snprintf(line, sizeof(line),
-                     "    float4 _o%u = %s[%u];\n"
-                     "    _out.t%u = (_o%u == _o%u) ? _o%u : (float4)0;\n",
-                     t, export_file, fp_export_reg[half_exports][t],
-                     t, t, t, t);
+            char line[512];
+            if (fp_finite)
+                snprintf(line, sizeof(line),
+                         "    float4 _o%u = %s[%u];\n"
+                         "    uint4 _ob%u = asuint(_o%u);\n"
+                         "    _out.t%u = ((_ob%u & 0x7F800000u) != 0x7F800000u) ? _o%u : (((_ob%u & 0x007FFFFFu) != 0u)"
+                         " ? (float4)0 : asfloat((_ob%u & 0x80000000u) | 0x477FE000u));\n",
+                         t, export_file, fp_export_reg[half_exports][t],
+                         t, t, t, t, t, t, t);
+            else
+                snprintf(line, sizeof(line),
+                         "    float4 _o%u = %s[%u];\n"
+                         "    _out.t%u = (_o%u == _o%u) ? _o%u : (float4)0;\n",
+                         t, export_file, fp_export_reg[half_exports][t],
+                         t, t, t, t);
             out_puts(&o, line);
         }
+        /* depth: NaN -> 0; saturate() already maps +-Inf to 1 / 0 (RSX clamps depth) */
         if (depth_export)
-            out_puts(&o, "    float _d = r[1].z;\n"
-                         "    _out.depth = (_d == _d) ? saturate(_d) : 0.0;\n");
+            out_puts(&o, fp_finite
+                         ? "    float _d = r[1].z;\n"
+                           "    _out.depth = ((asuint(_d) & 0x7FFFFFFFu) > 0x7F800000u) ? 0.0 : saturate(_d);\n"
+                         : "    float _d = r[1].z;\n"
+                           "    _out.depth = (_d == _d) ? saturate(_d) : 0.0;\n");
         out_puts(&o, "    return _out;\n}\n");
     }
 

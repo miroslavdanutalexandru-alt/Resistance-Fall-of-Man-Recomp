@@ -138,7 +138,8 @@ int main(void)
         check("mov_input",  hlsl, "input.col0");
         check("mov_entry",  hlsl, "float4 main(PSInput input) : SV_TARGET {");
         check("mov_return", hlsl, "    float4 _o = r[0];\n"
-                                  "    return (_o == _o) ? _o : (float4)0;\n}\n");
+                                  "    uint4 _ob = asuint(_o);\n"
+                                  "    return ((_ob & 0x7F800000u) != 0x7F800000u) ? _o : (((_ob & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob & 0x80000000u) | 0x477FE000u));\n}\n");
     }
 
     /* Test 2: MUL r1.xy, r0, r0  (partial write mask). */
@@ -242,9 +243,11 @@ int main(void)
                                    "};\n");
         check("mrt_entry",   hlsl, "PSOutput main(PSInput input) {");
         check("mrt_t0",      hlsl, "float4 _o0 = r[0];\n"
-                                   "    _out.t0 = (_o0 == _o0) ? _o0 : (float4)0;");
+                                   "    uint4 _ob0 = asuint(_o0);\n"
+                                   "    _out.t0 = ((_ob0 & 0x7F800000u) != 0x7F800000u) ? _o0 : (((_ob0 & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob0 & 0x80000000u) | 0x477FE000u));");
         check("mrt_t1",      hlsl, "float4 _o1 = r[2];\n"
-                                   "    _out.t1 = (_o1 == _o1) ? _o1 : (float4)0;");
+                                   "    uint4 _ob1 = asuint(_o1);\n"
+                                   "    _out.t1 = ((_ob1 & 0x7F800000u) != 0x7F800000u) ? _o1 : (((_ob1 & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob1 & 0x80000000u) | 0x477FE000u));");
         check("mrt_return",  hlsl, "    return _out;\n}\n");
         check_absent("mrt_no_target2", hlsl, "SV_TARGET2");
 
@@ -384,7 +387,7 @@ int main(void)
                n, strlen(backend_hlsl));
         check_true("backend_source_capacity", n == INSTRUCTION_COUNT);
         check_true("source_exceeds_old_capacity", strlen(backend_hlsl) > 32768u);
-        check("large_program_return", backend_hlsl, "return (_o == _o) ? _o");
+        check("large_program_return", backend_hlsl, "return ((_ob & 0x7F800000u) != 0x7F800000u) ? _o");
     }
 
     /* A predicated write is a select, not a blend: MOV r0, COL0 executed
@@ -421,9 +424,9 @@ int main(void)
         rsx_fp_decompile(prog, sizeof(prog), CTRL_32BIT | 0xEu, hlsl, sizeof(hlsl));
         check("depth_export_semantic", hlsl, "    float depth : SV_Depth;\n");
         check("depth_export_entry",    hlsl, "PSOutput main(PSInput input) {");
-        check("depth_export_colour",   hlsl, "_out.t0 = (_o0 == _o0) ? _o0 : (float4)0;");
+        check("depth_export_colour",   hlsl, "_out.t0 = ((_ob0 & 0x7F800000u) != 0x7F800000u) ? _o0 : (((_ob0 & 0x007FFFFFu) != 0u) ? (float4)0 : asfloat((_ob0 & 0x80000000u) | 0x477FE000u));");
         check("depth_export_value",    hlsl, "    float _d = r[1].z;\n"
-                                             "    _out.depth = (_d == _d) ? saturate(_d) : 0.0;\n");
+                                             "    _out.depth = ((asuint(_d) & 0x7FFFFFFFu) > 0x7F800000u) ? 0.0 : saturate(_d);\n");
         rsx_fp_decompile(prog, sizeof(prog), CTRL_32BIT, hlsl, sizeof(hlsl));
         check_absent("no_depth_export_semantic", hlsl, "SV_Depth");
         check("no_depth_export_entry", hlsl, "float4 main(PSInput input) : SV_TARGET {");

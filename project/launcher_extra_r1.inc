@@ -220,6 +220,12 @@ static void lx_register()
            "Shadow edges read only inside their own shadow map, with the game's own edge rule. Fixes shadows that "
            "flickered or flashed at their edges from frame to frame. Off: the old behaviour (flicker can come back).",
            "RFOM_SHADOW_TAPS", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_fpfinite", "Bad-pixel guard (Inf / NaN)",
+           "Every game shader checks its output for broken values by their bits: NaN becomes 0 (as before) and an infinite "
+           "value the brightest value a half-float can hold, so it can't spread through blur and bloom. The old check "
+           "missed infinities and the graphics driver was allowed to remove it. May fix a screen that turns one flat "
+           "colour (issue #46). All shaders compile once more after the update. Off: the old check.",
+           "RSX_FP_FINITE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_rtvtxskip", "Water stray-triangle fix (experimental)",
            "Skips draws that would read geometry the PS3 GPU had rendered but the PC never copied back; these cause the "
            "stray triangles on far-off water. Experimental: if it is the cause, the triangles vanish, but a real object "
