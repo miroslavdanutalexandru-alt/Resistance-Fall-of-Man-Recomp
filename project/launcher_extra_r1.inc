@@ -379,6 +379,12 @@ static void lx_register()
            "returns fixed values that RPCS3 reproduces bit for bit. The PC version computed the exact result instead. "
            "On: the PS3's values. Off: exact, as before.",
            "PS3_PPU_ACCURATE_VEXPLOG", { {"On", "1"}, {"Off", "0"} });
+    // spu_helpers.h spu__xf_rare / spu__xf_fix2/3
+    lx_add(6, "t_spu_xfloat", "CPU maths: SPU extended-range floats (as on a PS3)",
+           "Accuracy fix. The PS3's SPU co-processors have no infinity or NaN: numbers above the PC's largest float are "
+           "still ordinary numbers there. The PC version clamped them to the largest PC float. Now those rare values are "
+           "computed exactly as on a PS3 (RPCS3's Accurate xfloat); ordinary maths is unchanged. On: like a PS3. Off: clamp, as before.",
+           "PS3_SPU_ACCURATE_XFLOAT", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_hitchlog", "Hitch breakdown log",
            "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "
