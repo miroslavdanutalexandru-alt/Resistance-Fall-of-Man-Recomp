@@ -377,6 +377,11 @@ static void lx_register()
            "every byte of it is compared instead of a sample, so a small change is never missed. Costs some CPU "
            "time per frame. Off: sample the texture (old, faster).",
            "RSX_TEXCSUM_EXACT", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_texwatch", "Notice texture changes (fast exact check)",
+           "Speed-up, same result. Windows tells the port which parts of the game's memory were written, so a "
+           "texture is sent to the graphics card again exactly when the game changed it, without reading the whole "
+           "texture every frame. Off: compare the texture's bytes (slower).",
+           "RSX_TEX_WRITEWATCH", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_sampaddr", "Game's texture edge modes",
            "Accuracy fix. Textures repeat, mirror or stop at their edges the way the game asks, as on the PS3 "
            "and in RPCS3. Off: textures repeat unless the port's own edge fixes apply (old).",

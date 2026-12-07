@@ -593,6 +593,7 @@ typedef struct {
     u32 csum;           /* sparse checksum of the source bytes last uploaded */
     u32 csum_q;         /* Resistance port: 128-sample quick checksum (per-frame check) */
     u32 csum_n;         /* checks since the last full (1024-sample) one */
+    u32 wgen;           /* RSX_TEX_WRITEWATCH: newest page generation at upload; 0 = range not watched (hash) */
     int cube;           /* resource is a 6-face cube, sampled as TextureCube */
     u32 key;            /* the ORIGINAL bound offset -- the cache lookup key.
                          * off is the RESOLVED source after TEX_OFF_BIAS/TEX_REMAP
@@ -8664,6 +8665,69 @@ static int texcsum_quick(void)
     if (quick < 0) { const char* e = getenv("RSX_TEXCSUM_QUICK"); quick = texcsum_exact() ? 0 : e ? atoi(e) : 1; }
     return quick;
 }
+/* RSX_TEX_WRITEWATCH (default 1): "did the texture's bytes change" from the
+ * guest reservation's write watch (MEM_WRITE_WATCH, main.cpp) instead of
+ * hashing them -- exact like RPCS3's page protection, without faults or
+ * reading the texture. Each check asks Windows for the dirty pages of the
+ * texture's own range and resets them in the same call; a reported page gets
+ * a new generation in s_tw_gen BEFORE its bit is gone, so another texture on
+ * the same page still sees the write. A texture is unchanged when no page of
+ * its range has a generation newer than the one recorded at its upload (that
+ * poll runs before the upload reads the bytes, so a write during the upload
+ * shows up on the next check). Writes by ReadFile (cached and unbuffered) are
+ * reported too (checked with a test program). Ranges the watch cannot answer
+ * (no watch on the reservation, PORT_LARGE_PAGES' block, POSIX) use the hash
+ * as before. 2 = also hash and log when the watch said clean but the hash
+ * changed (the texture is then re-uploaded); 0 = hash only. */
+static int texwatch_mode(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("RSX_TEX_WRITEWATCH");
+        v = e ? atoi(e) : 1;
+        if (v < 0) v = 0;
+        if (v > 2) v = 2;
+    }
+    return v;
+}
+static u32* s_tw_gen;           /* per 4 KB guest page, the whole 32-bit space (4 MB) */
+static u32 s_tw_clock = 1;
+static void** s_tw_pages;
+static size_t s_tw_cap;
+/* Highest page generation of [off, off + nb) after taking in its pending
+ * writes; 0 = this range cannot be watched (caller hashes). */
+static u32 tw_poll(u32 off, u32 nb)
+{
+#ifdef _WIN32
+    extern uint8_t* vm_base;
+    if (!nb || !vm_base || !texwatch_mode()) return 0;
+    if (!s_tw_gen && !(s_tw_gen = (u32*)calloc((size_t)1 << 20, sizeof(u32)))) return 0;
+    const u64 first = (u64)off >> 12, last = ((u64)off + nb - 1u) >> 12;
+    if (last >= ((u64)1 << 20)) return 0;
+    const size_t np = (size_t)(last - first + 1u);
+    if (np > s_tw_cap) {
+        void** p = (void**)realloc(s_tw_pages, np * sizeof(void*));
+        if (!p) return 0;
+        s_tw_pages = p; s_tw_cap = np;
+    }
+    ULONG_PTR n = (ULONG_PTR)np;
+    ULONG gran = 0;
+    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, vm_base + (first << 12), (SIZE_T)(np << 12),
+                      s_tw_pages, &n, &gran) != 0 || gran != 4096u)
+        return 0;
+    if (n) {
+        const u32 g = ++s_tw_clock;
+        for (ULONG_PTR k = 0; k < n; k++)
+            s_tw_gen[((uintptr_t)s_tw_pages[k] - (uintptr_t)vm_base) >> 12] = g;
+    }
+    u32 mx = 1;
+    for (u64 p = first; p <= last; p++) if (s_tw_gen[p] > mx) mx = s_tw_gen[p];
+    return mx;
+#else
+    (void)off; (void)nb;
+    return 0;
+#endif
+}
 /* RSX_MT_RECORD_CSUM: the frame's texture checksums, computed ahead on the
  * rsx_mt_record pool (listed by mtr_csum_prescan before the prepass). kind
  * 0 = the 128-sample quick sum, 1 = the full one. A memo entry is keyed by
@@ -9042,6 +9106,19 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
              * changed. Most of this scene's textures are static, and converting
              * every one of them every frame was ~70% of the frame's CPU time. */
             u32 nb = dxt ? (blkrow * blkrows) : (w * h * bpp);
+            if (c->wgen) {
+                const u32 g = tw_poll(c->off, nb);
+                int clean = g && g <= c->wgen;
+                if (clean && texwatch_mode() == 2 && tex_csum(vm_base + c->off, nb) != c->csum) {
+                    static int _n = 0;
+                    if (PS3_LOG_FIRST(_n, 32))
+                        fprintf(stderr, "[TEXWATCH] MISMATCH off=0x%08X %ux%u fmt=0x%02X: watch clean, hash changed%c",
+                                c->off, w, h, fmt, 10);
+                    clean = 0;
+                }
+                if (clean) { c->used = 1; return i; }
+                slot = i; break;
+            }
             if (texcsum_quick() && ++c->csum_n < 16u) {
                 if (tex_csum_kind(vm_base + c->off, nb, 0) == c->csum_q) { c->used = 1; return i; }
             } else {
@@ -9122,6 +9199,9 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
      * free one. Without this the stale path fell through to freeslot and either
      * duplicated the texture into a second slot or bailed when none was free. */
     if (slot < 0 && freeslot < 0) return -1;      /* out of slots this frame */
+    /* RSX_TEX_WRITEWATCH: take in the range's pending writes before any byte
+     * of it is read, so a write from here on is seen by the next check. */
+    const u32 up_wgen = tw_poll(off, dxt ? (blkrow * blkrows) : (w * h * bpp));
     /* TEX_SRCDBG=<N>: is the guest memory this slot uploads FROM actually
      * populated? An empty source and a broken sampler both render flat. */
     { static int cap = -1, n = 0;
@@ -9898,7 +9978,8 @@ hd_staged:
     { u32 b = tex_bucket(key_off); t->next = s_tex_head[b]; s_tex_head[b] = slot + 1;
       t->chained = 1; }
     { u32 nb = dxt ? (blkrow * blkrows) : (w * h * bpp);
-      t->csum = TEX_CSUM(vm_base + off, nb);
+      t->wgen = up_wgen;
+      t->csum = (up_wgen && texwatch_mode() == 1) ? 0u : TEX_CSUM(vm_base + off, nb);
       t->csum_q = tex_csum_n(vm_base + off, nb, 128u); t->csum_n = 0; }
     #undef TEX_CSUM
     return slot;
@@ -11615,6 +11696,7 @@ static void mtr_csum_begin(D3D12DrawRecord* draws, u32 n)
                     continue;
                 if (seen[i] == seen_gen) break;
                 seen[i] = seen_gen;
+                if (c->wgen && texwatch_mode() == 1) break;   /* the write watch answers, no hash */
                 rsx_tex_layout tl;
                 rsx_texture_layout_pitched(fmt, w, h, (cube || dr->tex[u].mips > 1) ? 0 : dr->tex[u].pitch, &tl);
                 const u32 nb = tl.compressed ? tl.dst_row_bytes * tl.rows
