@@ -2217,7 +2217,7 @@ static void dualpistol_watch(uint32_t hero)
  * PS3 behaviour. Grimsby Cathedral (level41): script #29 reveals 30 Leapers
  * (group 0x36, "Swarmer Follow Path") in batches gated by Is Dead(group 0x36)
  * >= 5/10/15/21/25, and script #27 ("break_boards_intro") only sends the
- * Advanced Hybrids through the boards once Is Dead(group 0x36) >= 85%. A Leaper
+ * two Steelheads (group 3) through the boards once Is Dead(group 0x36) >= 85%. A Leaper
  * that never reaches the player (stuck on geometry, off its path) keeps every
  * later gate shut and the wave never comes (GitHub #47). The path-node logic
  * (func_004FD9D0) is frame-rate independent (half-plane passing test), so no
@@ -2226,7 +2226,9 @@ static void dualpistol_watch(uint32_t hero)
  * also counts as dead once it has been seen moving (so a hidden, not yet
  * revealed Leaper never counts), then stayed within 1.5 m of one spot for more
  * than 20 s of play, is out of reach of every player (more than 25 m away, or
- * more than 4 m above the feet: rafters / ledges) and outside a 75-degree cone around each player's facing. The Leaper itself is not touched. */
+ * more than 4 m above the feet: rafters / ledges) and outside a 75-degree cone around each player's view direction (look angles
+ * +0x360 / +0x364). Tracking is forgotten on a level change or a 1 s gap.
+ * RFOM_CATHEDRAL_ASSIST=2 also logs a view direction that cannot be read. The Leaper itself is not touched. */
 static uint32_t s_cath_pl[4];
 static ULONGLONG s_cath_pl_t[4];
 static void cath_note_player(uint32_t player)
@@ -2243,11 +2245,13 @@ static bool cath_vec(uint32_t a, float v[3])
     for (int i = 0; i < 3; i++) { v[i] = ml_rdf(a + 4u * (uint32_t)i); if (!(fabsf(v[i]) < 1e5f)) return false; }
     return true;
 }
+extern "C" int rfx_level_gen(void);   /* rfom_pcextra.cpp */
 extern "C" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32_t table)
 {
+    /* 1 = on, 2 = on + log a facing that cannot be read (once), 0 = off */
     static int en = -1;
-    if (en < 0) { const char* e = getenv("RFOM_CATHEDRAL_ASSIST"); en = e ? atoi(e) != 0 : 1; }
-    if (!en || !list || !table) return 0;
+    if (en < 0) { const char* e = getenv("RFOM_CATHEDRAL_ASSIST"); en = e ? atoi(e) : 1; }
+    if (en <= 0 || !list || !table) return 0;
     if (vm_read32(node + 0x40) != 1 || (vm_read32(node + 0x44) & 0xFFFFu) != 0x36u) return 0;
     const ULONGLONG now = GetTickCount64();
     static ULONGLONG lvl_chk = 0; static int lvl41 = 0;
@@ -2261,19 +2265,26 @@ extern "C" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32
     if (!obj || obj >= 0xF0000000u) return 0;
     float p[3];
     if (!cath_vec(obj + 0x30, p)) return 0;
-    struct Mob { uint32_t obj; float first[3], anchor[3]; ULONGLONG still_ms; int moved; };
+    struct Mob { uint32_t obj; float first[3], anchor[3]; ULONGLONG still_ms, seen_ms; int moved, said; };
     static Mob s_mob[64]; static int s_nmob = 0;
-    /* time only runs while the gates are being checked (pause menu, loading) */
-    static ULONGLONG last = 0, play = 0;
-    if (last && now - last < 1000) play += now - last;
+    /* Time only runs while the gates are being checked (not in the pause menu or a load). A gap of
+     * 1 s or more (death, checkpoint reload, load) or a level change forgets every Leaper, so a new
+     * Leaper at a freed address never inherits an old one's "moved" or stall time. */
+    static ULONGLONG last = 0, play = 0; static int gen = -1;
+    const int g = rfx_level_gen();
+    if (g != gen || !last || now - last >= 1000) { gen = g; s_nmob = 0; }
+    else play += now - last;
     last = now;
     Mob* m = nullptr;
     for (int i = 0; i < s_nmob; i++) if (s_mob[i].obj == obj) { m = &s_mob[i]; break; }
+    /* an entry not refreshed for more than 1 s belongs to a Leaper that died (only living members are checked) */
+    if (m && now - m->seen_ms > 1000) m->obj = 0, m = nullptr;
     if (!m) {
-        if (s_nmob == 64) { s_nmob = 0; }
-        m = &s_mob[s_nmob++];
-        m->obj = obj; memcpy(m->first, p, sizeof p); memcpy(m->anchor, p, sizeof p); m->still_ms = play; m->moved = 0;
+        for (int i = 0; i < s_nmob; i++) if (!s_mob[i].obj || now - s_mob[i].seen_ms > 1000) { m = &s_mob[i]; break; }
+        if (!m) { if (s_nmob == 64) s_nmob = 0; m = &s_mob[s_nmob++]; }
+        m->obj = obj; memcpy(m->first, p, sizeof p); memcpy(m->anchor, p, sizeof p); m->still_ms = play; m->moved = 0; m->said = 0;
     }
+    m->seen_ms = now;
     auto d2 = [](const float* a, const float* b) { const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return x * x + y * y + z * z; };
     if (!m->moved && d2(p, m->first) > 2.0f * 2.0f) m->moved = 1;
     if (d2(p, m->anchor) > 1.5f * 1.5f) { memcpy(m->anchor, p, sizeof p); m->still_ms = play; }
@@ -2282,32 +2293,38 @@ extern "C" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32
     for (int k = 0; k < 4; k++) {
         const uint32_t pl = s_cath_pl[k];
         if (!pl || now - s_cath_pl_t[k] > 2000) continue;
-        float a[3], b[3], f[3];
-        const bool ha = cath_vec(pl + 0x30, a), hb = cath_vec(pl + 0x3E80, b);
-        if (!ha && !hb) return 0;
-        /* the nearer of the moby position and the feet position: never further than the player really is */
-        const float da = ha ? d2(p, a) : 1e30f, db = hb ? d2(p, b) : 1e30f;
-        /* out of reach: more than 25 m away, or (rafters / ledges) more than 4 m above the feet;
-         * +0x3E84 is the feet height (fall_watch), +0x34 the moby's */
-        const bool high = hb && p[1] - b[1] > 4.0f;
-        if (!high && (da <= 25.0f * 25.0f || db <= 25.0f * 25.0f)) return 0;
-        if (!cath_vec(pl + 0x20, f)) return 0;
-        const float fl = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-        if (fl < 0.9f || fl > 1.1f) return 0;   /* facing unknown: treat as in view */
-        const float* o = hb ? b : a;
-        const float v[3] = { p[0] - o[0], p[1] - o[1], p[2] - o[2] };
+        /* +0x3E80/84/88 feet (x, height, z; fall_watch), +0x340/44/48 eye (the translation row of the
+         * view matrix at +0x310) */
+        float b[3], e[3];
+        if (!cath_vec(pl + 0x3E80, b) || !cath_vec(pl + 0x340, e)) return 0;
+        /* out of reach: more than 25 m from the feet and the eye, or (rafters / ledges) more than 4 m above the feet */
+        const bool high = p[1] - b[1] > 4.0f;
+        if (!high && (d2(p, b) <= 25.0f * 25.0f || d2(p, e) <= 25.0f * 25.0f)) return 0;
+        /* view direction from the look angles: pitch +0x360, yaw +0x364 (func_002A4D14 integrates them,
+         * func_000C2660 builds the view matrix at +0x310 from them; its third row, the facing that the
+         * player setup turns back into yaw = atan2(x, z) and pitch = -atan2(y, horizontal), is
+         * (sin yaw cos pitch, -sin pitch, cos yaw cos pitch)) */
+        const float pitch = ml_rdf(pl + 0x360), yaw = ml_rdf(pl + 0x364);
+        if (!(fabsf(pitch) < 2.0f) || !(fabsf(yaw) < 1000.0f)) {
+            if (en >= 2) { static int said = 0; if (!said) { said = 1;
+                fprintf(stderr, "[cathedral-assist] player %08X look angles unreadable (pitch %g yaw %g): Leapers treated as in view\n",
+                        pl, (double)pitch, (double)yaw); } }
+            return 0;   /* facing unknown: treat as in view */
+        }
+        const float f[3] = { sinf(yaw) * cosf(pitch), -sinf(pitch), cosf(yaw) * cosf(pitch) };
+        const float v[3] = { p[0] - e[0], p[1] - e[1], p[2] - e[2] };
         const float vl = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-        if ((v[0] * f[0] + v[1] * f[1] + v[2] * f[2]) / (vl * fl) > 0.26f) return 0;   /* within ~75 deg of the facing */
+        if (!(vl > 0.0f) || (v[0] * f[0] + v[1] * f[1] + v[2] * f[2]) / vl > 0.26f) return 0;   /* within ~75 deg of the view */
         players++;
     }
     if (!players) return 0;
-    static uint32_t s_said[64]; static int s_nsaid = 0;
-    bool said = false;
-    for (int i = 0; i < s_nsaid; i++) if (s_said[i] == obj) { said = true; break; }
-    if (!said && s_nsaid < 64) {
-        s_said[s_nsaid++] = obj;
-        fprintf(stderr, "[cathedral-assist] Leaper %08X stuck at %.1f %.1f %.1f for %llu s, out of reach and view: counted as dead for the wave gate (RFOM_CATHEDRAL_ASSIST=0 = off)\n",
-                obj, (double)p[0], (double)p[1], (double)p[2], (unsigned long long)((play - m->still_ms) / 1000));
+    /* one line per assist event (the first time this Leaper is counted) */
+    if (!m->said) {
+        m->said = 1;
+        static int n = 0;
+        if (n++ < 64)
+            fprintf(stderr, "[cathedral-assist] Leaper %08X stuck at %.1f %.1f %.1f for %llu s, out of reach and view: counted as dead for the wave gate (RFOM_CATHEDRAL_ASSIST=0 = off)\n",
+                    obj, (double)p[0], (double)p[1], (double)p[2], (unsigned long long)((play - m->still_ms) / 1000));
     }
     return 1;
 }

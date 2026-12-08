@@ -253,6 +253,8 @@ extern "C" void rfx_level_name(char* buf, int cap)
     std::lock_guard<std::mutex> g(s_lvl_mu);
     snprintf(buf, (size_t)cap, "%s", s_level.c_str());
 }
+/* bumped on every level change (#47 RFOM_CATHEDRAL_ASSIST, stubs.cpp) */
+extern "C" int rfx_level_gen(void) { return s_level_gen; }
 static void movie_tick(void)
 {
     if (!s_movie_on) return;
