@@ -12,6 +12,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 
+- **Full dynamic range (remaster option, off by default).** Launcher *Audio › Sound › Full dynamic range* (`PORT_AUDIO_FULL_RANGE=1`). The game binary has no limiter or compressor stage (no such code or strings in the ELF); the only one is the port's own clip limiter in cellAudio (`AUDIO_LIMIT`), which ducks the whole mix for ~0.3 s after each hot peak. This option gives the mix a fixed 6 dB of headroom before it, so the limiter only catches the rare remaining peak and loud scenes keep their punch. Overall level is 6 dB lower.
 - **Modern aiming for controllers (issue #36, off by default, *Not yet tested in game*).** Launcher > Controls > Controller > *Modern aiming* (also in F9, applies at once; `PORT_PAD_MODERN_AIM=1`). The game turns left/right and up/down separately with a squared response, so pushing the right stick diagonally turns slowly and drifts toward straight lines. With this on the right stick aims radially, like Halo MCC: the view turns in the direction you push, as fast diagonally as straight. *Modern aiming curve* (`PORT_PAD_MODERN_CURVE`: Classic = the game's feel, Linear, 1.5, 3) and *Modern aiming deadzone* (`PORT_PAD_MODERN_DZ`, default 24%) tune it; the outer and anti-deadzone settings still apply. The move stick is unchanged.
 
 ### Graphics accuracy

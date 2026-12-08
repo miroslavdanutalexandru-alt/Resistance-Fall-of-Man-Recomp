@@ -32,7 +32,7 @@ static const CatGroup g_cat[] = {
     { P_ONLINE,   "ONLINE PLAY",                  "online mp_pause_keys net_trace",
       "Off by default. On: the Online menu connects to the community server r1.rfom.online (run by a fan, not Sony). "
       "Single player is the same either way." },
-    { P_AUDIO,    "SOUND",                        "speakers audio_channels audio_buffer volume audio_mono", nullptr },
+    { P_AUDIO,    "SOUND",                        "speakers audio_channels audio_buffer fullrange volume audio_mono", nullptr },
     { P_AUDIO,    "IN THE BACKGROUND",            "background", nullptr },
     { P_UI,       "NOTIFICATIONS",                "trophytoast trophystyle", nullptr },
     { P_UI,       "MOVIES",                       "cutscene_skip cutscene_skip_all skiphint", nullptr },

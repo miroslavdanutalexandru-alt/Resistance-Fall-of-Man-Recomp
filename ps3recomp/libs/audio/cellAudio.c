@@ -1165,6 +1165,16 @@ static void audio_mix_one_block(void)
 
     mutex_unlock(&s_audio_mutex);
 
+    /* PC remaster: full dynamic range (PORT_AUDIO_FULL_RANGE=1, default off). The limiter below pulls the gain
+     * down on every block that would clip and lets it recover over ~0.3 s, so loud scenes (most of all with the
+     * 7.1 -> stereo fold, whose gains sum to ~3) pump and lose their punch. With this on the whole mix gets a fixed
+     * 6 dB of headroom first: quiet and loud parts keep their original distance and the limiter only catches the
+     * rare peak that is still too hot. Turn the Windows / amplifier volume up to match. */
+    { static int fr = -1;
+      if (fr < 0) { const char* e = getenv("PORT_AUDIO_FULL_RANGE"); fr = e && *e && *e != '0';
+                    if (fr) fprintf(stderr, "[audio] full dynamic range: fixed -6 dB headroom, limiter as a safety net only%c", 10); }
+      if (fr) for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * oc; i++) s_mix_buffer[i] *= 0.5f; }
+
     /* Resistance port: limiter instead of a bare clip. The 7.1 -> stereo fold
      * above adds centre, LFE and four surrounds into each side (gains summing
      * to ~3), so loud passages -- explosions, a movie's bass line -- went far

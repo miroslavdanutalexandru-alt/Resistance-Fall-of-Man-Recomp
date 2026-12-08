@@ -160,6 +160,12 @@ static void lx_register()
            "Pros of a larger buffer: no crackles or stretching when the CPU is busy. Cons: sound lags the picture a "
            "little more. Smaller: tighter sound, but may crackle on a busy CPU.", "PORT_AUDIO_BUFFER_MS",
            { {"Auto", ""}, {"80 ms", "80"}, {"100 ms", "100"}, {"150 ms", "150"}, {"200 ms", "200"} });
+    lx_add(5, "fullrange", "Full dynamic range",
+           "Remaster option, off by default. The games have no compressor of their own; the port's safety "
+           "limiter pulls the volume down whenever the mix would clip and lets it come back over about 0.3 s, so "
+           "big explosions pump. On gives the whole mix 6 dB of headroom first, so loud and quiet parts keep "
+           "their original distance and the limiter only catches rare peaks. Sound is quieter overall: turn "
+           "Windows or your amplifier up to match.", "PORT_AUDIO_FULL_RANGE", { {"Off", ""}, {"On", "1"} });
     // "GAMEPLAY" options (stubs.cpp)
     lx_add(0, "gamma", "Brightness",
            "Picture gamma on the final image: lower is brighter, higher is darker (1.0 = as the game). SDR only; in HDR "
