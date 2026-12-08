@@ -411,6 +411,20 @@ static void lx_register()
            "stores them, as in RPCS3. Before, faces 2 to 6 of the larger compressed kind were read from the wrong "
            "place. Off: the old face positions.",
            "RSX_CUBE_FACE_EXACT", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_shadowborder", "Exact shadow-map edges",
+           "Accuracy fix. Where a shadow lookup falls on or past the edge of a shadow map, the result follows the "
+           "map's border colour and edge mode as on the PS3 and in RPCS3, instead of always counting as lit. "
+           "Off: outside the map is always lit (old).",
+           "RSX_SHADOW_BORDER", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_alphafloat", "Exact alpha test on HDR targets",
+           "Accuracy fix. On high-precision (HDR) render targets the alpha test compares the full-precision "
+           "alpha with the game's reference value, as on the PS3 and in RPCS3, instead of rounding both to 8 bits. "
+           "Off: rounded to 8 bits on every target (old).",
+           "RSX_ALPHA_FLOAT_RT", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_clipmask", "Clip planes only when the shader writes them",
+           "Accuracy fix. A user clip plane cuts geometry only when the vertex shader actually outputs its "
+           "distance, as on the PS3 and in RPCS3. Off: every enabled clip plane is applied (old).",
+           "RSX_CLIP_OUTMASK", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_sampaddr", "Game's texture edge modes",
            "Accuracy fix. Textures repeat, mirror or stop at their edges the way the game asks, as on the PS3 "
            "and in RPCS3. Off: textures repeat unless the port's own edge fixes apply (old).",

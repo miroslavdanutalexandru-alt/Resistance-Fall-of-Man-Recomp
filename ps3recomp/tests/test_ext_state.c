@@ -35,6 +35,9 @@ static void test_clip(void)
     /* plane0 LT, plane2 GE, plane5 LT */
     CHECK(rsx_clip_factors(0x100201u, f) == 3);
     CHECK(f[0] == -1.0f && f[1] == 0.0f && f[2] == 1.0f && f[3] == 0.0f && f[4] == 0.0f && f[5] == -1.0f);
+    /* output mask gates planes: only UC2 (bit 8) written -> planes 0/5 off */
+    CHECK(rsx_clip_ctl_outmask(0x100201u, 1u << 8) == 0x000200u);
+    CHECK(rsx_clip_ctl_outmask(0x100201u, 0xFC0u) == 0x100201u);
     float t[12];
     rsx_vsx_tail(t, 0x21u, 4.0f, 0, 0, 640.0f, -360.0f);
     CHECK(t[0] == -1.0f && t[1] == 1.0f && t[2] == 0.0f);
