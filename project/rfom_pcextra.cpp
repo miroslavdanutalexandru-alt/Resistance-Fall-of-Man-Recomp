@@ -312,13 +312,17 @@ extern "C" uint32_t rfom_movie_skip_unseen(uint32_t seen, uint32_t id)
     if (s_skip_used != t0) { s_skip_used = t0; LOG("movie skip: unwatched movie %u: game skip check overridden after the hold", id); }
     return 1;
 }
+extern "C" int rfom_difficulty_id(void);   /* stubs.cpp: 1..4 Easy..Superhuman, 0 = not known */
 static int s_is_level_exe = 0;             /* ResistanceFoMGame.exe (the levels); else the front end */
 static std::string level_pretty(void)
 {
     std::string lv; { std::lock_guard<std::mutex> g(s_lvl_mu); lv = s_level; }
     if (!s_is_level_exe) return "In the menus";
-    if (lv.empty()) return "Playing the campaign";
-    return "Playing (" + lv + ")";
+    static const char* const dn[5] = { "", "Easy", "Medium", "Hard", "Superhuman" };
+    const int d = rfom_difficulty_id();
+    const std::string tail = d ? std::string(" - ") + dn[d] : std::string();
+    if (lv.empty()) return "Playing the campaign" + tail;
+    return "Playing (" + lv + ")" + tail;
 }
 
 /* ======================================================================

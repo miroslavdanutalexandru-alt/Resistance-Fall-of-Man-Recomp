@@ -3436,3 +3436,13 @@ extern "C" void ps3_load_prx_modules(void)
  *   // Replace a function call with a direct return
  *   ps3::patches::force_return(0x009A1000, 0);  // return 0
  */
+
+/* Discord Rich Presence (rfom_pcextra.cpp): the selected campaign difficulty, the word the dynamic-difficulty code
+ * above reads (0x1033CB00). It indexes the per-difficulty table at 0x1004052C (56-byte entries): base d 2.5 / 5.0 /
+ * 8.5 / 10.5 for 1..4 = Easy / Medium / Hard / Superhuman (Hard's 8.5, min 7, max 11 match the v164 notes).
+ * 0 = not known (front end, or a value outside 1..4). Level program only. */
+extern "C" int rfom_difficulty_id(void)
+{
+    const uint32_t d = vm_read32(0x1033CB00u);
+    return (d >= 1 && d <= 4) ? (int)d : 0;
+}

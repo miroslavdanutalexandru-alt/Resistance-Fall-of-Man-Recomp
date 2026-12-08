@@ -12,6 +12,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 
+- **Discord Rich Presence shows the difficulty.** With *Discord Rich Presence* on, the status now reads e.g. "Playing (level20) - Hard".
 - **Verify game files.** Launcher *Saves & tools › Game files folder* button (`tools\verify_gamefiles.ps1`): SHA-256 of every game file against a known-good dump; lists what to copy again. Read-only.
 - **Export discovered shader pipelines (for testers).** Launcher *Saves & tools* button: writes `shadercache\my_pso_seed_r1.txt` from your own shader cache (identifiers and render state only, same format as `shaderseed\pso_seed_r1.txt`) to send in. Nothing is uploaded.
 - **Benchmark comparison (remaster).** A scripted benchmark now also writes a run folder (`logs\bench\RFOM_bench_<date>\`: frames.csv, summary.txt, screenshots at 10 / 30 / 50 s, `RFOM_BENCH_SHOTS`), leaves the first 5 s out of the statistics (*Benchmark warm-up*, `RFOM_BENCH_WARMUP`) and has an opt-in *Benchmark fixed clock* (`PORT_BENCH_FIXED_CLOCK`, scripted runs only). New `tools\bench_compare.ps1` compares two runs offline: fps deltas and a particle-tolerant (median tile) screenshot difference.
