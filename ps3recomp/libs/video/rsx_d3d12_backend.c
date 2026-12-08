@@ -494,6 +494,7 @@ typedef struct {
      * pipeline-desc part rides in cmask >> 4, see rsx_ext_state.h). */
     u32   fpx;          /* RSX_FPX_* requested at record time (fog, two-side, flat) */
     u32   bcol[RSX_UNITS];  /* TEXTURE_BORDER_COLOR per unit */
+    u32   shbcol[RSX_UNITS]; /* the same for RSX_SHADOW_BORDER, recorded whatever RSX_BORDER_COLOR says */
     float bfact[4];     /* BLEND_COLOR as a D3D blend factor */
     float dbmin, dbmax; /* depth bounds */
     float zmin, zmax;   /* CLIP_MIN/MAX viewport depth range (0..1 = default) */
@@ -5187,6 +5188,7 @@ static void ext_record(D3D12DrawRecord* dr, const rsx_state* st)
     dr->sc_x = dr->sc_y = dr->sc_w = dr->sc_h = 0;
     dr->wo_x = dr->wo_y = 0;
     memset(dr->bcol, 0, sizeof dr->bcol);
+    memset(dr->shbcol, 0, sizeof dr->shbcol);
     if (!st) return;
     u32 x = 0;
     if (mrt_state_on())
@@ -5239,6 +5241,8 @@ static void ext_record(D3D12DrawRecord* dr, const rsx_state* st)
     if (flat_on() && st->shade_model == 0x1D00u) dr->fpx |= RSX_FPX_FLAT;
     if (border_on())
         for (int u = 0; u < RSX_UNITS && u < RSX_MAX_TEXTURES; u++) dr->bcol[u] = st->textures[u].border_color;
+    if (shadow_border_on())
+        for (int u = 0; u < RSX_UNITS && u < RSX_MAX_TEXTURES; u++) dr->shbcol[u] = st->textures[u].border_color;
 }
 static int s_vsm_idx = -1; static u32 s_vsm_gen, s_vsm_start, s_vsm_bytes, s_vsm_vsx;
 static const rsx_state* s_vsm_st;
@@ -6788,13 +6792,9 @@ static void fp_set_shadow(const D3D12DrawRecord* dr, u32* key)
                 *key *= 16777619u;
                 if (shadow_border_on()) {
                     s_fp_shadow[u].border_exact = 1;
-                    s_fp_shadow[u].border_r = (u8)((dr->bcol[u] >> 16) & 0xFFu);
+                    s_fp_shadow[u].border_r = (u8)((dr->shbcol[u] >> 16) & 0xFFu);
                     *key ^= 0x5F000100u | s_fp_shadow[u].border_r;
                     *key *= 16777619u;
-                    { static int _n = 0;
-                      if (PS3_LOG_FIRST(_n, 4))
-                          fprintf(stderr, "[SHADOWBORDER] unit %d func=%u wrap=%u/%u border=0x%08X%c", u,
-                                  s_fp_shadow[u].func, s_fp_shadow[u].wrap_s, s_fp_shadow[u].wrap_t, dr->bcol[u], 10); }
                 }
             }
         }
