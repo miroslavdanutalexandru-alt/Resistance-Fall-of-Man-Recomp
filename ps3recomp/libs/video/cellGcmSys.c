@@ -1171,18 +1171,34 @@ static void nv3089_blit(void)
     /* v189: a copy out of a surface the D3D12 backend renders (the scene) is
      * done on the GPU too -- the guest-memory copy below moves bytes the RSX
      * never wrote there (the Auger's through-wall refraction read those: black). */
+    int gpu_copied = 0;
     { extern int cellGcmOffsetIsDisplay(u32 offset);
-      extern int rsx_d3d12_blit_from_surface(u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
+      extern int rsx_d3d12_blit_from_surface(u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
+      extern void rsx_d3d12_guest_wrote(u32 off, u32 n);
       const u32 ff = s_nv3089.fmt & 0xFF;
       const int sl = (s_nv3089.src_dma != 0xFEED0001u), dl = (s_gcm2d.dst_dma != 0xFEED0001u);
       const u32 l2w = (s_nv309e.fmt >> 16) & 0xFF, l2h = (s_nv309e.fmt >> 24) & 0xFF;
       const int swz = ff == 3 && s_nv309e.active && s_nv309e.offset && (1u << l2w) == out_w && (1u << l2h) == out_h;
+      /* R1_RT_BLIT flags: bit 0 = IMAGE_IN_FORMAT interpolator FOH (bilinear;
+       * 0 = ZOH, point); bit 1 = SET_CLIP_POINT/SIZE cuts into the output
+       * (a zero clip size is unclipped), which the GPU copy does not apply */
+      u32 bflags = (s_nv3089.in_fmt >> 24) & 1u;
+      { const u32 cw = s_nv3089.clip_sz & 0xFFFF, ch = s_nv3089.clip_sz >> 16;
+        const u32 cx = s_nv3089.clip_pt & 0xFFFF, cy = s_nv3089.clip_pt >> 16;
+        if ((cw || ch) && (cx > out_x || cy > out_y ||
+                           (cw && cx + cw < out_x + out_w) || (ch && cy + ch < out_y + out_h))) bflags |= 2u; }
       if (sl && dl && !swz && (ff == 3 || ff == 7 || ff == 8 || ff == 0xD) &&
           !cellGcmOffsetIsDisplay(s_gcm2d.dst_offset))
-          rsx_d3d12_blit_from_surface(s_nv3089.in_off, s_nv3089.in_sz & 0xFFFF, s_nv3089.in_sz >> 16, in_pitch,
+          gpu_copied = rsx_d3d12_blit_from_surface(s_nv3089.in_off, s_nv3089.in_sz & 0xFFFF, s_nv3089.in_sz >> 16, in_pitch,
                                       s_nv3089.in_uv, s_nv3089.ds_dx, s_nv3089.dt_dy,
                                       s_gcm2d.dst_offset, dst_pitch, out_x, out_y, out_w, out_h,
-                                      ff, s_gcm2d.color_fmt);
+                                      ff, s_gcm2d.color_fmt, bflags);
+      /* R1_RT_BLIT: a transfer the GPU does not take writes guest memory on
+       * the CPU below; a GPU copy texture of that memory is then stale */
+      if (!gpu_copied) {
+          rsx_d3d12_guest_wrote(s_gcm2d.dst_offset + out_y * dst_pitch, dst_pitch * out_h);
+          if (swz) rsx_d3d12_guest_wrote(s_nv309e.offset, out_w * out_h * 4u);
+      }
       /* RFOM_RTVTX_DBG/SKIP: the destination inherits "GPU-written, stale". */
       { extern void rsx_d3d12_rtvtx_blit(u32, u32, u32, u32);
         const u32 ih = s_nv3089.in_sz >> 16;
@@ -1230,6 +1246,13 @@ static void nv3089_blit(void)
         if (!rok && s_nv3089.in_uv <= 0x00100010u && !s_nv3089.out_pt)
             rsx_live_draw_note_resolve(sl, s_nv3089.in_off, dl, s_gcm2d.dst_offset);
     }
+#ifdef _WIN32
+    /* R1_RT_BLIT: the GPU copy is the destination's data now and stays
+     * GPU-resident (as RPCS3's upload_scaled_image leaves it); the CPU copy
+     * would only write the bytes the RSX never put in guest memory, and its
+     * write would read as "superseded" to the copy texture's write watch. */
+    if (gpu_copied && !rsx_draw_engine_enabled() && !rsx_live_draw_enabled()) return;
+#endif
     /* Only the 32-bit colour formats are handled; anything else would need a
      * per-format converter and is better skipped loudly than written wrong. */
     u32 f = s_nv3089.fmt & 0xFF;
