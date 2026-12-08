@@ -1294,7 +1294,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
     }
     u64 prev_off = cur_off;                     /* no match: "did not move" */
     dr->fsr_mt = 0; dr->fsr_chain = 0; dr->fsr_bd = -1.0f; dr->fsr_slot = slot; dr->fsr_pslot = 0xFFFFFFFFu;
-    dr->fsr_why = 0; dr->fsr_o[0] = dr->fsr_o[1] = dr->fsr_o[2] = 0.0f;
+    dr->fsr_why = 0; dr->fsr_o[0] = dr->fsr_o[1] = dr->fsr_o[2] = 0.0f; dr->fsr_vm = 0;
     int mvw = 0;   /* why camera-only (MVWS_* << 4 | MVW_*) */
     const int pm = s_fsr_map_cur ^ 1;
     FsrMapE* ce = fsr_find(s_fsr_map[s_fsr_map_cur], s_fsr_map_gen[s_fsr_map_cur], h, 1);
@@ -1515,6 +1515,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
     float* vpx = (float*)(dst + 8192);
     vpx[4] = epi[4] + nx; vpx[5] = epi[5] + ny;   /* v181: write only (dst is write-combined) */
     dr->fsr = 1; dr->fsr_frame = fr; dr->fsr_prev = (u32)prev_off; dr->fsr_jnx = nx; dr->fsr_jny = ny;
+    dr->fsr_vm = (u8)(kn == 2 || dr->fsr_mt == 7);
     if (dlss_cam_exact()) {
         CamFrame* cf = cam_frame(fr);
         cf->jnx = nx; cf->jny = ny;
@@ -1545,6 +1546,12 @@ static ID3D12RootSignature* s_mv_rs; static ID3DBlob* s_mv_ps; static ID3DBlob* 
 static int s_fsr_slot = -1;          /* off_rt slot of the frame's jittered scene */
 static u32 s_fsr_frame_r;            /* record frame number of the scene being built */
 static int s_fsr_mv_started, s_fsr_done;
+/* PORT_MBLUR weapon mask (R8, render size): the view-attached draws (dr->fsr_vm) re-drawn with the motion pass's
+ * vertex programs and depth test, after it and only while motion blur is on; the motion / depth / reactive targets
+ * (upscaler and frame-generation inputs) are never touched. s_fsr_vmk_fr: record frame + 1 it was cleared for. */
+static ID3D12Resource* s_fsr_vmk; static D3D12_RESOURCE_STATES s_fsr_vmk_st; static ID3D12DescriptorHeap* s_fsr_vmk_rtv;
+static u32 s_fsr_vmk_w, s_fsr_vmk_h, s_fsr_vmk_fr; static ID3DBlob* s_vmk_ps; static int s_vmk_fail;
+static int fsr_mblur(void);
 /* RSX_LOD_BIAS_SCENE=1 (default): the upscaler's negative texture LOD bias only for the draws that
  * render at the reduced scale (scene draws before this frame's FSR/DLSS/XeSS pass, the same test as the
  * viewport reduction). HUD, post-processing, shadow and other targets, and the scene after the upscaler,
@@ -2095,6 +2102,8 @@ static void fsr_release(void)
     if (s_fsr_z)   { grave_defer(s_fsr_z);   s_fsr_z = NULL; }
     if (s_fsr_rx)  { grave_defer(s_fsr_rx);  s_fsr_rx = NULL; }
     if (s_fsr_out) { grave_defer(s_fsr_out); s_fsr_out = NULL; }
+    if (s_fsr_vmk) { grave_defer(s_fsr_vmk); s_fsr_vmk = NULL; }
+    s_fsr_vmk_w = s_fsr_vmk_h = s_fsr_vmk_fr = 0;
     s_fsr_cw = s_fsr_ch = 0;
 }
 /* Context + targets for a w x h scene (render = display: native AA). */
@@ -2228,6 +2237,23 @@ static int mv_init(void)
       if (FAILED(shc_compile(tx, (size_t)k, "fsr_rx_ps", "main", "ps_5_0", &s_rx_ps, &err))) s_rx_ps = NULL;
       if (err) err->lpVtbl->Release(err); }
     return 1;
+}
+
+/* PORT_MBLUR weapon mask PS: 1 where a view-attached draw passes the scene's depth test */
+static int vmk_ps_init(void)
+{
+    if (s_vmk_ps) return 1;
+    if (s_vmk_fail) return 0;
+    static const char src[] =
+        "struct MVOut { float4 pos:SV_Position; float4 cur:TEXCOORD0; float4 prv:TEXCOORD1; };\n"
+        "float main(MVOut i) : SV_Target0 { return 1.0; }\n";
+    ID3DBlob* err = NULL;
+    if (FAILED(shc_compile(src, sizeof src - 1, "fsr_vmk_ps", "main", "ps_5_0", &s_vmk_ps, &err)) || !s_vmk_ps) {
+        fprintf(stderr, "[FSR] motion blur weapon mask shader: %s -- mask off%c", err ? (const char*)err->lpVtbl->GetBufferPointer(err) : "?", 10);
+        s_vmk_ps = NULL; s_vmk_fail = 1;
+    }
+    if (err) err->lpVtbl->Release(err);
+    return s_vmk_ps != NULL;
 }
 
 /* Text substitution into a new buffer. */
@@ -2628,14 +2654,16 @@ static ID3DBlob* mv_get_vs(int vreal, int gf)
     SetEvent(s_mvq_ev);
     return NULL;
 }
-static ID3D12PipelineState* mv_get_pso(const D3D12DrawRecord* dr, int rx, int zoff)
+static int vmk_ps_init(void);
+static ID3D12PipelineState* mv_get_pso(const D3D12DrawRecord* dr, int rx, int zoff, int vm)
 {
     if (rx && !s_rx_ps) return NULL;
+    if (vm && (rx || !vmk_ps_init())) return NULL;
     const int gf = dr->gf ? 1 : 0;
     const int vreal = dr->vs_idx;
     if (vreal < 0 || vreal >= s_d3d.vp_vs_n || s_d3d.vp_vs[vreal].pending) return NULL;
     const u32 hash = s_d3d.vp_vs[vreal].hash;
-    const u8 cull = (u8)((dr->cull & 7u) | (rx ? 0x80u : 0u) | (zoff ? 0x40u : 0u));
+    const u8 cull = (u8)((dr->cull & 7u) | (rx ? 0x80u : 0u) | (zoff ? 0x40u : 0u) | (vm ? 0x20u : 0u));
     u32 i = (hash * 2654435761u ^ ((u32)gf << 3 | cull) * 40503u) & (MV_PSO_N - 1u);
     for (u32 n = 0; n < MV_PSO_N; n++, i = (i + 1u) & (MV_PSO_N - 1u)) {
         if (!s_mv_pso[i].used) break;
@@ -2661,7 +2689,7 @@ static ID3D12PipelineState* mv_get_pso(const D3D12DrawRecord* dr, int rx, int zo
 }
 static ID3D12PipelineState* mv_build_pso(ID3DBlob* vs, int gf, u8 cull, u32 hash)
 {
-    const int rx = (cull & 0x80u) != 0, zoff = (cull & 0x40u) != 0;
+    const int rx = (cull & 0x80u) != 0, zoff = (cull & 0x40u) != 0, vm = (cull & 0x20u) != 0;
     D3D12_INPUT_ELEMENT_DESC il[16];
     for (int k = 0; k < 16; k++) {
         il[k].SemanticName = "ATTR"; il[k].SemanticIndex = k; il[k].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -2671,7 +2699,7 @@ static ID3D12PipelineState* mv_build_pso(ID3DBlob* vs, int gf, u8 cull, u32 hash
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd; memset(&pd, 0, sizeof pd);
     pd.pRootSignature = s_mv_rs;
     pd.VS.pShaderBytecode = vs->lpVtbl->GetBufferPointer(vs); pd.VS.BytecodeLength = vs->lpVtbl->GetBufferSize(vs);
-    { ID3DBlob* ps = rx ? s_rx_ps : s_mv_ps;
+    { ID3DBlob* ps = vm ? s_vmk_ps : rx ? s_rx_ps : s_mv_ps;
       pd.PS.pShaderBytecode = ps->lpVtbl->GetBufferPointer(ps); pd.PS.BytecodeLength = ps->lpVtbl->GetBufferSize(ps); }
     pd.InputLayout.pInputElementDescs = gf ? NULL : il; pd.InputLayout.NumElements = gf ? 0 : 16;
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -2698,6 +2726,11 @@ static ID3D12PipelineState* mv_build_pso(ID3DBlob* vs, int gf, u8 cull, u32 hash
     pd.SampleMask = UINT_MAX;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets = 3; pd.RTVFormats[0] = DXGI_FORMAT_R16G16_FLOAT; pd.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT; pd.RTVFormats[2] = DXGI_FORMAT_R8_UNORM;
+    if (vm) {   /* PORT_MBLUR weapon mask: one R8 target */
+        memset(&pd.BlendState, 0, sizeof pd.BlendState);
+        pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED;
+        pd.NumRenderTargets = 1; pd.RTVFormats[0] = DXGI_FORMAT_R8_UNORM; pd.RTVFormats[1] = pd.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+    }
     pd.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
     pd.DepthStencilState.DepthEnable = zoff ? FALSE : TRUE;   /* zoff: a depth-test-off scene draw (RFOM_DLSS_MV_ZOFF) */
     pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
@@ -2709,6 +2742,75 @@ static ID3D12PipelineState* mv_build_pso(ID3DBlob* vs, int gf, u8 cull, u32 hash
         pso = NULL;
     }
     return pso;
+}
+
+/* the motion pass's viewport and scissor for a draw (same rules as fsr_mv_replay, without its statistics) */
+static void fsr_mv_vp(const D3D12DrawRecord* dr, float tw, float th, D3D12_VIEWPORT* vpo, D3D12_RECT* sco)
+{
+    D3D12_VIEWPORT vp = {0, 0, tw, th, 0.0f, 1.0f};
+    { static int zr = -1; if (zr < 0) zr = dlss_env_i("RSX_DLSS_MV_ZRANGE", 1, 0, 1);
+      if (zr && dr->zmax > dr->zmin && (dr->zmin != 0.0f || dr->zmax != 1.0f)) { vp.MinDepth = dr->zmin; vp.MaxDepth = dr->zmax; } }
+    if (dr->vp_w >= 2 && dr->vp_h >= 2 && (float)(dr->vp_x + dr->vp_w) <= tw + 0.5f && (float)(dr->vp_y + dr->vp_h) <= th + 0.5f) {
+        vp.TopLeftX = (float)dr->vp_x; vp.TopLeftY = (float)dr->vp_y; vp.Width = (float)dr->vp_w; vp.Height = (float)dr->vp_h; }
+    vp.TopLeftX = SCF(vp.TopLeftX); vp.TopLeftY = SCF(vp.TopLeftY); vp.Width = SCF(vp.Width); vp.Height = SCF(vp.Height);
+    if (dr->fsr_up > 0.0f && dr->fsr_up < 1.0f) {
+        const float u = dr->fsr_up; vp.TopLeftX *= u; vp.TopLeftY *= u; vp.Width *= u; vp.Height *= u; }
+    D3D12_RECT sc = {(LONG)(vp.TopLeftX + 0.5f), (LONG)(vp.TopLeftY + 0.5f), (LONG)(vp.TopLeftX + vp.Width + 0.5f), (LONG)(vp.TopLeftY + vp.Height + 0.5f)};
+    *vpo = vp; *sco = sc;
+}
+/* PORT_MBLUR weapon mask: the view-attached draws the motion pass just drew (vl: draw | zoff << 31), again with
+ * its vertex programs, root signature and depth test, into the R8 mask only. Cleared on the frame's first use;
+ * s_fsr_vmk_fr tells the merge pass the mask belongs to this frame. A pipeline still compiling: draw skipped. */
+static void fsr_vmk_pass(const u32* vl, u32 nvl, D3D12_CPU_DESCRIPTOR_HANDLE dsv, const OffRT* rt,
+                         D3D12_GPU_VIRTUAL_ADDRESS cbva, D3D12_GPU_VIRTUAL_ADDRESS hva)
+{
+    ID3D12Device* dv = s_d3d.device;
+    if (!s_fsr_vmk || s_fsr_vmk_w != s_fsr_cw || s_fsr_vmk_h != s_fsr_ch) {
+        static const float z4[4] = {0, 0, 0, 0};
+        if (s_fsr_vmk) { grave_defer(s_fsr_vmk); s_fsr_vmk = NULL; }
+        s_fsr_vmk_w = s_fsr_vmk_h = s_fsr_vmk_fr = 0;
+        if (!s_fsr_vmk_rtv) {
+            D3D12_DESCRIPTOR_HEAP_DESC hd = {0}; hd.NumDescriptors = 1; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            if (FAILED(dv->lpVtbl->CreateDescriptorHeap(dv, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_fsr_vmk_rtv))) { s_fsr_vmk_rtv = NULL; s_vmk_fail = 1; return; }
+        }
+        s_fsr_vmk = fsr_tex(s_fsr_cw, s_fsr_ch, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, z4);
+        if (!s_fsr_vmk) { fprintf(stderr, "[FSR] motion blur weapon mask: allocation failed -- mask off%c", 10); s_vmk_fail = 1; return; }
+        s_fsr_vmk_st = D3D12_RESOURCE_STATE_RENDER_TARGET; s_fsr_vmk_w = s_fsr_cw; s_fsr_vmk_h = s_fsr_ch;
+        D3D12_CPU_DESCRIPTOR_HANDLE h; s_fsr_vmk_rtv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fsr_vmk_rtv, &h);
+        dv->lpVtbl->CreateRenderTargetView(dv, s_fsr_vmk, NULL, h);
+        fprintf(stderr, "[FSR] motion blur weapon mask: %ux%u (view-attached draws stay sharp)%c", s_fsr_cw, s_fsr_ch, 10);
+    }
+    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+    D3D12_CPU_DESCRIPTOR_HANDLE vh; s_fsr_vmk_rtv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fsr_vmk_rtv, &vh);
+    fsr_barrier(s_fsr_vmk, &s_fsr_vmk_st, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (s_fsr_vmk_fr != s_fsr_frame_r + 1u) {
+        static const float z4[4] = {0, 0, 0, 0};
+        cl->lpVtbl->ClearRenderTargetView(cl, vh, z4, 0, NULL);
+        s_fsr_vmk_fr = s_fsr_frame_r + 1u;
+    }
+    cl->lpVtbl->OMSetRenderTargets(cl, 1, &vh, FALSE, &dsv);
+    const float tw = (float)rt->w, th = (float)rt->h;
+    ID3D12PipelineState* last = NULL;
+    for (u32 i = 0; i < nvl; i++) {
+        const u32 d = vl[i] & 0x7FFFFFFFu; const int zoff = (vl[i] >> 31) != 0;
+        const D3D12DrawRecord* dr = &T_DRAWS[d];
+        ID3D12PipelineState* pso = mv_get_pso(dr, 0, zoff, 1);
+        if (!pso) continue;
+        if (pso != last) { cl->lpVtbl->SetPipelineState(cl, pso); last = pso; }
+        D3D12_VIEWPORT vp; D3D12_RECT sc; fsr_mv_vp(dr, tw, th, &vp, &sc);
+        cl->lpVtbl->RSSetViewports(cl, 1, &vp);
+        cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
+        cl->lpVtbl->SetGraphicsRootConstantBufferView(cl, 0, cbva + ((u64)T_PARITY * MAX_DRAWS + dr->cb_slot) * VP_CB_STRIDE);
+        cl->lpVtbl->SetGraphicsRootConstantBufferView(cl, 1, hva + dr->fsr_prev);
+        { float k[4] = { dr->fsr_jnx, dr->fsr_jny, (float)d, s_fsr_ab == 5 ? 1.0f : 0.0f };
+          if (s_cf_armed && dr->fsr_mt == 0) k[3] = -1.0f;
+          else if (s_cf_armed && dr->fsr_mt == 5) k[3] = -2.0f;
+          cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 3, 4, k, 0); }
+        if (dr->ib_count && s_vp_ib)
+            cl->lpVtbl->DrawIndexedInstanced(cl, dr->ib_count, 1, dr->ib_first, dr->gf ? 0 : (INT)(dr->vb_byte_offset / 256), 0);
+        else
+            cl->lpVtbl->DrawInstanced(cl, dr->vertex_count, 1, dr->vb_byte_offset / 256, 0);
+    }
 }
 
 /* Re-run draws [d0, d1) of the current batch that belong to the jittered
@@ -2756,6 +2858,9 @@ static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int r
     const float tw = (float)rt->w, th = (float)rt->h;
     ID3D12PipelineState* last = NULL;
     u32 n = 0, ncut = 0, nrx = 0, nmul = 0;
+    static int vmk_env = -1; if (vmk_env < 0) vmk_env = dlss_env_i("PORT_MBLUR_WEAPON_MASK", 1, 0, 1);   /* 0 = no weapon mask (old blur) */
+    const int vmk = vmk_env && fsr_mblur() > 0 && !fsr_dbg_view() && !s_vmk_fail;   /* PORT_MBLUR weapon mask: draws noted only */
+    static u32 s_vml[512]; u32 nvm = 0;
     for (u32 d = d0; d < d1 && d < MAX_DRAWS; d++) {
         const D3D12DrawRecord* dr = &T_DRAWS[d];
         if (!dr->is_vp || dr->is_clear || dr->fsr != 1 || !dr->fp_addr) continue;
@@ -2811,7 +2916,7 @@ static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int r
         if (dr->vp_w && dr->vp_w < rt->w) { s_mvs_st[MVS_SUBVP]++; continue; }   /* sub-viewport pass */
         if (fpkill_match(dr->fp_addr)) { s_mvs_st[MVS_FPKILL]++; continue; }
         if (!dr->ib_count && !dr->vertex_count) continue;
-        ID3D12PipelineState* pso = mv_get_pso(dr, rx, zoff);
+        ID3D12PipelineState* pso = mv_get_pso(dr, rx, zoff, 0);
         if (!pso) { s_mvs_st[MVS_NOPSO]++; continue; }   /* still compiling, or a vertex-texture program (no motion VS) */
         if (!rx) s_mvs_st[MVS_DRAWN]++;
         if (pso != last) { cl->lpVtbl->SetPipelineState(cl, pso); last = pso; }
@@ -2842,7 +2947,9 @@ static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int r
         else
             cl->lpVtbl->DrawInstanced(cl, dr->vertex_count, 1, dr->vb_byte_offset / 256, 0);
         n++;
+        if (vmk && dr->fsr_vm && !rx && nvm < 512u) s_vml[nvm++] = d | (zoff ? 0x80000000u : 0u);
     }
+    if (nvm) fsr_vmk_pass(s_vml, nvm, dsv, rt, cbva, hva);   /* after the motion pass: its targets are final */
     fsr_gt_end(gtq);
     { static int lg = 0; if (lg < 6 && n) { lg++; fprintf(stderr, "[FSR] motion pass: %u draws (%u cutout skipped, %u blended -> reactive, %u modulating skipped)%c", n, ncut, nrx, nmul, 10); } }
     cl->lpVtbl->SetGraphicsRootSignature(cl, s_d3d.vp_root_sig);
@@ -2883,7 +2990,8 @@ static const char s_mg_hlsl[] =
 "Texture2D src : register(t0);\n"
 "Texture2D<float2> mvt : register(t1);\n"
 "Texture2D<float> zt : register(t2);\n"
-"cbuffer K : register(b0) { float4 k; };\n"   /* x: RSX_DLSS_DEBUG view, y: render/output, z: motion scale, w: PORT_MBLUR strength */
+"Texture2D<float> vmk : register(t3);\n"   /* PORT_MBLUR weapon mask (render size; valid when k.z > 0.5 in the blur path) */
+"cbuffer K : register(b0) { float4 k; };\n"   /* x: RSX_DLSS_DEBUG view, y: render/output, z: motion scale (blur: weapon mask valid), w: PORT_MBLUR strength */
 "float4 vs(uint i : SV_VertexID) : SV_Position { float2 t = float2((i << 1) & 2, i & 2); return float4(t * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
 "float4 ps(float4 p : SV_Position) : SV_Target {\n"
 "    float4 c = src.Load(int3(p.xy, 0));\n"
@@ -2892,6 +3000,7 @@ static const char s_mg_hlsl[] =
 "        float W, H; src.GetDimensions(W, H);\n"
 "        float rW, rH; mvt.GetDimensions(rW, rH);\n"
 "        int2 qm = int2(rW, rH) - 1;\n"
+"        if (k.z > 0.5 && vmk.Load(int3(min(int2(p.xy * k.y), qm), 0)) > 0.5) return c;\n"   /* the weapon / arms stay sharp */
 "        float2 mc = mvt.Load(int3(min(int2(p.xy * k.y), qm), 0));\n"
 "        float2 d = mc * float2(W, H) * k.w;\n"
 "        float len = length(d), mx = W * 0.05;\n"
@@ -2904,6 +3013,7 @@ static const char s_mg_hlsl[] =
 "            float2 sp = clamp(p.xy + d * t, float2(0, 0), float2(W, H) - 1.0);\n"
 "            float2 mt = mvt.Load(int3(min(int2(sp * k.y), qm), 0));\n"   /* a tap that moves less (the weapon, a target tracked by the camera) is in front: keep it out */
 "            float w = saturate(length(mt) / max(lc, 1e-6));\n"
+"            if (k.z > 0.5 && vmk.Load(int3(min(int2(sp * k.y), qm), 0)) > 0.5) w = 0.0;\n"   /* nor smear into the background */
 "            acc += src.Load(int3(int2(sp), 0)).rgb * w; ws += w;\n"
 "        }\n"
 "        return float4(acc / ws, c.a);\n"
@@ -2923,8 +3033,10 @@ static const char s_mg_hlsl[] =
 /* PORT_MBLUR=0..100 (default 0 = off, the PS3 look): remaster motion blur in the merge pass above, along the
  * motion vectors the upscaler was given (needs FSR 3.1 / DLSS / XeSS on). Strength in percent of one frame's motion,
  * capped at 5% of the screen width. Runs before the HUD (the scene surface, not the swap chain); off on frames the
- * upscaler resets (camera cuts, frame gaps). No per-pixel weapon test (the merge has no view-attached tag and R1's
- * weapon depth is not known): taps that move less than the pixel are only weighted down. port_mblur_set():
+ * upscaler resets (camera cuts, frame gaps). Weapon / arms: the draws whose key is view-attached (fsr_key_near, or
+ * matched as view-locked) are re-drawn into a mask after the motion pass (fsr_vmk_pass, only while this is on); the
+ * blur skips masked pixels and gives masked taps no weight. Without a mask this frame (objmv off, pipelines still
+ * compiling) taps that move less than the pixel are only weighted down. port_mblur_set():
  * live change (in-game menu). */
 static volatile int s_mblur = -1;
 static int fsr_mblur(void)
@@ -2940,9 +3052,9 @@ static int fsr_merge(int slot, int reset)
     ID3D12Device* dv = s_d3d.device;
     if (s_mg_fail) return 0;
     if (!s_mg_heap) {
-        D3D12_DESCRIPTOR_HEAP_DESC hd = {0}; hd.NumDescriptors = 3; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        D3D12_DESCRIPTOR_HEAP_DESC hd = {0}; hd.NumDescriptors = 4; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        D3D12_DESCRIPTOR_RANGE rg = {0}; rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = 3;
+        D3D12_DESCRIPTOR_RANGE rg = {0}; rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = 4;
         D3D12_ROOT_PARAMETER rp[2]; memset(rp, 0, sizeof rp);
         rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         rp[0].DescriptorTable.NumDescriptorRanges = 1; rp[0].DescriptorTable.pDescriptorRanges = &rg;
@@ -2980,6 +3092,8 @@ static int fsr_merge(int slot, int reset)
         s_mg_fmt = rt->dxgi;
         vb->lpVtbl->Release(vb); pb->lpVtbl->Release(pb);
     }
+    const int mbl = (fsr_dbg_view() || reset) ? 0 : fsr_mblur();   /* cuts / frame gaps: last frame's motion is not valid */
+    const int vmk_ok = mbl && s_fsr_vmk && s_fsr_vmk_fr == s_fsr_frame_r + 1u && s_fsr_vmk_w == s_fsr_cw && s_fsr_vmk_h == s_fsr_ch;
     D3D12_CPU_DESCRIPTOR_HANDLE ch; s_mg_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_mg_heap, &ch);
     D3D12_SHADER_RESOURCE_VIEW_DESC sv = {0};
     sv.Format = (DXGI_FORMAT)rt->dxgi; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -2992,10 +3106,12 @@ static int fsr_merge(int slot, int reset)
         dv->lpVtbl->CreateShaderResourceView(dv, s_fsr_mv, &s2, ch);
         s2.Format = DXGI_FORMAT_R32_FLOAT; ch.ptr += inc;
         dv->lpVtbl->CreateShaderResourceView(dv, s_fsr_z, &s2, ch);
+        s2.Format = DXGI_FORMAT_R8_UNORM; ch.ptr += inc;   /* t3: PORT_MBLUR weapon mask, a null view without one */
+        dv->lpVtbl->CreateShaderResourceView(dv, vmk_ok ? s_fsr_vmk : NULL, &s2, ch);
     }
     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
     fsr_barrier(s_fsr_out, &s_fsr_out_st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    const int mbl = (fsr_dbg_view() || reset) ? 0 : fsr_mblur();   /* cuts / frame gaps: last frame's motion is not valid */
+    if (vmk_ok) fsr_barrier(s_fsr_vmk, &s_fsr_vmk_st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (fsr_dbg_view() || mbl) {
         const D3D12_RESOURCE_STATES rd2 = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         fsr_barrier(s_fsr_mv, &s_fsr_mv_st, rd2);
@@ -3014,7 +3130,7 @@ static int fsr_merge(int slot, int reset)
     D3D12_GPU_DESCRIPTOR_HANDLE gh; s_mg_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_mg_heap, &gh);
     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 0, gh);
     {   const float uf = (s_fsr_up_r > 0.0f && s_fsr_up_r < 1.0f) ? s_fsr_up_r : 1.0f;
-        const float k[4] = { (float)fsr_dbg_view(), uf, fsr_dbg_scale(), (float)mbl * 0.01f };
+        const float k[4] = { (float)fsr_dbg_view(), uf, mbl ? (vmk_ok ? 1.0f : 0.0f) : fsr_dbg_scale(), (float)mbl * 0.01f };
         cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 1, 4, k, 0); }
     cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
     vp_set_heaps(cl);   /* + the guest sampler heap (Phase 2) */
