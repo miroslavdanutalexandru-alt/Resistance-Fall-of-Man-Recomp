@@ -1097,6 +1097,16 @@
 "        if (rfom_unlock_skill()) { ctx->gpr[3] = R_3 = 1; return; }   /* PORT_CHEAT_UNLOCK: every skill point, Superhuman and the skins report earned (project/rfom_cheats.cpp) */"
 ]
 }
+],
+"func_00249658": [
+{
+"at": 177,
+"ctx": "        ctx->gpr[2] = R_2 = 0x006BD648ULL; /*TOCFIX ld r2,N(r1)*/",
+"rm": [],
+"add": [
+"        if (R_3 == 0 && rfom_cath_dead((uint32_t)R_29, vm_read32_fast(R_1 + 0x70), (uint32_t)R_31, (uint32_t)R_27)) ctx->gpr[3] = R_3 = 1;   /* #47 RFOM_CATHEDRAL_ASSIST: a stuck level41 Leaper counts as dead (project/stubs.cpp) */"
+]
+}
 ]
 },
 "preamble": [
@@ -1153,7 +1163,8 @@
 "extern \"C\" void rfom_cheat_hurt(uint32_t obj, double old);   /* cheats (project/rfom_cheats.cpp) */",
 "extern \"C\" int rfom_cheat_ammo(uint32_t weapon);",
 "extern \"C\" int rfom_cheat_item(uint32_t player, uint32_t type, int32_t delta);",
-"extern \"C\" int rfom_unlock_skill(void);   /* PORT_CHEAT_UNLOCK (project/rfom_cheats.cpp) */"
+"extern \"C\" int rfom_unlock_skill(void);   /* PORT_CHEAT_UNLOCK (project/rfom_cheats.cpp) */",
+"extern \"C\" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32_t table);   /* #47 RFOM_CATHEDRAL_ASSIST (project/stubs.cpp) */"
 ],
 "header": [
 {

@@ -2213,8 +2213,105 @@ static void dualpistol_watch(uint32_t hero)
         if (cls == 0x784u || cls == 0x788u) { g_rfom_dualpistol_ms = GetTickCount64(); return; }
     }
 }
+/* #47 RFOM_CATHEDRAL_ASSIST (default 1; 0 = off): softlock safety net, not a
+ * PS3 behaviour. Grimsby Cathedral (level41): script #29 reveals 30 Leapers
+ * (group 0x36, "Swarmer Follow Path") in batches gated by Is Dead(group 0x36)
+ * >= 5/10/15/21/25, and script #27 ("break_boards_intro") only sends the
+ * Advanced Hybrids through the boards once Is Dead(group 0x36) >= 85%. A Leaper
+ * that never reaches the player (stuck on geometry, off its path) keeps every
+ * later gate shut and the wave never comes (GitHub #47). The path-node logic
+ * (func_004FD9D0) is frame-rate independent (half-plane passing test), so no
+ * timing root cause was found. Hooked into Is Dead's group loop (func_00249658,
+ * tools/hooks/game.json): on level41, for group 0x36 only, a living member
+ * also counts as dead once it has been seen moving (so a hidden, not yet
+ * revealed Leaper never counts), then stayed within 1.5 m of one spot for more
+ * than 20 s of play, is more than 25 m from every player and outside a
+ * 75-degree cone around each player's facing. The Leaper itself is not touched. */
+static uint32_t s_cath_pl[4];
+static ULONGLONG s_cath_pl_t[4];
+static void cath_note_player(uint32_t player)
+{
+    if (!player || player >= 0xF0000000u) return;
+    const ULONGLONG now = GetTickCount64();
+    int k = 0, old = 0;
+    for (; k < 4; k++) { if (s_cath_pl[k] == player) break; if (s_cath_pl_t[k] < s_cath_pl_t[old]) old = k; }
+    if (k == 4) k = old;
+    s_cath_pl[k] = player; s_cath_pl_t[k] = now;
+}
+static bool cath_vec(uint32_t a, float v[3])
+{
+    for (int i = 0; i < 3; i++) { v[i] = ml_rdf(a + 4u * (uint32_t)i); if (!(fabsf(v[i]) < 1e5f)) return false; }
+    return true;
+}
+extern "C" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32_t table)
+{
+    static int en = -1;
+    if (en < 0) { const char* e = getenv("RFOM_CATHEDRAL_ASSIST"); en = e ? atoi(e) != 0 : 1; }
+    if (!en || !list || !table) return 0;
+    if (vm_read32(node + 0x40) != 1 || (vm_read32(node + 0x44) & 0xFFFFu) != 0x36u) return 0;
+    const ULONGLONG now = GetTickCount64();
+    static ULONGLONG lvl_chk = 0; static int lvl41 = 0;
+    if (now - lvl_chk > 2000) { lvl_chk = now; char lv[32]; rfx_level_name(lv, (int)sizeof lv); lvl41 = strcmp(lv, "level41") == 0; }
+    if (!lvl41) return 0;
+    const uint32_t h = vm_read32(list + 4u * idx);
+    if ((h & 0xFFFFu) > vm_read32(table + 0x10)) return 0;
+    const uint32_t ent = vm_read32(table) + (h & 0xFFFFu) * 0x180u;
+    if (vm_read32(ent + 0x64) != h) return 0;
+    const uint32_t obj = vm_read32(ent + 0x40);
+    if (!obj || obj >= 0xF0000000u) return 0;
+    float p[3];
+    if (!cath_vec(obj + 0x30, p)) return 0;
+    struct Mob { uint32_t obj; float first[3], anchor[3]; ULONGLONG still_ms; int moved; };
+    static Mob s_mob[64]; static int s_nmob = 0;
+    /* time only runs while the gates are being checked (pause menu, loading) */
+    static ULONGLONG last = 0, play = 0;
+    if (last && now - last < 1000) play += now - last;
+    last = now;
+    Mob* m = nullptr;
+    for (int i = 0; i < s_nmob; i++) if (s_mob[i].obj == obj) { m = &s_mob[i]; break; }
+    if (!m) {
+        if (s_nmob == 64) { s_nmob = 0; }
+        m = &s_mob[s_nmob++];
+        m->obj = obj; memcpy(m->first, p, sizeof p); memcpy(m->anchor, p, sizeof p); m->still_ms = play; m->moved = 0;
+    }
+    auto d2 = [](const float* a, const float* b) { const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return x * x + y * y + z * z; };
+    if (!m->moved && d2(p, m->first) > 2.0f * 2.0f) m->moved = 1;
+    if (d2(p, m->anchor) > 1.5f * 1.5f) { memcpy(m->anchor, p, sizeof p); m->still_ms = play; }
+    if (!m->moved || play - m->still_ms < 20000) return 0;
+    int players = 0;
+    for (int k = 0; k < 4; k++) {
+        const uint32_t pl = s_cath_pl[k];
+        if (!pl || now - s_cath_pl_t[k] > 2000) continue;
+        float a[3], b[3], f[3];
+        const bool ha = cath_vec(pl + 0x30, a), hb = cath_vec(pl + 0x3E80, b);
+        if (!ha && !hb) return 0;
+        /* the nearer of the moby position and the feet position: never further than the player really is */
+        const float da = ha ? d2(p, a) : 1e30f, db = hb ? d2(p, b) : 1e30f;
+        if (da <= 25.0f * 25.0f || db <= 25.0f * 25.0f) return 0;
+        if (!cath_vec(pl + 0x20, f)) return 0;
+        const float fl = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        if (fl < 0.9f || fl > 1.1f) return 0;   /* facing unknown: treat as in view */
+        const float* o = hb ? b : a;
+        const float v[3] = { p[0] - o[0], p[1] - o[1], p[2] - o[2] };
+        const float vl = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if ((v[0] * f[0] + v[1] * f[1] + v[2] * f[2]) / (vl * fl) > 0.26f) return 0;   /* within ~75 deg of the facing */
+        players++;
+    }
+    if (!players) return 0;
+    static uint32_t s_said[64]; static int s_nsaid = 0;
+    bool said = false;
+    for (int i = 0; i < s_nsaid; i++) if (s_said[i] == obj) { said = true; break; }
+    if (!said && s_nsaid < 64) {
+        s_said[s_nsaid++] = obj;
+        fprintf(stderr, "[cathedral-assist] Leaper %08X stuck at %.1f %.1f %.1f for %llu s, out of view: counted as dead for the wave gate (RFOM_CATHEDRAL_ASSIST=0 = off)\n",
+                obj, (double)p[0], (double)p[1], (double)p[2], (unsigned long long)((play - m->still_ms) / 1000));
+    }
+    return 1;
+}
+
 extern "C" void rfom_mouselook_pre(uint32_t player)
 {
+    cath_note_player(player);   /* #47 RFOM_CATHEDRAL_ASSIST */
     fall_watch(player);   /* v168 */
     rfom_cheats_player(player);   /* local hero for the cheats; God mode top-up */
     dualpistol_watch(player);

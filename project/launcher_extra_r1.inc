@@ -231,6 +231,11 @@ static void lx_register()
            "Before, FSR's automatic exposure re-weighted its history as a bright sky changed from frame to frame, "
            "which can leave ghosts on the sky. Only affects FSR. Off: the old automatic exposure.",
            "RSX_FSR_AUTOEXP", { {"On", "0"}, {"Off", "1"} });
+    lx_add(6, "t_cathassist", "Cathedral wave safety net (softlock)",
+           "Softlock safety net, not a PS3 fix: in Grimsby Cathedral the Advanced Hybrids only break through the door "
+           "once nearly all Leapers are dead. A Leaper stuck somewhere for over 20 s, far away (over 25 m) and out of view "
+           "now counts as dead for that wave, so the game can go on. Nothing else changes. Off: the original rule.",
+           "RFOM_CATHEDRAL_ASSIST", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_rtvtxskip", "Water stray-triangle fix (experimental)",
            "Skips draws that would read geometry the PS3 GPU had rendered but the PC never copied back; these cause the "
            "stray triangles on far-off water. Experimental: if it is the cause, the triangles vanish, but a real object "
