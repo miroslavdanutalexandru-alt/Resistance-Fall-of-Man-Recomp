@@ -441,6 +441,12 @@ static void lx_register()
            "texture (every face, mip level and padded row the port reads) is sent to the graphics card again exactly "
            "when the game changed it, without reading it every frame. Off: compare the texture's bytes (slower).",
            "RSX_TEX_WRITEWATCH", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_rtreadstamp", "Keep render targets that are still being read",
+           "Accuracy fix. On the PS3 an image the game drew into stays in graphics memory until something draws over "
+           "it. When the port's pool of such images is full it drops the oldest one; before, an image drawn once and "
+           "then read every frame counted as old and could be dropped, and the next read got the game's memory "
+           "instead (usually blank). Now an image read in the last frame is kept. Off: old behaviour.",
+           "R1_RT_READSTAMP", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_cubeface", "Accurate cube map faces",
            "Accuracy fix. The six faces of a cube map (reflections, sky boxes) are read from where the PS3 GPU "
            "stores them, as in RPCS3. Before, faces 2 to 6 of the larger compressed kind were read from the wrong "
