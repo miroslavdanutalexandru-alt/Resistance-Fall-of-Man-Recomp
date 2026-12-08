@@ -2221,15 +2221,24 @@ static ppu_fn ppu_lookup(uint32_t a)
  * (vtables, callbacks), so each thread keeps its last hits, tagged with the
  * registration count they were found under; any later registration retires
  * them. */
+/* PPU_ICALL_2WAY (default on; 0 = direct-mapped, old): each of the 512 sets holds two
+ * targets, most recent first, so two hot targets whose (a>>2)&511 collide (functions
+ * 2 KB apart) stop evicting each other. A replay of PGO-weighted vtable targets put the
+ * direct-mapped miss rate at 2-14% for 128-512 hot targets and the 2-way one at 0.04-3%. */
+static const int s_icall_2way = [] { const char* e = getenv("PPU_ICALL_2WAY"); return !(e && *e == '0'); }();
 static ppu_fn ppu_lookup_icall(uint32_t a)
 {
     struct IcSlot { uint32_t addr, gen; ppu_fn fn; };
-    static PPU_THREAD_LOCAL IcSlot t_ic[512];
-    IcSlot& s = t_ic[(a >> 2) & 511u];
+    static PPU_THREAD_LOCAL IcSlot t_ic[512][2];
+    IcSlot* w = t_ic[(a >> 2) & 511u];
     const uint32_t gen = __atomic_load_n(&g_fn_gen, __ATOMIC_ACQUIRE);
-    if (s.fn && s.addr == a && s.gen == gen) return s.fn;
+    if (w[0].fn && w[0].addr == a && w[0].gen == gen) return w[0].fn;
+    if (s_icall_2way && w[1].fn && w[1].addr == a && w[1].gen == gen) {
+        const IcSlot t = w[1]; w[1] = w[0]; w[0] = t;
+        return t.fn;
+    }
     ppu_fn fn = ppu_lookup(a);
-    if (fn) { s.addr = a; s.gen = gen; s.fn = fn; }
+    if (fn) { if (s_icall_2way) w[1] = w[0]; w[0].addr = a; w[0].gen = gen; w[0].fn = fn; }
     return fn;
 }
 
@@ -2620,6 +2629,8 @@ static int icall_diag_on(void)
     return 0;
 }
 
+static const int s_icall_cache = [] { const char* e = getenv("PPU_ICALL_CACHE"); return !(e && *e == '0'); }();
+
 extern "C" void ps3_indirect_call(ppu_context* ctx)
 {
     static int s_diag = -1;
@@ -2627,11 +2638,10 @@ extern "C" void ps3_indirect_call(ppu_context* ctx)
     /* R1 ppuhot (from R3 7fb459d): the fast path probed the multi-MB hash table on every
        call. The per-thread hit cache of the full path returns the same function (any
        registration retires it). PPU_ICALL_CACHE=0: uncached probe (old). */
-    static const int icache = [] { const char* e = getenv("PPU_ICALL_CACHE"); return !(e && *e == '0'); }();
     if (!s_diag) {
         const int had_target = g_icall_target_set;
         const uint32_t addr = had_target ? g_icall_target : (uint32_t)ctx->ctr;
-        ppu_fn fn = addr ? (icache ? ppu_lookup_icall(addr) : ppu_lookup(addr)) : (ppu_fn)0;
+        ppu_fn fn = addr ? (s_icall_cache ? ppu_lookup_icall(addr) : ppu_lookup(addr)) : (ppu_fn)0;
         if (fn && g_dispatch_depth <= 4000) {
             g_icall_target_set = 0;
             g_active_ctx = ctx;
