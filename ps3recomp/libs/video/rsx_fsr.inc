@@ -2898,7 +2898,9 @@ static const char s_mg_hlsl[] =
 "}\n";
 /* PORT_MBLUR=0..100 (default 0 = off, the PS3 look): remaster motion blur in the merge pass above, along the
  * motion vectors the upscaler was given (needs FSR 3.1 / DLSS / XeSS on). Strength in percent of one frame's motion,
- * capped at 5% of the screen width. Runs before the HUD (the scene surface, not the swap chain). port_mblur_set():
+ * capped at 5% of the screen width. Runs before the HUD (the scene surface, not the swap chain); off on frames the
+ * upscaler resets (camera cuts, frame gaps). No per-pixel weapon test (the merge has no view-attached tag and R1's
+ * weapon depth is not known): taps that move less than the pixel are only weighted down. port_mblur_set():
  * live change (in-game menu). */
 static volatile int s_mblur = -1;
 static int fsr_mblur(void)
@@ -2908,7 +2910,7 @@ static int fsr_mblur(void)
 }
 void port_mblur_set(int pct) { s_mblur = pct < 0 ? 0 : pct > 100 ? 100 : pct; }
 int port_mblur_get(void) { return fsr_mblur(); }
-static int fsr_merge(int slot)
+static int fsr_merge(int slot, int reset)
 {
     OffRT* rt = &s_d3d.off_rt[slot];
     ID3D12Device* dv = s_d3d.device;
@@ -2969,7 +2971,7 @@ static int fsr_merge(int slot)
     }
     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
     fsr_barrier(s_fsr_out, &s_fsr_out_st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    const int mbl = fsr_dbg_view() ? 0 : fsr_mblur();
+    const int mbl = (fsr_dbg_view() || reset) ? 0 : fsr_mblur();   /* cuts / frame gaps: last frame's motion is not valid */
     if (fsr_dbg_view() || mbl) {
         const D3D12_RESOURCE_STATES rd2 = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         fsr_barrier(s_fsr_mv, &s_fsr_mv_st, rd2);
@@ -3723,7 +3725,7 @@ static void fsr_dispatch(void)
       } }
     s_fsr_last_frame = s_fsr_frame_r;
     s_fsr_disp_frame = s_fsr_frame_r; s_fsr_disp_ms = GetTickCount64();
-    if (!fsr_merge(slot)) {
+    if (!fsr_merge(slot, dd.reset ? 1 : 0)) {
         fsr_barrier(s_fsr_out, &s_fsr_out_st, D3D12_RESOURCE_STATE_COPY_SOURCE);
         off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_DEST);
         cl->lpVtbl->CopyResource(cl, rt->res, s_fsr_out);

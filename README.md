@@ -274,7 +274,7 @@ Optional extras that the PS3 version doesn't have. Each one is Off by default, w
 
 | Page | Option | Values | Notes |
 |---|---|---|---|
-| Graphics › PC remaster | Motion blur (remaster) | **Off**, Low 25%, Medium 50%, High 75%, Full 100% | `PORT_MBLUR=0..100`: blurs the picture along the motion vectors that FSR 3.1 / DLSS / XeSS already get, in the pass that writes the upscaled scene back (`rsx_fsr.inc` `fsr_merge`), so it is drawn before the HUD. Taps that move less than the pixel (the weapon, a target the camera tracks) are left out, so they stay sharp. Strength is a share of one frame's motion, capped at 5% of the screen width. It needs one of those upscalers; with anything else it has no effect. Off: no extra GPU work. |
+| Graphics › PC remaster | Motion blur (remaster) | **Off**, Low 25%, Medium 50%, High 75%, Full 100% | `PORT_MBLUR=0..100`: blurs the picture along the motion vectors that FSR 3.1 / DLSS / XeSS already get, in the pass that writes the upscaled scene back (`rsx_fsr.inc` `fsr_merge`), so it is drawn before the HUD. Off on frames where the upscaler resets its history (camera cuts, frame gaps). Taps that move less than the pixel are weighted down; there is no per-pixel weapon test (R1's weapon depth is not known), so the weapon can blur when it moves on screen. Strength is a share of one frame's motion, capped at 5% of the screen width. It needs one of those upscalers; with anything else it has no effect. Off: no extra GPU work. |
 
 
 ### Effects Resistance 2 / 3 can turn off that this game doesn't have
