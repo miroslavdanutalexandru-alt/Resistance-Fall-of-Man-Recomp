@@ -3440,6 +3440,8 @@ static void fsr_dispatch(void)
     OffRT* rt = &s_d3d.off_rt[slot];
     const u32 w = SC(rt->w), h = SC(rt->h);
     if (w != s_fsr_cw || h != s_fsr_ch || !rt->res) return;
+    s_cp_up_disp++;   /* R1_CREAM_PROBE */
+    if (s_fsr_last_frame == 0 || s_fsr_frame_r != s_fsr_last_frame + 1u) s_cp_up_gap++;
     const int gtq = fsr_gt_begin(1);
     const float uf = (s_fsr_up_r > 0.0f && s_fsr_up_r < 1.0f) ? s_fsr_up_r : 1.0f;
     const u32 rw = uf < 1.0f ? (u32)((float)w * uf + 0.5f) : w, rh = uf < 1.0f ? (u32)((float)h * uf + 0.5f) : h;
