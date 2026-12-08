@@ -84,6 +84,8 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
   #include <windows.h>
   #include <mmdeviceapi.h>
   #include <audioclient.h>
+  #include <spatialaudioclient.h>
+  #include <propidl.h>
   #include <process.h>
 
   /* Define WASAPI COM GUIDs (avoids needing uuid.lib linkage for these) */
@@ -422,6 +424,149 @@ static long long            s_wasapi_period_100ns = 0;   /* engine period */
  * device does not print the init failure lines once per attempt. */
 static int                  s_wasapi_quiet = 0;
 
+/* PC remaster: headphone 3D audio (PORT_SPATIAL_AUDIO=1, default off). The 7.1 mix goes to a
+ * Windows Spatial Sound stream (ISpatialAudioClient, eight static bed objects) instead of the plain
+ * WASAPI stream, so Windows Sonic for Headphones / Dolby Atmos / DTS Headphone:X render it with their
+ * HRTF. Needs a spatial format chosen in Windows (Sound settings > device > Spatial sound); without one
+ * the stream cannot open and the normal WASAPI output is used as before. The mixer fills a ring buffer
+ * (submit / room / wait keep their meaning); a pump thread hands each engine period to the objects. */
+static const GUID ps3r_IID_ISpatialAudioClient =
+    { 0xBBF8E066, 0xAAAA, 0x49BE, { 0x9A, 0x4D, 0xFD, 0x2A, 0x85, 0x8E, 0xA2, 0x7F } };
+static const GUID ps3r_IID_ISpatialAudioObjectRenderStream =
+    { 0xBAB5F473, 0xB423, 0x477B, { 0x85, 0xF5, 0xB5, 0xA3, 0x32, 0xA0, 0x41, 0x53 } };
+#define SP_CH 8
+extern volatile int g_port_audio_mute;
+static int s_sp_on = 0;
+static ISpatialAudioClient* s_sp_client = NULL;
+static ISpatialAudioObjectRenderStream* s_sp_stream = NULL;
+static ISpatialAudioObject* s_sp_obj[SP_CH];
+static HANDLE s_sp_event = NULL, s_sp_consumed = NULL, s_sp_thread = NULL;
+static volatile LONG s_sp_stop = 0, s_sp_err = 0;
+static float* s_sp_ring = NULL;
+static UINT32 s_sp_cap = 0;
+static volatile LONG64 s_sp_r = 0, s_sp_w = 0;   /* frames read / written (monotonic) */
+static int audio_spatial_wanted(void)
+{
+    const char* e = getenv("PORT_SPATIAL_AUDIO");
+    return e && *e && *e != '0';
+}
+static unsigned __stdcall sp_pump(void* arg)
+{
+    (void)arg;
+    /* AUDIO_MASK_7POINT1 interleave order: FL FR FC LFE BL BR SL SR */
+    static const AudioObjectType types[SP_CH] = { AudioObjectType_FrontLeft, AudioObjectType_FrontRight,
+        AudioObjectType_FrontCenter, AudioObjectType_LowFrequency, AudioObjectType_BackLeft,
+        AudioObjectType_BackRight, AudioObjectType_SideLeft, AudioObjectType_SideRight };
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    while (!s_sp_stop) {
+        if (WaitForSingleObject(s_sp_event, 100) != WAIT_OBJECT_0) continue;
+        UINT32 dyn = 0, fc = 0;
+        HRESULT hr = s_sp_stream->lpVtbl->BeginUpdatingAudioObjects(s_sp_stream, &dyn, &fc);
+        if (FAILED(hr)) { InterlockedExchange(&s_sp_err, (LONG)hr); Sleep(10); continue; }
+        const LONG64 r = s_sp_r, avail = s_sp_w - r;
+        const UINT32 n = avail < (LONG64)fc ? (UINT32)avail : fc;
+        static int mute = -1;
+        if (mute < 0) mute = getenv("PS3_MUTE") ? 1 : 0;
+        const int silent = mute || g_port_audio_mute;
+        for (int k = 0; k < SP_CH; k++) {
+            if (!s_sp_obj[k] && FAILED(s_sp_stream->lpVtbl->ActivateSpatialAudioObject(s_sp_stream, types[k], &s_sp_obj[k])))
+                s_sp_obj[k] = NULL;
+            if (!s_sp_obj[k]) continue;
+            BYTE* b = NULL; UINT32 len = 0;
+            if (FAILED(s_sp_obj[k]->lpVtbl->GetBuffer(s_sp_obj[k], &b, &len)) || !b) continue;
+            float* f = (float*)b;
+            const UINT32 m = len / sizeof(float) < fc ? len / sizeof(float) : fc;
+            for (UINT32 i = 0; i < m; i++)
+                f[i] = (i < n && !silent) ? s_sp_ring[((UINT64)(r + i) % s_sp_cap) * SP_CH + k] : 0.0f;
+        }
+        InterlockedExchangeAdd64(&s_sp_r, n);
+        s_sp_stream->lpVtbl->EndUpdatingAudioObjects(s_sp_stream);
+        SetEvent(s_sp_consumed);
+    }
+    CoUninitialize();
+    return 0;
+}
+static void sp_shutdown(void)
+{
+    if (s_sp_thread) {
+        InterlockedExchange(&s_sp_stop, 1);
+        if (s_sp_event) SetEvent(s_sp_event);
+        WaitForSingleObject(s_sp_thread, 2000);
+        CloseHandle(s_sp_thread); s_sp_thread = NULL;
+    }
+    if (s_sp_stream) s_sp_stream->lpVtbl->Stop(s_sp_stream);
+    for (int k = 0; k < SP_CH; k++) if (s_sp_obj[k]) { s_sp_obj[k]->lpVtbl->Release(s_sp_obj[k]); s_sp_obj[k] = NULL; }
+    if (s_sp_stream) { s_sp_stream->lpVtbl->Release(s_sp_stream); s_sp_stream = NULL; }
+    if (s_sp_client) { s_sp_client->lpVtbl->Release(s_sp_client); s_sp_client = NULL; }
+    if (s_sp_event) { CloseHandle(s_sp_event); s_sp_event = NULL; }
+    if (s_sp_consumed) { CloseHandle(s_sp_consumed); s_sp_consumed = NULL; }
+    free(s_sp_ring); s_sp_ring = NULL;
+    s_sp_on = 0; s_sp_err = 0; s_sp_stop = 0;
+}
+/* 0 = spatial stream running (caller releases device), -1 = not available (caller opens WASAPI) */
+static int sp_init(IMMDevice* device)
+{
+    HRESULT hr = device->lpVtbl->Activate(device, &ps3r_IID_ISpatialAudioClient, CLSCTX_INPROC_SERVER, NULL, (void**)&s_sp_client);
+    const char* why = "no spatial audio client";
+    if (SUCCEEDED(hr) && s_sp_client) {
+        WAVEFORMATEX fmt; memset(&fmt, 0, sizeof fmt);
+        fmt.wFormatTag = WAVE_FORMAT_IEEE_FLOAT; fmt.nChannels = 1; fmt.nSamplesPerSec = CELL_AUDIO_SAMPLE_RATE;
+        fmt.wBitsPerSample = 32; fmt.nBlockAlign = 4; fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * 4;
+        AudioObjectType native = AudioObjectType_None;
+        s_sp_client->lpVtbl->GetNativeStaticObjectTypeMask(s_sp_client, &native);
+        const AudioObjectType mask = (AudioObjectType)(AudioObjectType_FrontLeft | AudioObjectType_FrontRight |
+            AudioObjectType_FrontCenter | AudioObjectType_LowFrequency | AudioObjectType_SideLeft |
+            AudioObjectType_SideRight | AudioObjectType_BackLeft | AudioObjectType_BackRight);
+        hr = s_sp_client->lpVtbl->IsAudioObjectFormatSupported(s_sp_client, &fmt);
+        why = "48 kHz float objects not supported";
+        if (SUCCEEDED(hr) && (native & mask) == mask) {
+            s_sp_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+            s_sp_consumed = CreateEventW(NULL, FALSE, FALSE, NULL);
+            SpatialAudioObjectRenderStreamActivationParams p;
+            memset(&p, 0, sizeof p);
+            p.ObjectFormat = &fmt; p.StaticObjectTypeMask = mask; p.Category = AudioCategory_GameEffects;
+            p.EventHandle = s_sp_event;
+            PROPVARIANT pv; PropVariantInit(&pv);
+            pv.vt = VT_BLOB; pv.blob.cbSize = sizeof p; pv.blob.pBlobData = (BYTE*)&p;
+            hr = s_sp_client->lpVtbl->ActivateSpatialAudioStream(s_sp_client, &pv, &ps3r_IID_ISpatialAudioObjectRenderStream,
+                                                                 (void**)&s_sp_stream);
+            why = "no spatial format selected in Windows (Windows Sonic / Dolby Atmos / DTS)";
+            if (SUCCEEDED(hr) && s_sp_stream) {
+                s_sp_cap = (UINT32)((audio_buffer_ms() + 20) * (CELL_AUDIO_SAMPLE_RATE / 1000));
+                s_sp_ring = (float*)calloc((size_t)s_sp_cap * SP_CH, sizeof(float));
+                s_sp_r = s_sp_w = 0;
+                if (s_sp_ring && SUCCEEDED(s_sp_stream->lpVtbl->Start(s_sp_stream))) {
+                    s_sp_thread = (HANDLE)_beginthreadex(NULL, 0, sp_pump, NULL, 0, NULL);
+                    if (s_sp_thread) {
+                        SetThreadPriority(s_sp_thread, THREAD_PRIORITY_TIME_CRITICAL);
+                        s_sp_on = 1;
+                        const int changed = !s_out_known || s_out_ch != SP_CH || s_chmap.mask != AUDIO_MASK_7POINT1;
+                        audio_set_layout(SP_CH, AUDIO_MASK_7POINT1);
+                        if (changed)
+                            fprintf(stderr, "[audio] host output: Windows Spatial Sound, 7.1 bed (PORT_SPATIAL_AUDIO), %u frames buffered%c",
+                                    s_sp_cap, 10);
+                        return 0;
+                    }
+                }
+                why = "spatial stream did not start";
+            }
+        }
+    }
+    if (!s_wasapi_quiet)
+        fprintf(stderr, "[audio] headphone 3D audio unavailable (%s, 0x%08lX) -- normal output%c", why, (unsigned long)hr, 10);
+    sp_shutdown();
+    return -1;
+}
+static void sp_submit(const float* samples, u32 num)
+{
+    const LONG64 room = (LONG64)s_sp_cap - (s_sp_w - s_sp_r);
+    if ((LONG64)num > room) { g_audio_dropped += (u32)(num - (room > 0 ? room : 0)); num = room > 0 ? (u32)room : 0; }
+    const LONG64 w = s_sp_w;
+    for (u32 i = 0; i < num; i++)
+        memcpy(&s_sp_ring[((UINT64)(w + i) % s_sp_cap) * SP_CH], &samples[(size_t)i * SP_CH], SP_CH * sizeof(float));
+    InterlockedExchangeAdd64(&s_sp_w, num);
+}
+
 static int audio_backend_init(void)
 {
     HRESULT hr;
@@ -447,6 +592,11 @@ static int audio_backend_init(void)
     if (FAILED(hr)) {
         if (!s_wasapi_quiet) printf("[cellAudio] Failed to get default audio endpoint: 0x%08lX\n", hr);
         return -1;
+    }
+
+    if (audio_spatial_wanted() && sp_init(device) == 0) {
+        device->lpVtbl->Release(device);
+        return 0;
     }
 
     hr = device->lpVtbl->Activate(device, &IID_IAudioClient, CLSCTX_ALL,
@@ -577,6 +727,7 @@ static int audio_backend_init(void)
 
 static void audio_backend_shutdown(void)
 {
+    if (s_sp_on || s_sp_client) { sp_shutdown(); return; }
     if (s_wasapi_client) {
         s_wasapi_client->lpVtbl->Stop(s_wasapi_client);
     }
@@ -596,6 +747,7 @@ static void audio_backend_shutdown(void)
 
 static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
 {
+    if (s_sp_on) { sp_submit(stereo_samples, num_samples); return; }
     if (!s_wasapi_render) return;
 
     UINT32 padding = 0;
@@ -627,6 +779,7 @@ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
 /* Frames the device can take right now; -1 with no device open. */
 static int audio_backend_room(void)
 {
+    if (s_sp_on) return (int)((LONG64)s_sp_cap - (s_sp_w - s_sp_r));
     if (!s_wasapi_client) return -1;
     UINT32 padding = 0;
     const HRESULT hr = s_wasapi_client->lpVtbl->GetCurrentPadding(s_wasapi_client, &padding);
@@ -643,6 +796,7 @@ static int audio_backend_room(void)
 /* Block until the device has consumed some of its buffer. */
 static void audio_backend_wait(void)
 {
+    if (s_sp_on) { WaitForSingleObject(s_sp_consumed, 10); return; }
     if (s_wasapi_event) WaitForSingleObject(s_wasapi_event, 10);
     else Sleep(1);
 }
@@ -650,6 +804,7 @@ static void audio_backend_wait(void)
 /* Frames queued in the device, not yet played. */
 static u32 audio_backend_queued_samples(void)
 {
+    if (s_sp_on) return (u32)(s_sp_w - s_sp_r);
     if (!s_wasapi_client) return 0;
     UINT32 padding = 0;
     if (FAILED(s_wasapi_client->lpVtbl->GetCurrentPadding(s_wasapi_client, &padding))) return 0;
@@ -661,6 +816,7 @@ static u32 audio_backend_queued_samples(void)
  * changed, headset unplugged, HDMI display off, driver reset). */
 static long audio_backend_health(void)
 {
+    if (s_sp_on) return s_sp_err;
     if (!s_wasapi_client) return 0;
     UINT32 padding = 0;
     const HRESULT hr = s_wasapi_client->lpVtbl->GetCurrentPadding(s_wasapi_client, &padding);

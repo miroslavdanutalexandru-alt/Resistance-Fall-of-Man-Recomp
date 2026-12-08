@@ -374,6 +374,7 @@ Privacy: the server sees your IP address and player name, and may log the lobby 
 | Speaker layout | **Auto**, 7.1 surround, Stereo, 5.1 surround | `RFOM_SPEAKERS=8\|2\|6` | Auto = 7.1 on a 7.1 output, else 5.1 |
 | Audio output | **Auto**, Stereo, 5.1, 7.1 | `PORT_AUDIO_CHANNELS=2\|6\|8` | Auto = the Windows device's speaker setup |
 | Audio buffer | **Auto** (100 ms; 150 ms under 12 CPU threads), 80, 100, 150, 200 ms | `PORT_AUDIO_BUFFER_MS` | See *Audio*. |
+| Headphone 3D audio (remaster) | **Off**, On | `PORT_SPATIAL_AUDIO=1` | 7.1 mix through Windows Spatial Sound (Windows Sonic / Dolby Atmos / DTS Headphone:X must be chosen in Windows); falls back to the normal output |
 | In the background | **Pause and mute**, Mute only, Keep running | `RSX_FOCUS_PAUSE=0\|1`, `RSX_FOCUS_MUTE=0\|1` | What happens on Alt+Tab or a click on another window. Pausing frees the CPU/GPU, releases the mouse and resumes exactly where you were. |
 
 **Interface & Notifications**

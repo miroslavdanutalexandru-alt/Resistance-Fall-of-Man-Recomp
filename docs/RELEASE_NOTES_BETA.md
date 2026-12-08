@@ -12,6 +12,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 
+- **Headphone 3D audio (remaster option, off by default).** Launcher *Audio › Sound › Headphone 3D audio* (`PORT_SPATIAL_AUDIO=1`). The 7.1 mix goes to a Windows Spatial Sound stream (ISpatialAudioClient, 7.1 static bed) so Windows Sonic for Headphones, Dolby Atmos or DTS Headphone:X render it with their HRTF. Needs a spatial format selected in Windows (Sound settings › device › Spatial sound); without one, the log says so and the normal WASAPI output plays as before.
 - **Modern aiming for controllers (issue #36, off by default, *Not yet tested in game*).** Launcher > Controls > Controller > *Modern aiming* (also in F9, applies at once; `PORT_PAD_MODERN_AIM=1`). The game turns left/right and up/down separately with a squared response, so pushing the right stick diagonally turns slowly and drifts toward straight lines. With this on the right stick aims radially, like Halo MCC: the view turns in the direction you push, as fast diagonally as straight. *Modern aiming curve* (`PORT_PAD_MODERN_CURVE`: Classic = the game's feel, Linear, 1.5, 3) and *Modern aiming deadzone* (`PORT_PAD_MODERN_DZ`, default 24%) tune it; the outer and anti-deadzone settings still apply. The move stick is unchanged.
 
 ### Graphics accuracy
