@@ -10701,6 +10701,8 @@ static u32 s_rt_created, s_rt_evicted;   /* stats, PERF2 */
 /* v129: a pool slot retargeted in place instead of a new resource (see
  * off_rt_get / zeta_dsv), and depth surfaces created -- PERF2. */
 static u32 s_rt_reused, s_zt_created, s_zt_reused;
+static u32 s_cp_rt_evict, s_cp_rt_reuse, s_cp_ev_ring[8], s_cp_ev_n;   /* R1_CREAM_PROBE: RT offsets retired / retargeted */
+static void cp_rt_retire(u32 off) { s_cp_ev_ring[s_cp_ev_n++ & 7u] = off; }
 static u64 s_rt_clock_mark;   /* s_rt_clock when the previous batch began stamping */
 static int surf_reuse(void)
 {
@@ -10859,6 +10861,8 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, float sc)
             }
             if (same >= 0) {
                 OffRT* q = &s_d3d.off_rt[same];
+                if (q->off != off) cp_rt_retire(q->off);
+                s_cp_rt_reuse++;
                 q->off = off; q->used = 1; q->last = 0; q->clast = 0; rt_slot_index(same, off);
                 s_rt_reused++;
                 return same;
@@ -10868,6 +10872,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, float sc)
             for (int i = 0; i < MAX_OFF_RTS; i++)
                 if (!s_d3d.off_rt[i].used && (slot < 0 || s_d3d.off_rt[i].last < s_d3d.off_rt[slot].last)) slot = i;
             if (slot < 0) return -1;
+            cp_rt_retire(s_d3d.off_rt[slot].off); s_cp_rt_evict++;
             grave_defer(s_d3d.off_rt[slot].res); s_d3d.off_rt[slot].res = NULL;
             if (s_d3d.off_rt[slot].up) { grave_defer(s_d3d.off_rt[slot].up); s_d3d.off_rt[slot].up = NULL; }
             s_rt_evicted++;
@@ -12328,15 +12333,16 @@ static void gbc_transition(int i, D3D12_RESOURCE_STATES to)
     s_gbc[i].st = to;
 }
 /* Replay side: render dr's window of its source surface into its copy texture. */
+static u32 s_cp_bl_drop[3];   /* R1_CREAM_PROBE */
 static void gpu_blit_replay(const D3D12DrawRecord* dr)
 {
     s_rs_epoch++;
-    if (!gb_init()) return;
+    if (!gb_init()) { s_cp_bl_drop[0]++; return; }
     const int gi = gbc_find(dr->bl_dst, dr->rt_w, dr->rt_h);
-    if (gi < 0) return;
+    if (gi < 0) { s_cp_bl_drop[1]++; return; }
     int src = off_rt_find_col(dr->bl_src);
     if (src < 0) src = off_rt_find(dr->bl_src);
-    if (src < 0 || !s_d3d.off_rt[src].res) return;
+    if (src < 0 || !s_d3d.off_rt[src].res) { s_cp_bl_drop[2]++; return; }
     const float iw = (float)(dr->bl_in_w ? dr->bl_in_w : s_d3d.off_rt[src].w);
     const float ih = (float)(dr->bl_in_h ? dr->bl_in_h : s_d3d.off_rt[src].h);
     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
@@ -12701,8 +12707,16 @@ typedef struct {
     u32 clear_presents, fsr_scene_off;
     ULONGLONG tick;
     u8 px[CP_N][4];
+    /* acc-gfx review: what the scene / display were cleared to, which surface the display pass read, */
+    float cc_bb[4], cc_rt[4], clear_z;   /* last display colour clear; last colour clear of the largest RT; last depth clear */
+    u32 has_bb, has_rt, has_z, cc_rt_off, cc_rt_area;
+    int rt3d, rd_slot;                   /* last 3D target slot, first RT slot sampled by a display draw (-1 none) */
+    u32 rd_off, rd_w, rd_h, rd_dxgi, rd_var, rt3d_off, rt3d_w, rt3d_h, rt3d_dxgi, rd_mismatch;
+    u64 rd_last, rd_clast;
+    u32 rt_evict, rt_reuse, ev_samp, ev_off, ev_w, ev_h, ev_fmt;   /* RT retire / retarget; sampled from memory after */
+    u32 zc_fail, zc_conv, bl_drop[3];    /* zeta-as-colour fallbacks; NV3089 copies dropped (no init / no copy tex / no src) */
 } CpFrame;
-static CpFrame s_cp_acc;
+static CpFrame s_cp_acc = { .rt3d = -1, .rd_slot = -1 };
 static u32 s_cp_up_disp, s_cp_up_gap, s_cp_last_rt = 0xFFFFFFFFu;
 static int cp_on(void)
 {
@@ -12987,8 +13001,49 @@ static void cp_note_op(const D3D12DrawRecord* dr)
     s_cp_acc.draws++;
     if (dr->cull & 0x200u) s_cp_acc.draws3d++;   /* depth-tested: the 3D scene */
 }
+static void cp_note_clear(const D3D12DrawRecord* dr, int rt)
+{
+    if (rt < 0) { memcpy(s_cp_acc.cc_bb, dr->cc, sizeof s_cp_acc.cc_bb); s_cp_acc.has_bb = 1; return; }
+    if (rt >= MAX_OFF_RTS) return;
+    const OffRT* r = &s_d3d.off_rt[rt];
+    const u32 a = r->w * r->h;
+    if (a >= s_cp_acc.cc_rt_area) {
+        s_cp_acc.cc_rt_area = a; s_cp_acc.cc_rt_off = r->off; s_cp_acc.has_rt = 1;
+        memcpy(s_cp_acc.cc_rt, dr->cc, sizeof s_cp_acc.cc_rt);
+    }
+}
+static void cp_note_drawn(const D3D12DrawRecord* dr, int rt)
+{
+    s_cp_acc.drawn++;
+    if (dr->cull & 0x200u) { s_cp_acc.drawn3d++; if (rt >= 0 && rt < MAX_OFF_RTS) s_cp_acc.rt3d = rt; }
+    if (rt >= 0) return;
+    s_cp_acc.drawn_bb++;
+    for (int u = 0; u < RSX_UNITS; u++) {
+        const int t = dr->tex_rt[u];
+        if (t < 0 || t >= MAX_OFF_RTS) continue;
+        const int s3 = s_cp_acc.rt3d;
+        if (s3 >= 0 && t != s3 && s_d3d.off_rt[t].off == s_d3d.off_rt[s3].off) s_cp_acc.rd_mismatch++;
+        if (s_cp_acc.rd_slot < 0) {
+            const OffRT* r = &s_d3d.off_rt[t];
+            s_cp_acc.rd_slot = t; s_cp_acc.rd_off = r->off; s_cp_acc.rd_w = r->w; s_cp_acc.rd_h = r->h;
+            s_cp_acc.rd_dxgi = r->dxgi; s_cp_acc.rd_last = r->last; s_cp_acc.rd_clast = r->clast;
+        }
+        break;
+    }
+}
 static void cp_frame_close(void)
 {
+    if (s_cp_acc.rd_slot >= 0) {
+        u32 nv = 0;
+        for (int i = 0; i < MAX_OFF_RTS; i++) nv += s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == s_cp_acc.rd_off;
+        s_cp_acc.rd_var = nv;
+    }
+    if (s_cp_acc.rt3d >= 0) {
+        const OffRT* r = &s_d3d.off_rt[s_cp_acc.rt3d];
+        s_cp_acc.rt3d_off = r->off; s_cp_acc.rt3d_w = r->w; s_cp_acc.rt3d_h = r->h; s_cp_acc.rt3d_dxgi = r->dxgi;
+    }
+    s_cp_acc.rt_evict = s_cp_rt_evict; s_cp_acc.rt_reuse = s_cp_rt_reuse; s_cp_acc.zc_conv = s_zc_conv;
+    memcpy(s_cp_acc.bl_drop, s_cp_bl_drop, sizeof s_cp_acc.bl_drop);
     s_cp_acc.frame = ++s_cp_frame_no;
     s_cp_acc.up_disp = s_cp_up_disp; s_cp_acc.up_gap = s_cp_up_gap;
     s_cp_acc.shc_hits = s_shc_hits; s_cp_acc.shc_miss = s_shc_miss; s_cp_acc.shc_regen = s_psow_regen;
@@ -12998,6 +13053,7 @@ static void cp_frame_close(void)
     s_cp_acc.tick = GetTickCount64();
     s_cp_cur = s_cp_acc;
     memset(&s_cp_acc, 0, sizeof s_cp_acc);
+    s_cp_acc.rt3d = -1; s_cp_acc.rd_slot = -1;
     s_cp_last_rt = 0xFFFFFFFFu;
 }
 /* 14+ of the 16 samples bright cream / white (red and green high, blue no higher than red) and within 20
@@ -13023,7 +13079,7 @@ static int cp_is_cream(const u8 px[CP_N][4])
 }
 static void cp_report(void)
 {
-    static const CpFrame z0;
+    static const CpFrame z0 = { .rt3d = -1, .rd_slot = -1 };
     const CpFrame* b = &s_cp_bad;
     const CpFrame* g = s_cp_have_good ? &s_cp_good : &z0;
     char lv[40] = ""; rfx_level_name(lv, sizeof lv);
@@ -13060,6 +13116,31 @@ static void cp_report(void)
             GetFileAttributesA("shadercache\\shaderscan.stamp") != INVALID_FILE_ATTRIBUTES ? "present" : "absent", 10);
     fprintf(stderr, "[cream-probe] device removed reason 0x%08lX (%s); presents at a clear boundary since last good %u%c",
             (long)rr, rrn, b->clear_presents - g->clear_presents, 10);
+#define CP_C8(f) (int)((f) <= 0.0f ? 0.0f : (f) >= 1.0f ? 255.0f : (f) * 255.0f + 0.5f)
+    fprintf(stderr, "[cream-probe] clears: display %s%d,%d,%d,%d / %s%d,%d,%d,%d; largest target 0x%08X %s%d,%d,%d,%d / 0x%08X %s%d,%d,%d,%d; "
+                    "depth %s%.3f / %s%.3f (RGBA8; a sample equal to a clear colour = nothing reached that surface)%c",
+            b->has_bb ? "" : "none ", CP_C8(b->cc_bb[0]), CP_C8(b->cc_bb[1]), CP_C8(b->cc_bb[2]), CP_C8(b->cc_bb[3]),
+            g->has_bb ? "" : "none ", CP_C8(g->cc_bb[0]), CP_C8(g->cc_bb[1]), CP_C8(g->cc_bb[2]), CP_C8(g->cc_bb[3]),
+            b->cc_rt_off, b->has_rt ? "" : "none ", CP_C8(b->cc_rt[0]), CP_C8(b->cc_rt[1]), CP_C8(b->cc_rt[2]), CP_C8(b->cc_rt[3]),
+            g->cc_rt_off, g->has_rt ? "" : "none ", CP_C8(g->cc_rt[0]), CP_C8(g->cc_rt[1]), CP_C8(g->cc_rt[2]), CP_C8(g->cc_rt[3]),
+            b->has_z ? "" : "none ", b->clear_z, g->has_z ? "" : "none ", g->clear_z, 10);
+#undef CP_C8
+    fprintf(stderr, "[cream-probe] surfaces: last 3D target slot %d 0x%08X %ux%u fmt %u / slot %d 0x%08X %ux%u fmt %u; display pass read slot %d "
+                    "0x%08X %ux%u fmt %u last %llu clast %llu, %u variants at that offset / slot %d 0x%08X %ux%u fmt %u last %llu clast %llu, %u variants; "
+                    "display reads of another slot at the 3D target's offset %u / %u%c",
+            b->rt3d, b->rt3d_off, b->rt3d_w, b->rt3d_h, b->rt3d_dxgi, g->rt3d, g->rt3d_off, g->rt3d_w, g->rt3d_h, g->rt3d_dxgi,
+            b->rd_slot, b->rd_off, b->rd_w, b->rd_h, b->rd_dxgi, (unsigned long long)b->rd_last, (unsigned long long)b->rd_clast, b->rd_var,
+            g->rd_slot, g->rd_off, g->rd_w, g->rd_h, g->rd_dxgi, (unsigned long long)g->rd_last, (unsigned long long)g->rd_clast, g->rd_var,
+            b->rd_mismatch, g->rd_mismatch, 10);
+    fprintf(stderr, "[cream-probe] since last good: render targets retired %u, retargeted %u; zeta-as-colour copies %u; this frame / last good: "
+                    "textures read from memory after their GPU surface was retired %u / %u (first 0x%08X %ux%u fmt 0x%02X), "
+                    "zeta-as-colour fallbacks to memory %u / %u; GPU copies (NV3089) dropped since last good: no init %u, no copy texture %u, "
+                    "no source %u%c",
+            b->rt_evict - g->rt_evict, b->rt_reuse - g->rt_reuse, b->zc_conv - g->zc_conv, b->ev_samp, g->ev_samp, b->ev_off, b->ev_w, b->ev_h,
+            b->ev_fmt, b->zc_fail, g->zc_fail, b->bl_drop[0] - g->bl_drop[0], b->bl_drop[1] - g->bl_drop[1], b->bl_drop[2] - g->bl_drop[2], 10);
+    { const char* lut = getenv("RFOM_LUT");
+      fprintf(stderr, "[cream-probe] after the sampled image: colour LUT %s (%s), HDR %d, frame generation %d (DLSS-G) / %d (FSR 3)%c",
+              lut && *lut ? lut : "off", s_lut_buf ? "loaded" : "not loaded", (int)g_pc_hdr_active, (int)s_fg_on, (int)s_f3_on, 10); }
     char sb[CP_N * 14 + 1] = "", sg[CP_N * 14 + 1] = "";
     int ob = 0, og = 0;
     for (int i = 0; i < CP_N; i++) {
@@ -13077,6 +13158,11 @@ static void cp_probe(ID3D12GraphicsCommandList* cl, ID3D12Resource* bb, int movi
     cp_frame_close();
     if (s_cp_pend == 1 && s_blit_fence->lpVtbl->GetCompletedValue(s_blit_fence) >= s_cp_pend_v) {
         s_cp_pend = 0;
+        if (s_blit_fence->lpVtbl->GetCompletedValue(s_blit_fence) == UINT64_MAX) {   /* device removed: the samples are stale */
+            const HRESULT rr = s_d3d.device->lpVtbl->GetDeviceRemovedReason(s_d3d.device);
+            fprintf(stderr, "[cream-probe] the graphics device was removed (reason 0x%08lX); the check stops%c", (long)rr, 10);
+            s_cp_done = 1; return;
+        }
         void* p = NULL; D3D12_RANGE rr = { 0, CP_N * 512 };
         if (FAILED(s_cp_rb->lpVtbl->Map(s_cp_rb, 0, &rr, &p)) || !p) { s_cp_done = 1; return; }
         for (int i = 0; i < CP_N; i++) memcpy(s_cp_pf.px[i], (const u8*)p + i * 512, 4);
@@ -13701,7 +13787,9 @@ static void render_frame_impl(void)
                 if (rt < 0 && (dr->tex[_u].fmt & 0x9Fu) == 0x85u && !dr->tex[_u].cube &&
                     dr->tex[_u].off == 0xC0000000u + dr->tex[_u].raw && zc_enabled()) {
                     const int z = zc_find(dr->tex[_u].raw, dr->tex[_u].w, dr->tex[_u].h);
-                    if (z >= 0 && zc_prepare(z)) {
+                    const int zok = z >= 0 && zc_prepare(z);
+                    if (!zok) s_cp_acc.zc_fail++;   /* R1_CREAM_PROBE: falls back to guest memory */
+                    if (zok) {
                         dr->tex_rt[_u] = 0x8000 | z;
                         zt_mark_used(z);
                         const u32 map = zc_mapping(dr->tex[_u].ctrl1);
@@ -13825,6 +13913,12 @@ static void render_frame_impl(void)
                 if (dr->tex[_u].off && _fmt_ok) {
                     double _tt = perf_on() ? perf_now() : 0.0; const u64 _dptt = DP_T0();
                     int _cube = dr->tex[_u].cube && (dr_cube_mask(dr) & (1u << _u));
+                    for (u32 _q = 0; _q < 8u && _q < s_cp_ev_n; _q++)   /* R1_CREAM_PROBE */
+                        if (s_cp_ev_ring[_q] == dr->tex[_u].raw) {
+                            if (!s_cp_acc.ev_samp++) { s_cp_acc.ev_off = dr->tex[_u].raw; s_cp_acc.ev_w = dr->tex[_u].w;
+                                s_cp_acc.ev_h = dr->tex[_u].h; s_cp_acc.ev_fmt = dr->tex[_u].fmt & 0xFFu; }
+                            break;
+                        }
                     int ts = vp_upload_tex_slot(dr->tex[_u].off, dr->tex[_u].w,
                                                 dr->tex[_u].h, dr->tex[_u].fmt,
                                                 _cube, dr->tex[_u].mips, dr->tex[_u].pitch);
@@ -14381,9 +14475,11 @@ static void render_frame_impl(void)
                         s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, cur_dsv,
                             zf, dr->clear_z, dr->clear_s, ncr, prc);
                         if (cur_zi >= 0) s_zt_dirty[cur_zi] = 1;
+                        if (dr->clear_mask & 0x1u) { s_cp_acc.clear_z = dr->clear_z; s_cp_acc.has_z = 1; }   /* R1_CREAM_PROBE */
                     }
                     if (!(dr->clear_mask & 0xF0u))
                         continue;
+                    cp_note_clear(dr, cur_rt);   /* R1_CREAM_PROBE */
                     if (cur_rt < 0) fg_hud_clear();   /* DLSS-G HUD split: a display clear ends a HUD run */
                     { static int cd = -1;
                       if (cd < 0) { const char* e = getenv("RT_CLEARDBG"); cd = e ? atoi(e) : 0; }
@@ -14628,7 +14724,7 @@ static void render_frame_impl(void)
                 fg_hud_draw(dr, cur_rt, cur_m, f_pso, rtv_handle, cur_dsv, fi);   /* DLSS-G HUD split */
                 if (cur_rt < 0 && !cur_dsv.ptr) om_ok = 0;   /* fg_hud_draw may rebind it without depth */
                 _dpn++;
-                s_cp_acc.drawn++; s_cp_acc.drawn3d += (dr->cull & 0x200u) ? 1u : 0u; s_cp_acc.drawn_bb += cur_rt < 0;   /* R1_CREAM_PROBE */
+                cp_note_drawn(dr, cur_rt);   /* R1_CREAM_PROBE */
                 mtrp_draw(dr);
                 /* v125: depth may have been written (zc_convert re-copies). */
                 if (cur_zi >= 0 && (!(dr->cull & 0x100u) || (dr->cull & 0x400u)))
