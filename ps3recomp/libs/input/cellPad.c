@@ -62,6 +62,9 @@ static double pad_clock(unsigned long long t0_ms)
   #pragma comment(lib, "xinput.lib")
 #endif
 
+/* stubs.cpp stamps this every gameplay frame (the hero update); pad_sdl3.c PAD_ADAPTIVE_TRIGGERS uses it. */
+volatile unsigned long long g_port_play_ms = 0;
+
 /* SDL3 gamepads (libs/input/pad_sdl3.c), the default when built in; XInput is
  * the fallback. PAD_BACKEND = sdl3 (default) | xinput. */
 #if PAD_BACKEND_XINPUT && defined(PS3RECOMP_PAD_SDL3)

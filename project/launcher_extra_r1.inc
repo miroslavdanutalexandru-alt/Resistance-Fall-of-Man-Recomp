@@ -669,6 +669,11 @@ static void lx_register()
     lx_add(5, "audio_mono", "Mono audio",
            "Accessibility: mixes every channel to both ears, so nothing is lost when you hear with one ear or "
            "use a single speaker.", "PORT_AUDIO_MONO", { {"Off", ""}, {"On", "1"} });
+    lx_add(7, "adtrig", "DualSense adaptive triggers",
+           "Remaster option, off by default, DualSense (PS5 controller) only, SDL3 controller support. During "
+           "play R2 (fire) gets a resistance wall halfway down and L2 (zoom / alt-fire) a light resistance. "
+           "Menus, pause, photo mode, loading and leaving the game clear it within a quarter second; other "
+           "controllers are not touched. Off = normal triggers.", "PAD_ADAPTIVE_TRIGGERS", { {"Off", ""}, {"On", "1"} });
     lx_add(0, "ovgraph", "Frame-time graph",
            "Adds a graph of the last 120 frame times under the F3 performance overlay's numbers. Tall yellow or red "
            "bars are slow frames (stutter).", "PORT_OVERLAY_GRAPH", { {"On", ""}, {"Off", "0"} });

@@ -12,6 +12,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 
+- **DualSense adaptive triggers (remaster option, off by default).** Launcher *Advanced › Mods and textures › DualSense adaptive triggers* (`PAD_ADAPTIVE_TRIGGERS=1`). On a PS5 controller (SDL3 backend) R2 gets a section-resistance wall (fire) and L2 a light continuous resistance (zoom / alt-fire) while the game runs its hero update (stamped each gameplay frame); menus, the pause menu, photo mode, loading, disconnect and exit clear the effect (an `atexit` hook waits up to 250 ms for the pad thread). There is no existing weapon-ID read, so the tuning is the same for every weapon. Other controllers get nothing.
 - **Modern aiming for controllers (issue #36, off by default, *Not yet tested in game*).** Launcher > Controls > Controller > *Modern aiming* (also in F9, applies at once; `PORT_PAD_MODERN_AIM=1`). The game turns left/right and up/down separately with a squared response, so pushing the right stick diagonally turns slowly and drifts toward straight lines. With this on the right stick aims radially, like Halo MCC: the view turns in the direction you push, as fast diagonally as straight. *Modern aiming curve* (`PORT_PAD_MODERN_CURVE`: Classic = the game's feel, Linear, 1.5, 3) and *Modern aiming deadzone* (`PORT_PAD_MODERN_DZ`, default 24%) tune it; the outer and anti-deadzone settings still apply. The move stick is unchanged.
 
 ### Graphics accuracy
