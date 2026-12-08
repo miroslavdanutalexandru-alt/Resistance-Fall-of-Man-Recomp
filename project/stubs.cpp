@@ -2225,8 +2225,8 @@ static void dualpistol_watch(uint32_t hero)
  * tools/hooks/game.json): on level41, for group 0x36 only, a living member
  * also counts as dead once it has been seen moving (so a hidden, not yet
  * revealed Leaper never counts), then stayed within 1.5 m of one spot for more
- * than 20 s of play, is more than 25 m from every player and outside a
- * 75-degree cone around each player's facing. The Leaper itself is not touched. */
+ * than 20 s of play, is out of reach of every player (more than 25 m away, or
+ * more than 4 m above the feet: rafters / ledges) and outside a 75-degree cone around each player's facing. The Leaper itself is not touched. */
 static uint32_t s_cath_pl[4];
 static ULONGLONG s_cath_pl_t[4];
 static void cath_note_player(uint32_t player)
@@ -2287,7 +2287,10 @@ extern "C" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32
         if (!ha && !hb) return 0;
         /* the nearer of the moby position and the feet position: never further than the player really is */
         const float da = ha ? d2(p, a) : 1e30f, db = hb ? d2(p, b) : 1e30f;
-        if (da <= 25.0f * 25.0f || db <= 25.0f * 25.0f) return 0;
+        /* out of reach: more than 25 m away, or (rafters / ledges) more than 4 m above the feet;
+         * +0x3E84 is the feet height (fall_watch), +0x34 the moby's */
+        const bool high = hb && p[1] - b[1] > 4.0f;
+        if (!high && (da <= 25.0f * 25.0f || db <= 25.0f * 25.0f)) return 0;
         if (!cath_vec(pl + 0x20, f)) return 0;
         const float fl = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
         if (fl < 0.9f || fl > 1.1f) return 0;   /* facing unknown: treat as in view */
@@ -2303,7 +2306,7 @@ extern "C" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32
     for (int i = 0; i < s_nsaid; i++) if (s_said[i] == obj) { said = true; break; }
     if (!said && s_nsaid < 64) {
         s_said[s_nsaid++] = obj;
-        fprintf(stderr, "[cathedral-assist] Leaper %08X stuck at %.1f %.1f %.1f for %llu s, out of view: counted as dead for the wave gate (RFOM_CATHEDRAL_ASSIST=0 = off)\n",
+        fprintf(stderr, "[cathedral-assist] Leaper %08X stuck at %.1f %.1f %.1f for %llu s, out of reach and view: counted as dead for the wave gate (RFOM_CATHEDRAL_ASSIST=0 = off)\n",
                 obj, (double)p[0], (double)p[1], (double)p[2], (unsigned long long)((play - m->still_ms) / 1000));
     }
     return 1;
