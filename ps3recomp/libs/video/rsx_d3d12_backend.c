@@ -3296,6 +3296,7 @@ static D3D12_SAMPLER_DESC gsamp_desc(const rsx_gsamp* g)
     return d;
 }
 static float fsr_split_lod_bias(float bias);   /* rsx_fsr.inc: no upscaler LOD bias while split screen renders natively */
+static float fsr_draw_lod_bias(const D3D12DrawRecord* dr, float bias);   /* rsx_fsr.inc: RSX_LOD_BIAS_SCENE */
 static D3D12_GPU_DESCRIPTOR_HANDLE gsamp_gpu(u32 blk)
 {
     D3D12_GPU_DESCRIPTOR_HANDLE h;
@@ -3347,7 +3348,7 @@ static u32 gsamp_block_for(const D3D12DrawRecord* dr)
         keys[u] = 0;
         if (dr->tex[u].set && (dr->tex[u].ctrl0 & 0x80000000u) && !(u == 0 && s_gsamp_s0pt)) {   /* disabled unit: default */
             g[u] = rsx_gsamp_decode(dr->tex[u].filter, dr->tex[u].ctrl0, dr->tex[u].address,
-                                    s_gsamp_aniso, fsr_split_lod_bias(s_gsamp_bias), s_gsamp_addr);
+                                    s_gsamp_aniso, fsr_draw_lod_bias(dr, fsr_split_lod_bias(s_gsamp_bias)), s_gsamp_addr);
             keys[u] = rsx_gsamp_key(&g[u]); any = 1;
             if (gsamp_border(&g[u]) && border_on())   /* TEXTURE_BORDER_COLOR is part of the sampler */
                 keys[u] = (keys[u] ^ (0xB0C0000000000000ull | dr->bcol[u])) * 1099511628211ull | 1u;
