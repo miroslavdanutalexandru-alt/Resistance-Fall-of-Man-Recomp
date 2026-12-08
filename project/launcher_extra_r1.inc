@@ -449,6 +449,14 @@ static void lx_register()
            "still ordinary numbers there. The PC version clamped them to the largest PC float. Now those rare values are "
            "computed exactly as on a PS3 (RPCS3's Accurate xfloat); ordinary maths is unchanged. On: like a PS3. Off: clamp, as before.",
            "PS3_SPU_ACCURATE_XFLOAT", { {"On", "1"}, {"Off", "0"} });
+    // lv2_register.c lv2_spu_run_fb_sync / spu_fallback_thread_proc (ACCURACY_CPU.md)
+    lx_add(6, "t_spu_fpmode", "CPU maths: SPU float mode for SPU code on game threads (as on a PS3)",
+           "Accuracy fix. SPU co-processor maths rounds toward zero and turns extremely small numbers into zero. "
+           "Most SPU threads were set up that way, but SPU programs started through the port's fallback path, and "
+           "SPU code re-run on a game (PowerPC) thread after the game messages a worker that had already finished, "
+           "used the PC's rounding instead. On: SPU rounding there too. "
+           "Off: PC rounding, as before.",
+           "PS3_SPU_FP_MODE_SYNC", { {"On  (like a PS3)", "1"}, {"Off  (old)", "0"} });
     lx_add(6, "t_hitchlog", "Hitch breakdown log",
            "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "

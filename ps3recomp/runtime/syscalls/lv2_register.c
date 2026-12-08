@@ -60,6 +60,39 @@ static int lv2_env_flag(volatile int* cache, const char* name)
 }
 static volatile int s_env_rd_done = -1, s_env_rd_mbox = -1, s_env_rd_interp = -1, s_env_rd_async = -1;
 
+/* PS3_SPU_FP_MODE_SYNC (default 1): SPU code that runs on a PPU thread (a
+ * write_spu_mb re-run of a finished fallback worker, the synchronous
+ * RD_SPU_INTERP path) gets the SPU float mode for the call (round toward zero,
+ * denormals flushed: spu_thread_fp_init, as on every SPU host thread), and the
+ * PPU thread gets its own MXCSR back afterwards. 0 = the SPU code runs in the
+ * PPU's mode (round to nearest, no flush), the old behaviour. */
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#define LV2_SPU_FP_SYNC 1
+#endif
+extern void spu_thread_fp_init_ext(void);
+static volatile int s_env_spu_fp_sync = -1;
+static int lv2_spu_fp_sync_on(void)
+{
+    int v = s_env_spu_fp_sync;
+    if (v < 0) { const char* e = getenv("PS3_SPU_FP_MODE_SYNC"); s_env_spu_fp_sync = v = !(e && e[0] == '0'); }
+    return v;
+}
+static int32_t lv2_spu_run_fb_sync(spu_ppu_fallback_fn fb, uint32_t tid, uint32_t args_ea,
+                                   uint32_t args_size, void* user)
+{
+#ifdef LV2_SPU_FP_SYNC
+    if (lv2_spu_fp_sync_on()) {
+        const unsigned csr = _mm_getcsr();
+        spu_thread_fp_init_ext();
+        const int32_t rc = fb(tid, args_ea, args_size, user);
+        _mm_setcsr(csr);
+        return rc;
+    }
+#endif
+    return fb(tid, args_ea, args_size, user);
+}
+
 
 /* ---------------------------------------------------------------------------
  * TTY syscalls (used by PS3 CRT for debug output)
@@ -769,6 +802,7 @@ static void* spu_fallback_thread_proc(void* arg)
 #endif
     spu_thread_t* t = (spu_thread_t*)arg;
     int32_t rc = 0;
+    if (lv2_spu_fp_sync_on()) spu_thread_fp_init_ext();   /* SPU float mode, as R2 / R3 */
     if (t->fb_handler) {
         rc = t->fb_handler(t->tid, t->args_ea, t->args_size, t->fb_user);
     }
@@ -1170,7 +1204,7 @@ static int64_t sys_spu_thread_group_start_handler(ppu_context* ctx)
          * mailbox word: one run consumed it, the other polled an empty box and
          * parked, and which got it varied run to run. */
         if (fb == spu_interp_fallback && !lv2_env_flag(&s_env_rd_async, "RD_SPU_INTERP_ASYNC")) {
-            t->exit_status = fb(t->tid, t->args_ea, t->args_size, user);
+            t->exit_status = lv2_spu_run_fb_sync(fb, t->tid, t->args_ea, t->args_size, user);
             t->running = 0;
             instant++;
             continue;
@@ -1581,7 +1615,7 @@ static int64_t sys_spu_thread_write_spu_mb_handler(ppu_context* ctx)
     fflush(stderr);
 
     if (t->fb_handler)
-        t->exit_status = t->fb_handler(t->tid, t->args_ea, t->args_size, t->fb_user);
+        t->exit_status = lv2_spu_run_fb_sync(t->fb_handler, t->tid, t->args_ea, t->args_size, t->fb_user);
 
     ctx->gpr[3] = 0;
     return 0;
