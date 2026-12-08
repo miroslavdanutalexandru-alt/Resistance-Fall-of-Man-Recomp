@@ -11,6 +11,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 ## Unreleased
 
 ### New options
+- **Remaster options in the F10 extras menu.** In game, F10 (or F9) now lists the PC remaster options with an *Original PS3 look* quick switch that turns them all off. Full dynamic range, Sixaxis motion and DualSense adaptive triggers switch live; colour grading and 3D audio at the next start.
 
 - **Colour grading (LUT)** (remaster, Off by default). Display › Picture: grade the picture with a `.cube` LUT from the new `luts` folder (`original.cube` = identity template, `custom.cube` = yours), with a strength setting.
 - **Discord Rich Presence shows the difficulty.** With *Discord Rich Presence* on, the status now reads e.g. "Playing (level20) - Hard".

@@ -111,6 +111,15 @@ static void padx_trig_atexit(void)
     s_trig_exit = 1;
     WaitForSingleObject(s_trig_done, 250);
 }
+/* the F10 extras menu: switch it live (off: the pad thread clears an applied effect on its next poll) */
+void padx_trig_config(int on)
+{
+    if (on && !s_trig_done) {
+        s_trig_done = CreateEventA(NULL, TRUE, FALSE, NULL);
+        atexit(padx_trig_atexit);
+    }
+    s_cfg_trig = on ? 1 : 0;
+}
 static HANDLE s_thread = NULL, s_ready = NULL;
 
 static int padx_class_of(SDL_Gamepad* gp, unsigned short vid)

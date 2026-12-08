@@ -197,6 +197,10 @@ extern volatile int g_ps3_host_paused;   /* sys_ppu_thread.c: PC menu / focus pa
 volatile long g_port_audio_focus_gen = 0;
 /* PC port: master volume in percent (-1 = not read yet) and mono downmix (see audio_mix_one_block) */
 static volatile int g_port_volume_pct = -1, g_port_audio_mono = 0;
+/* PORT_AUDIO_FULL_RANGE (remaster): -1 = not read yet; the F10 extras menu switches it live */
+static volatile int s_audio_full_range = -1;
+void cellaudio_set_full_range(int on) { s_audio_full_range = on ? 1 : 0; }
+
 void cellaudio_set_pc_mix(int volume_pct, int mono)
 {
     if (g_port_volume_pct < 0 && volume_pct < 0) {   /* mono alone: read the start-up volume first (the mixer would overwrite mono) */
@@ -1326,8 +1330,8 @@ static void audio_mix_one_block(void)
      * 7.1 -> stereo fold, whose gains sum to ~3) pump and lose their punch. With this on the whole mix gets a fixed
      * 6 dB of headroom first: quiet and loud parts keep their original distance and the limiter only catches the
      * rare peak that is still too hot. Turn the Windows / amplifier volume up to match. */
-    { static int fr = -1;
-      if (fr < 0) { const char* e = getenv("PORT_AUDIO_FULL_RANGE"); fr = e && *e && *e != '0';
+    { int fr = s_audio_full_range;
+      if (fr < 0) { const char* e = getenv("PORT_AUDIO_FULL_RANGE"); fr = e && *e && *e != '0'; s_audio_full_range = fr;
                     if (fr) fprintf(stderr, "[audio] full dynamic range: fixed -6 dB headroom, limiter as a safety net only%c", 10); }
       if (fr) for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * oc; i++) s_mix_buffer[i] *= 0.5f; }
 

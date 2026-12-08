@@ -153,11 +153,11 @@ static unsigned long long s_gyro_take_ms = 0;
  * of cellPadGetData (SENSOR_X/Y/Z/G) instead of the resting values, so the game's own tilt / shake prompts work
  * on a DualShock 4 / DualSense / Switch Pro / Joy-Con / Steam Deck (SDL3 backend). Scale as on a DualShock 3:
  * 512 = 0, 113 counts per g; the yaw gyro 123 counts per 90 deg/s. */
+static int s_pad_sixaxis = -1;   /* -1 = not read yet; cellpad_set_pad_opt("PAD_SIXAXIS") switches it live */
 static int pad_sixaxis_on(void)
 {
-    static int on = -1;
-    if (on < 0) { const char* e = getenv("PAD_SIXAXIS"); on = e && *e && *e != '0'; }
-    return on;
+    if (s_pad_sixaxis < 0) { const char* e = getenv("PAD_SIXAXIS"); s_pad_sixaxis = e && *e && *e != '0'; }
+    return s_pad_sixaxis;
 }
 static u16 pad_sensor_word(double v)
 {
@@ -1700,6 +1700,8 @@ void cellpad_set_pad_opt(const char* key, const char* v)
     else if (!_stricmp(key, "gyrocal")) { const int was = s_gyro_cal; s_gyro_cal = *v != '0'; if (s_gyro_cal && !was) padx_gyro_recalibrate(); }
     else if (!_stricmp(key, "lightbar")) s_pad_lightbar = *v != '0';
     else if (!_stricmp(key, "nswap")) { s_pad_nswap = (*v && *v != '0'); padx_set_nintendo_swap(s_pad_nswap); }
+    else if (!_stricmp(key, "PAD_SIXAXIS")) s_pad_sixaxis = (*v && *v != '0');
+    else if (!_stricmp(key, "PAD_ADAPTIVE_TRIGGERS")) padx_trig_config(*v && *v != '0');
     pad_gyro_apply_cfg();
 #else
     (void)key; (void)v;
