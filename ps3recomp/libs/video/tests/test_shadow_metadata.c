@@ -21,4 +21,10 @@ int main(void){u8 uc[512]={0};char old[65536],now[65536];rsx_fp_shadow_desc d[16
  rsx_fp_shadow_desc_from_texture(d,0xB0,2,0,1,0x02020000,(3u<<28)|0x204u,0x80000000);CHECK(d[0].wrap_s==4&&d[0].wrap_t==2,"address modes decoded");
  CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,old,sizeof old,&nc)>0&&!strstr(old,".Load("),"exact off keeps the sampler path");
  d[0].exact=1;CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)>0&&strstr(now,".Load(int3(x, y, 0))")&&strstr(now,"return (t < 0 || t >= n) ? -1 : t;")&&strstr(now,"2 * n - 1 - m")&&!strstr(now,"SampleLevel(rsx_samp[0]"),"exact taps use Load with guest address modes");
+ /* border_exact: BORDER on both axes with a border that always passes keeps the old text; otherwise taps compare the border R */
+ d[0].wrap_s=d[0].wrap_t=4;d[0].exact=1;d[0].border_exact=0;CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,old,sizeof old,&nc)>0,"border off");
+ d[0].border_exact=1;d[0].border_r=d[0].func==6?255:d[0].func==3?0:0;
+ if(d[0].func==6||d[0].func==3){CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)>0&&!strcmp(old,now),"lit border keeps old text");}
+ d[0].border_r=128;CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)>0&&strstr(now,"return _rsx_shadow_cmp0(reference, 0.50196")&&!strstr(now,"return (float4)1.0;"),"border R compared, no early lit");
+ d[0].border_r=255;d[0].wrap_t=1;CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)>0&&!strstr(now,"return (float4)1.0;"),"non-border axis: address mode decides outside");
  printf("shadow metadata: %d checks, %d failures\n",checks,failures);return failures?1:0;}

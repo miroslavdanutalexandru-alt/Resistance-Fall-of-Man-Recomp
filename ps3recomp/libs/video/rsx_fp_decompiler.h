@@ -83,6 +83,8 @@ int rsx_fp_decompile(const u8* ucode, u32 max_bytes, u32 ctrl, char* out, u32 ou
  * inserted, 0 for ALWAYS, and -1 if the generated shader could not be
  * patched safely. */
 int rsx_fp_apply_alpha_test_dynamic(char* hlsl, u32 out_size);
+/* float_target != 0: FP16/FP32 colour surface, compare unquantised alpha. */
+int rsx_fp_apply_alpha_test_dynamic_ex(char* hlsl, u32 out_size, int float_target);
 int rsx_fp_apply_alpha_test(char* hlsl, u32 out_size, u32 func, float ref);
 
 /* Decode NV4097_SET_ALPHA_REF for the active surface color format. Ordinary
@@ -144,6 +146,10 @@ typedef struct rsx_fp_shadow_desc {
      * guest's address mode there, instead of SampleLevel through the static
      * WRAP sampler over the whole (possibly larger) depth buffer. */
     u8 wrap_s, wrap_t, exact;
+    /* exact only: border_exact = BORDER taps compare against border_r
+     * (TEXTURE_BORDER_COLOR R byte) and no early "outside = lit" unless that
+     * is what the address modes give anyway. 0 = old text. */
+    u8 border_exact, border_r;
 } rsx_fp_shadow_desc;
 void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
     u32 dimension, u32 cube, u32 mips, u32 filter, u32 address, u32 control0);

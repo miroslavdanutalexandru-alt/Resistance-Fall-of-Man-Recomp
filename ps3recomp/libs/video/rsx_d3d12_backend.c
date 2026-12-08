@@ -396,6 +396,8 @@ typedef struct {
     u32 fp_addr;        /* SET_SHADER_PROGRAM value (guest FP ucode location)   */
     int fp_exp32;       /* SET_SHADER_CONTROL 32-bit-exports bit at draw time   */
     u32 alpha_ctl;      /* alpha test: enable<<16 | (func&0xFF)<<8 | ref */
+    u32 alpha_ref_raw;  /* NV4097_SET_ALPHA_REF as written (half / float on FP targets) */
+    u8  alpha_a2c;      /* alpha_ctl was replaced by the alpha-to-coverage test */
     u32 begin_epoch;    /* SET_BEGIN_END generation, for batch concatenation */
     u32 prim_break;     /* rsx_state.prim_break: no join across a mid-BEGIN/END barrier */
     u32 cull;           /* packed face culling: bit0 enable, bit1 cull FRONT
@@ -492,6 +494,7 @@ typedef struct {
      * pipeline-desc part rides in cmask >> 4, see rsx_ext_state.h). */
     u32   fpx;          /* RSX_FPX_* requested at record time (fog, two-side, flat) */
     u32   bcol[RSX_UNITS];  /* TEXTURE_BORDER_COLOR per unit */
+    u32   shbcol[RSX_UNITS]; /* the same for RSX_SHADOW_BORDER, recorded whatever RSX_BORDER_COLOR says */
     float bfact[4];     /* BLEND_COLOR as a D3D blend factor */
     float dbmin, dbmax; /* depth bounds */
     float zmin, zmax;   /* CLIP_MIN/MAX viewport depth range (0..1 = default) */
@@ -4980,6 +4983,21 @@ static int ext_env(const char* name, int def)
 }
 static int a2c_on(void)          { static int v = -1; if (v < 0) v = ext_env("RSX_A2C", 1); return v; }
 static int clip_planes_on(void)  { static int v = -1; if (v < 0) v = ext_env("RSX_CLIP_PLANES", 1); return v; }
+/* RSX_CLIP_OUTMASK=0: clip with every enabled plane even when the vertex
+ * program's output mask leaves its UC output off (old behaviour). */
+static int clip_outmask_on(void) { static int v = -1; if (v < 0) v = ext_env("RSX_CLIP_OUTMASK", 1); return v; }
+static u32 clip_ctl_eff(const rsx_state* st)
+{
+    if (!clip_planes_on()) return 0u;
+    return clip_outmask_on() ? rsx_clip_ctl_outmask(st->clip_plane_control, st->vertex_attrib_output_mask)
+                             : st->clip_plane_control;
+}
+/* RSX_ALPHA_FLOAT_RT=0: alpha test quantised to 8 bits with an 8-bit ref on
+ * FP16/FP32 colour surfaces too (old behaviour). */
+static int alpha_float_on(void) { static int v = -1; if (v < 0) v = ext_env("RSX_ALPHA_FLOAT_RT", 1); return v; }
+/* RSX_SHADOW_BORDER=0: shadow-map BORDER taps and everything outside the map
+ * count as lit whatever the border colour and address mode (old behaviour). */
+static int shadow_border_on(void) { static int v = -1; if (v < 0) v = ext_env("RSX_SHADOW_BORDER", 1); return v; }
 static int point_sprite_on(void) { static int v = -1; if (v < 0) v = ext_env("RSX_POINT_SPRITE", 1); return v; }
 static int ext_env_cached_two_side(void) { static int v = -1; if (v < 0) v = ext_env("RSX_TWO_SIDE_LIGHT", 1); return v; }
 /* Single-sample targets: coverage from alpha becomes an alpha test at 0.5. */
@@ -4998,7 +5016,7 @@ static u32 vsx_flags(const rsx_state* st)
 {
     u32 f = 0;
     float cf[6];
-    if (clip_planes_on() && rsx_clip_factors(st->clip_plane_control, cf) > 0) f |= RSX_VSX_CLIP;
+    if (rsx_clip_factors(clip_ctl_eff(st), cf) > 0) f |= RSX_VSX_CLIP;
     if (s_vsx_point) f |= RSX_VSX_PSPRITE;
     if (st->two_side_light && ext_env_cached_two_side()) f |= RSX_VSX_BCOL;
     return f;
@@ -5171,6 +5189,7 @@ static void ext_record(D3D12DrawRecord* dr, const rsx_state* st)
     dr->sc_x = dr->sc_y = dr->sc_w = dr->sc_h = 0;
     dr->wo_x = dr->wo_y = 0;
     memset(dr->bcol, 0, sizeof dr->bcol);
+    memset(dr->shbcol, 0, sizeof dr->shbcol);
     if (!st) return;
     u32 x = 0;
     if (mrt_state_on())
@@ -5223,6 +5242,8 @@ static void ext_record(D3D12DrawRecord* dr, const rsx_state* st)
     if (flat_on() && st->shade_model == 0x1D00u) dr->fpx |= RSX_FPX_FLAT;
     if (border_on())
         for (int u = 0; u < RSX_UNITS && u < RSX_MAX_TEXTURES; u++) dr->bcol[u] = st->textures[u].border_color;
+    if (shadow_border_on())
+        for (int u = 0; u < RSX_UNITS && u < RSX_MAX_TEXTURES; u++) dr->shbcol[u] = st->textures[u].border_color;
 }
 static int s_vsm_idx = -1; static u32 s_vsm_gen, s_vsm_start, s_vsm_bytes, s_vsm_vsx;
 static const rsx_state* s_vsm_st;
@@ -6566,9 +6587,22 @@ static u8 s_fp_mirror[16]; static u32 s_fp_mirror_mask;
 static u64 s_fp_fpx;
 static u8 s_fp_bmirror[16];   /* mirror flags of the border units (rsx_sampb applies them, not rsx_sampm) */
 static void fp_set_unnorm_base(const D3D12DrawRecord* dr);
+static int s_fp_at_float;   /* the draw's colour surface is FP16/FP32: unquantised alpha test */
+static int at_float_target(const D3D12DrawRecord* dr)
+{
+    if (!dr || !dr->rt_off || !alpha_float_on()) return 0;
+    const u32 f = dr->rt_fmt & 0x1Fu;
+    return f >= 0x0Bu && f <= 0x0Du;
+}
 static void fp_set_unnorm(const D3D12DrawRecord* dr)
 {
     fp_set_unnorm_base(dr);
+    s_fp_at_float = at_float_target(dr);
+    if (s_fp_at_float) {
+        u32 h = s_fp_unnorm_key ? s_fp_unnorm_key : 2166136261u;
+        h ^= 0xA1F00001u; h *= 16777619u;
+        s_fp_unnorm_key = h | 1u;
+    }
     s_fp_fpx = 0;
     memset(s_fp_bmirror, 0, sizeof s_fp_bmirror);
     if (!dr) return;
@@ -6757,6 +6791,12 @@ static void fp_set_shadow(const D3D12DrawRecord* dr, u32* key)
             if (taps) {
                 *key ^= 0x5E000000u | ((u32)s_fp_shadow[u].wrap_s << 8) | s_fp_shadow[u].wrap_t;
                 *key *= 16777619u;
+                if (shadow_border_on()) {
+                    s_fp_shadow[u].border_exact = 1;
+                    s_fp_shadow[u].border_r = (u8)((dr->shbcol[u] >> 16) & 0xFFu);
+                    *key ^= 0x5F000100u | s_fp_shadow[u].border_r;
+                    *key *= 16777619u;
+                }
             }
         }
     }
@@ -8188,7 +8228,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
      * cards, cut-out fences, decal edges. Applied to every program, driven by
      * the draw's state. RSX_ALPHATEST=0 off. */
     { static int at = -1; if (at < 0) { const char* e = getenv("RSX_ALPHATEST"); at = e ? atoi(e) : 1; }
-      if (at) { int r = rsx_fp_apply_alpha_test_dynamic(hlsl, sizeof hlsl);
+      if (at) { int r = rsx_fp_apply_alpha_test_dynamic_ex(hlsl, sizeof hlsl, s_fp_at_float);
           static int _n = 0; if (r < 0 && PS3_LOG_FIRST(_n, 8))
               fprintf(stderr, "[ALPHATEST] fp=0x%X: could not add the alpha test%c", fp_addr, 10); } }
     /* Debug FP_ONE=<hex fp_addr>: force that program's colour output to
@@ -10247,6 +10287,8 @@ static void vp_record_cb_impl(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
                                    (dr->alpha_ctl >> 8) & 0xFFu, dr->alpha_ctl & 0xFFu); fclose(f); } } }
             ts[16] = (float)((dr->alpha_ctl >> 16) & 1u);
             ts[17] = (float)(dr->alpha_ctl & 0xFFu) / 255.0f;
+            if (at_float_target(dr))   /* the ref as the RSX decodes it for this surface (RPCS3 alpha_ref) */
+                ts[17] = dr->alpha_a2c ? 0.5f : rsx_fp_alpha_ref(dr->alpha_ref_raw, dr->rt_fmt);
             ts[18] = (float)((dr->alpha_ctl >> 8) & 0x07u);
             ts[19] = 0.0f;
         } else {
@@ -10428,7 +10470,7 @@ static void vp_record_cb_impl(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
         if (sx == 0.0f) sx = 0.5f * (float)(st->viewport_w ? st->viewport_w : st->surface_clip_w);
         if (sy == 0.0f) sy = 0.5f * (float)(st->viewport_h ? st->viewport_h : st->surface_clip_h);
         float tail[RSX_VSX_CB_SIZE / 4];
-        rsx_vsx_tail(tail, clip_planes_on() ? st->clip_plane_control : 0u, st->point_size,
+        rsx_vsx_tail(tail, clip_ctl_eff(st), st->point_size,
                      st->point_sprite_control, st->vertex_attrib_output_mask, sx, sy);
         memcpy(dst + RSX_VSX_CB_OFF, tail, sizeof tail);
     }
@@ -16573,7 +16615,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 if (s_d3d.current_rsx_state)
                     dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                                   | ((s_d3d.current_rsx_state->alpha_func & 0xFFu) << 8)
-                                  | (s_d3d.current_rsx_state->alpha_ref & 0xFFu); dr->alpha_ctl = a2c_apply(dr->alpha_ctl);
+                                  | (s_d3d.current_rsx_state->alpha_ref & 0xFFu); { const u32 _a0 = dr->alpha_ctl; dr->alpha_ctl = a2c_apply(_a0); dr->alpha_a2c = dr->alpha_ctl != _a0; dr->alpha_ref_raw = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->alpha_ref : 0u; }
                 for (int _u = 0; _u < RSX_UNITS; _u++) {
                     dr->tex[_u].off = s_d3d.cur_texs[_u].off;
                     dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
@@ -16735,7 +16777,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             if (s_d3d.current_rsx_state)
                 dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                               | ((s_d3d.current_rsx_state->alpha_func & 0xFFu) << 8)
-                              | (s_d3d.current_rsx_state->alpha_ref & 0xFFu); dr->alpha_ctl = a2c_apply(dr->alpha_ctl);
+                              | (s_d3d.current_rsx_state->alpha_ref & 0xFFu); { const u32 _a0 = dr->alpha_ctl; dr->alpha_ctl = a2c_apply(_a0); dr->alpha_a2c = dr->alpha_ctl != _a0; dr->alpha_ref_raw = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->alpha_ref : 0u; }
             for (int _u = 0; _u < RSX_UNITS; _u++) {
                 dr->tex[_u].off = s_d3d.cur_texs[_u].off;
                 dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
@@ -17056,7 +17098,7 @@ make_record:
         if (s_d3d.current_rsx_state)
             dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                           | ((s_d3d.current_rsx_state->alpha_func & 0xFFu) << 8)
-                          | (s_d3d.current_rsx_state->alpha_ref & 0xFFu); dr->alpha_ctl = a2c_apply(dr->alpha_ctl);
+                          | (s_d3d.current_rsx_state->alpha_ref & 0xFFu); { const u32 _a0 = dr->alpha_ctl; dr->alpha_ctl = a2c_apply(_a0); dr->alpha_a2c = dr->alpha_ctl != _a0; dr->alpha_ref_raw = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->alpha_ref : 0u; }
         for (int _u = 0; _u < RSX_UNITS; _u++) {
             dr->tex[_u].off = s_d3d.cur_texs[_u].off;
             dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
