@@ -1,4 +1,4 @@
-Colour grading LUTs (launcher: Display > Picture > Colour grading (LUT)).
+Colour grading LUTs (launcher: Graphics > PC remaster > Colour grading (LUT)).
 
 original.cube  identity LUT = the original PS3 look; the template for your own.
 custom.cube    yours (pick "Custom"). Any 3D .cube (LUT_3D_SIZE 2..64, domain 0..1) works;
