@@ -136,10 +136,10 @@ static u32 s_fsr_rec_frame = 1;           /* FIFO thread: presented frames */
 
 /* ---- jitter: Halton(2,3), 8 phases at 1x (FSR's own sequence length) ---- */
 static float fsr_halton(u32 i, u32 b) { float f = 1.0f, r = 0.0f; while (i) { f /= (float)b; r += f * (float)(i % b); i /= b; } return r; }
-/* v184 diag: Home cycles 0 normal / 1 no auto-exposure / 2 no jitter /
- * 3 FSR bypassed (no jitter, no FSR) -- live A/B for the flicker. */
+/* v184 diag: Home cycles 0 normal / 1 auto-exposure toggled (vs RSX_FSR_AUTOEXP) /
+ * 2 no jitter / 3 FSR bypassed (no jitter, no FSR) -- live A/B for the flicker. */
 static volatile int s_fsr_ab;
-static int s_fsr_ab_ctx;   /* auto-exposure state the context was made with */
+static int s_fsr_ab_ctx;   /* Home mode 1 state the context was made with */
 /* UPSCALER_ARTIFACTS F4: the view camera's real near / far / vertical FOV,
  * published by the camera setter hook (stubs.cpp rfom_cam_capture). FSR uses
  * them for depth-based disocclusion and reprojection tolerance; the 0.1 / 1000
@@ -2110,14 +2110,16 @@ static int fsr_ensure(u32 w, u32 h, DXGI_FORMAT colour_fmt)
     cd.header.pNext = &be.header;
     cd.maxRenderSize.width = w; cd.maxRenderSize.height = h;
     cd.maxUpscaleSize.width = w; cd.maxUpscaleSize.height = h;
-    /* v165c: auto exposure (AMD's recommendation; without an exposure input the
-     * first build came out black). Debug checking only with RSX_FSR_DEBUG=1. */
-    /* UPSCALER_ARTIFACTS F10: on LDR sRGB input auto-exposure can pump on
-     * flashes. RSX_FSR_AUTOEXP=0 makes Home mode 1 (exposure 1) permanent;
-     * default stays on until mode 1 is confirmed not to come out black. */
-    { static int ae = -1; if (ae < 0) { const char* e = getenv("RSX_FSR_AUTOEXP"); ae = (e && e[0] == '0') ? 0 : 1;
-                                        if (!ae && s_fsr_ab == 0) s_fsr_ab = 1; } }
-    cd.flags = s_fsr_ab == 1 ? 0u : FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+    /* RSX_FSR_AUTOEXP (default 0): the colour is 8-bit LDR, so FSR gets exposure 1
+     * (preExposure 1, no exposure resource: FSR's default exposure texture reads 0,
+     * which its shaders treat as 1), as DLSS (InPreExposure 1) and the R2/R3 FSR
+     * paths do. Auto-exposure re-weighted the history as a bright sky changed
+     * frame to frame (FSR-only sky ghosting). 1 = the old auto-exposure.
+     * Home mode 1 flips it for an A/B. Debug checking only with RSX_FSR_DEBUG=1. */
+    { static int ae = -1;
+      if (ae < 0) { const char* e = getenv("RSX_FSR_AUTOEXP"); ae = (e && atoi(e) > 0) ? 1 : 0;
+                    fprintf(stderr, "[FSR] exposure: %s%c", ae ? "auto (RSX_FSR_AUTOEXP=1)" : "1.0 (LDR input; RSX_FSR_AUTOEXP=1 = auto)", 10); }
+      cd.flags = (ae != (s_fsr_ab == 1)) ? FFX_UPSCALE_ENABLE_AUTO_EXPOSURE : 0u; }
     s_fsr_ab_ctx = s_fsr_ab == 1;
     { const char* e = getenv("RSX_FSR_LINEAR"); if (!(e && atoi(e))) cd.flags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE; }
     { const char* e = getenv("RSX_FSR_DEBUG"); if (e && atoi(e)) cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING; }
@@ -3369,7 +3371,7 @@ static void fsr_dispatch(void)
     { static int hw = 0; const int hd = rsx_debug_keys() && (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;   /* PORT_DEBUG_KEYS=1 */
       if (hd && !hw) {
           s_fsr_ab = (s_fsr_ab + 1) % 6;
-          static const char* nm[6] = { "normal", "no auto-exposure", "no jitter", "FSR off (bypass)", "no jitter + no motion data", "draw-id debug (F12)" };
+          static const char* nm[6] = { "normal", "auto-exposure toggled", "no jitter", "FSR off (bypass)", "no jitter + no motion data", "draw-id debug (F12)" };
           fprintf(stderr, "[FSR] Home: mode %d = %s%c", s_fsr_ab, nm[s_fsr_ab], 10);
       }
       hw = hd;

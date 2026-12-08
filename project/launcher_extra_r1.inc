@@ -226,6 +226,11 @@ static void lx_register()
            "the PS3. All shaders compile once more after the "
            "update. Off: the old check.",
            "RSX_FP_FINITE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_fsrexp", "FSR: fixed exposure (sky ghosting fix)",
+           "AMD FSR gets the picture's brightness as it is (exposure 1), like DLSS and the Resistance 2 / 3 ports. "
+           "Before, FSR's automatic exposure re-weighted its history as a bright sky changed from frame to frame, "
+           "which can leave ghosts on the sky. Only affects FSR. Off: the old automatic exposure.",
+           "RSX_FSR_AUTOEXP", { {"On", "0"}, {"Off", "1"} });
     lx_add(6, "t_rtvtxskip", "Water stray-triangle fix (experimental)",
            "Skips draws that would read geometry the PS3 GPU had rendered but the PC never copied back; these cause the "
            "stray triangles on far-off water. Experimental: if it is the cause, the triangles vanish, but a real object "
