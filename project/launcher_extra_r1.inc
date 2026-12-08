@@ -1431,9 +1431,22 @@ static void lx_seed_export()
     if (ok) ShellExecuteA(g_hw, "open", "explorer.exe", ("/select,\"" + out + "\"").c_str(), NULL, SW_SHOWNORMAL);
 }
 
+// Saves & tools > Verify game files (remaster, item 21): tools\\verify_gamefiles.ps1 checks the game files folder
+// against tools\\gamefiles_sha256.txt (SHA-256 and size of every file of a known-good dump). Read-only, in its own
+// console window (it takes minutes); nothing is changed or uploaded.
+static void lx_verify_gamefiles()
+{
+    std::string cl = "cmd.exe /c \"title Verify game files & powershell -NoProfile -ExecutionPolicy Bypass -File \"" +
+                     path_of("tools\\verify_gamefiles.ps1") + "\" -GameFiles \"" + gf_dir() + "\" & echo. & pause\"";
+    STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi = {};
+    if (CreateProcessA(NULL, &cl[0], NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    } else MessageBoxA(g_hw, "Could not start PowerShell to check the game files.", "Verify game files", MB_ICONERROR);
+}
+
 enum { BT_X_BACKUP = 100, BT_X_OPEN_SAVES, BT_X_OPEN_BACKUPS, BT_X_BENCH, BT_X_BENCH_LOGS, BT_X_RESTORE, BT_X_DELETE,
        BT_X_IMPORT, BT_X_MOD_UP, BT_X_MOD_DOWN, BT_X_MOD_TOGGLE, BT_X_OPEN_MODS, BT_X_HDUI_MAKE, BT_X_HDUI_REMOVE,
-       BT_X_GF_PICK, BT_X_GF_DEFAULT, BT_X_GF_OPEN, BT_X_ONLINE_TXT, BT_X_HOSTS_TXT, BT_X_SEED_EXPORT };
+       BT_X_GF_PICK, BT_X_GF_DEFAULT, BT_X_GF_OPEN, BT_X_ONLINE_TXT, BT_X_HOSTS_TXT, BT_X_SEED_EXPORT, BT_X_GF_VERIFY };
 
 static void lx_online_controls(float x, float& y, float w)
 {
@@ -1554,6 +1567,8 @@ static void lx_layout_tools(float x, float& y, float w)
         gd.title = "Use default"; gd.help = "Back to gamefiles in the game folder."; gd.disabled = g_gamefiles.empty();
         Widget& go = add(W_BUTTON, RectF(x + SF(364), y, SF(150), SF(38)), BT_X_GF_OPEN);
         go.title = "Open folder"; go.help = "Opens the game files folder in Explorer.";
+        Widget& gv = add(W_BUTTON, RectF(x + SF(526), y, SF(180), SF(38)), BT_X_GF_VERIFY);
+        gv.title = "Verify game files"; gv.help = "Checks every file of your copy against a known-good dump (SHA-256; a few minutes, in its own window) and lists missing or damaged files. Read-only.";
         y += SF(56);
     }
     deco(D_H2, RectF(x, y, w, SF(22)), "SHADER PIPELINES"); y += SF(30);
@@ -1635,6 +1650,8 @@ static bool lx_click(int id, int sub)
         lx_gf_pick();
     } else if (id == BT_X_GF_DEFAULT) {
         lx_gf_default();
+    } else if (id == BT_X_GF_VERIFY) {
+        lx_verify_gamefiles();
     } else if (id == BT_X_GF_OPEN) {
         ShellExecuteA(g_hw, "open", gf_dir().c_str(), NULL, NULL, SW_SHOWNORMAL);
     } else if (id == BT_X_BENCH) {
