@@ -519,9 +519,8 @@ typedef struct {
     u64                   last;        /* v126: record-order stamp of its last use as a target */
     u64                   clast;       /* v189: stamp of its last COLOUR write (draw with cmask, colour clear) */
     float                 sc;          /* render scale of the resource (surf_pass_scale) */
-    u64                   slast;       /* R1_RT_READSTAMP: s_rt_clock when last SAMPLED (off_rt_note_reads) */
+    u64                   slast;       /* R1_RT_READSTAMP: s_rt_clock when last sampled (off_rt_note_reads) */
     u32                   rb;          /* ...and the batch (s_submit_no + 1) that sampled it */
-    int                   rsd;         /* sampled since its last colour write (anomaly log on retire) */
 } OffRT;
 #define MAX_OFF_RTS  256 /* v171: 64 -> 256. York packs dozens of small shadow maps per frame at changing offsets and sizes; with 64 slots ~26 surfaces a frame were destroyed and re-created (30-40 fps). Slots must stay < 256: tex_rt packs them as 0x1000|slot etc. and unpacks with & 0xFF. Was: demosaic: 6-surface chain x2; Fall of Man: ~20 shadow/FX surfaces a frame, plus their size variants (v126: 48 -> 64) */
 /* RSX_SURF_INDEX (default 1; 0 = the old full scans; 2 = run both and log any
@@ -10822,54 +10821,36 @@ static inline int off_rt_hot(const OffRT* q, u32 cur_batch)
 {
     return rt_readstamp_on() && q->rb && q->rb + 1u >= cur_batch;
 }
+/* Pin only the variant(s) a read of `off` resolves to: the texture bind and the NV3089 replay take
+ * off_rt_find (latest target) and, for colour, off_rt_find_col (latest colour write). Older same-offset
+ * variants (a surface re-created at another size) are never sampled again and stay retargetable,
+ * like RPCS3's invalidated surfaces. Both lookups use s_rt_ix. */
 static void off_rt_mark_read(u32 off, u32 cur_batch)
 {
     if (!off || !rt_bloom_has(off)) return;
-    for (int i = 0; i < MAX_OFF_RTS; i++) {   /* every variant: any of them may be the one a bind resolves to */
-        OffRT* q = &s_d3d.off_rt[i];
-        if (q->res && q->off == off) { q->slast = s_rt_clock; q->rb = cur_batch; q->rsd = 1; }
-    }
+    const int a = off_rt_find(off), c = off_rt_find_col(off);
+    if (a >= 0) { s_d3d.off_rt[a].slast = s_rt_clock; s_d3d.off_rt[a].rb = cur_batch; }
+    if (c >= 0) { s_d3d.off_rt[c].slast = s_rt_clock; s_d3d.off_rt[c].rb = cur_batch; }
 }
-static void off_rt_mark_written(u32 off)
-{
-    if (!off || !rt_bloom_has(off)) return;
-    for (int i = 0; i < MAX_OFF_RTS; i++)
-        if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off) s_d3d.off_rt[i].rsd = 0;
-}
-/* Render-to-texture pre-pass: every surface this batch samples (texture units the program reads, NV3089
- * sources), in record order; a colour write clears the read-since-write mark. */
 static u32 fp_used_units(u32 fp_addr);
+/* Render-to-texture pre-pass (R1_RT_READSTAMP only): every surface this batch samples (texture units
+ * the program reads, NV3089 sources). */
 static void off_rt_note_reads(const D3D12DrawRecord* draws, u32 n)
 {
     const u32 cur_batch = s_submit_no + 1u;
     for (u32 d = 0; d < n; d++) {
         const D3D12DrawRecord* dr = &draws[d];
         if (dr->is_blit) { off_rt_mark_read(dr->bl_src, cur_batch); continue; }
-        if (!dr->is_vp) continue;
-        if (!dr->is_clear && dr->fp_addr) {
-            const u32 um = fp_used_units(dr->fp_addr);
-            for (int u = 0; u < RSX_UNITS; u++)
-                if ((um & (1u << u)) && dr->tex[u].set) off_rt_mark_read(dr->tex[u].raw, cur_batch);
-        }
-        if (dr->is_clear ? (dr->clear_mask & 0xF0u) : (dr->cmask & 0xFu)) {
-            off_rt_mark_written(dr->rt_off);
-            for (int m = 0; m < 3; m++) off_rt_mark_written(dr->rt_mrt[m]);
-        }
+        if (!dr->is_vp || dr->is_clear || !dr->fp_addr) continue;
+        const u32 um = fp_used_units(dr->fp_addr);
+        for (int u = 0; u < RSX_UNITS; u++)
+            if ((um & (1u << u)) && dr->tex[u].set) off_rt_mark_read(dr->tex[u].raw, cur_batch);
     }
 }
-/* Anomaly only: a slot sampled since its last colour write is being retired or retargeted, so a later
- * read of its address gets guest memory instead of its pixels. Logged once. */
-static void off_rt_retire_note(int slot, const char* how)
+/* A slot that is retired or retargeted starts with no read history. */
+static inline void off_rt_clear_read(int slot)
 {
-    OffRT* q = &s_d3d.off_rt[slot];
-    if (q->rsd) {
-        static int n = 0;
-        if (!n++)
-            fprintf(stderr, "[RTREAD] %s render target slot %d (0x%08X %ux%u dxgi %u) that was sampled since its last draw; "
-                            "a later read of it gets guest memory, not its pixels (pool full, R1_RT_READSTAMP=%d)%c",
-                    how, slot, q->off, q->w, q->h, q->dxgi, rt_readstamp_on(), 10);
-    }
-    q->rsd = 0; q->slast = 0; q->rb = 0;
+    s_d3d.off_rt[slot].slast = 0; s_d3d.off_rt[slot].rb = 0;
 }
 
 /* Ensure an RT resource exists for this surface; (re)creates the RTV at
@@ -10936,7 +10917,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, float sc)
             }
             if (same >= 0) {
                 OffRT* q = &s_d3d.off_rt[same];
-                off_rt_retire_note(same, "retargeted");
+                off_rt_clear_read(same);
                 if (q->off != off) cp_rt_retire(q->off);
                 s_cp_rt_reuse++;
                 q->off = off; q->used = 1; q->last = 0; q->clast = 0; rt_slot_index(same, off);
@@ -10953,7 +10934,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, float sc)
                 for (int i = 0; i < MAX_OFF_RTS; i++)
                     if (!s_d3d.off_rt[i].used && (slot < 0 || s_d3d.off_rt[i].last < s_d3d.off_rt[slot].last)) slot = i;
             if (slot < 0) return -1;
-            off_rt_retire_note(slot, "retired");
+            off_rt_clear_read(slot);
             cp_rt_retire(s_d3d.off_rt[slot].off); s_cp_rt_evict++;
             grave_defer(s_d3d.off_rt[slot].res); s_d3d.off_rt[slot].res = NULL;
             if (s_d3d.off_rt[slot].up) { grave_defer(s_d3d.off_rt[slot].up); s_d3d.off_rt[slot].up = NULL; }
@@ -10983,7 +10964,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, float sc)
                 for (int i = 0; i < MAX_OFF_RTS; i++)
                     if (!s_d3d.off_rt[i].used) { slot = i; break; }
             if (slot < 0) return -1;
-            off_rt_retire_note(slot, "retired");
+            off_rt_clear_read(slot);
             cp_rt_retire(s_d3d.off_rt[slot].off); s_cp_rt_evict++;
             wait_for_gpu();   /* same hazard as above: the frame may still use it */
             if (s_srvc_tab.live) rsx_nh_srvc_invalidate(&s_srvc_tab, s_d3d.off_rt[slot].res);
@@ -13615,7 +13596,7 @@ static void render_frame_impl(void)
     for (int _i = 0; _i < MAX_OFF_RTS; _i++) s_d3d.off_rt[_i].used = 0;
     rt_bloom_rebuild();   /* v189 */
     zt_ix_rebuild();
-    off_rt_note_reads(T_DRAWS, T_DRAWCNT < MAX_DRAWS ? T_DRAWCNT : MAX_DRAWS);   /* R1_RT_READSTAMP */
+    if (rt_readstamp_on()) off_rt_note_reads(T_DRAWS, T_DRAWCNT < MAX_DRAWS ? T_DRAWCNT : MAX_DRAWS);
     /* RFOM_SHADOW_SCALE: before any surface of this frame is resolved, pin the
      * surfaces a WPOS-reading program draws into (see aux_scale). */
     if (aux_scale() != rs_scale())
