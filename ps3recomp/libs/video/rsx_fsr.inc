@@ -1545,6 +1545,29 @@ static ID3D12RootSignature* s_mv_rs; static ID3DBlob* s_mv_ps; static ID3DBlob* 
 static int s_fsr_slot = -1;          /* off_rt slot of the frame's jittered scene */
 static u32 s_fsr_frame_r;            /* record frame number of the scene being built */
 static int s_fsr_mv_started, s_fsr_done;
+/* RSX_LOD_BIAS_SCENE=1 (default): the upscaler's negative texture LOD bias only for the draws that
+ * render at the reduced scale (scene draws before this frame's FSR/DLSS/XeSS pass, the same test as the
+ * viewport reduction). HUD, post-processing, shadow and other targets, and the scene after the upscaler,
+ * render at the output resolution, so the bias only made their mipmapped textures one mip too sharp
+ * (R2/R3 scope the bias to the scene the same way). A bias set by hand (RSX_LOD_BIAS /
+ * PORT_UPSCALE_LOD_BIAS = a number) still applies everywhere. 0 = every guest sampler (old). */
+static float fsr_draw_lod_bias(const D3D12DrawRecord* dr, float bias)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("RSX_LOD_BIAS_SCENE");
+        on = (e && *e) ? (atoi(e) > 0) : 1;
+        if (on) {
+            const pdq_lod_cfg c = pdq_lod_parse(getenv("PORT_UPSCALE_LOD_BIAS"));
+            const char* b = getenv("RSX_LOD_BIAS");
+            if (c.mode == PDQ_LOD_FIXED || (c.mode == PDQ_LOD_UNSET && b && *b && _stricmp(b, "auto"))) on = 0;
+        }
+    }
+    if (!on || bias >= 0.0f) return bias;
+    const int reduced = dr && dr->fsr_up > 0.0f && dr->fsr_up < 1.0f && fsr_mode() &&
+                        !(s_fsr_done && dr->fsr_frame == s_fsr_frame_r);
+    return reduced ? bias : 0.0f;
+}
 static u32 s_fsr_last_frame;         /* last frame dispatched (reset on discontinuity) */
 static u32 s_fsr_cnt[MAX_OFF_RTS];   /* scene pick: display-sized draws per slot this frame */
 static LARGE_INTEGER s_fsr_t_last;

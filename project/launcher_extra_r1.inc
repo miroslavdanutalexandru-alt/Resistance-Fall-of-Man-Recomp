@@ -411,6 +411,12 @@ static void lx_register()
            "stores them, as in RPCS3. Before, faces 2 to 6 of the larger compressed kind were read from the wrong "
            "place. Off: the old face positions.",
            "RSX_CUBE_FACE_EXACT", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_lodscene", "Sharper textures only in the upscaled scene",
+           "Accuracy fix for DLSS / FSR / XeSS below native. The upscaler's texture sharpening (negative LOD bias) "
+           "is only applied to the 3D scene drawn at the lower render resolution. The HUD, menus, post-processing "
+           "and shadows are drawn at full resolution and now use the game's own texture detail, as in Resistance 2 "
+           "and 3. A texture sharpness you set by hand still applies everywhere. Off: every texture gets the bias (old).",
+           "RSX_LOD_BIAS_SCENE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_sampaddr", "Game's texture edge modes",
            "Accuracy fix. Textures repeat, mirror or stop at their edges the way the game asks, as on the PS3 "
            "and in RPCS3. Off: textures repeat unless the port's own edge fixes apply (old).",
