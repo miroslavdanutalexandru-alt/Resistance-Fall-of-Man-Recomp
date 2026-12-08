@@ -2117,8 +2117,7 @@ static int fsr_ensure(u32 w, u32 h, DXGI_FORMAT colour_fmt)
      * frame to frame (FSR-only sky ghosting). 1 = the old auto-exposure.
      * Home mode 1 flips it for an A/B. Debug checking only with RSX_FSR_DEBUG=1. */
     { static int ae = -1;
-      if (ae < 0) { const char* e = getenv("RSX_FSR_AUTOEXP"); ae = (e && atoi(e) > 0) ? 1 : 0;
-                    fprintf(stderr, "[FSR] exposure: %s%c", ae ? "auto (RSX_FSR_AUTOEXP=1)" : "1.0 (LDR input; RSX_FSR_AUTOEXP=1 = auto)", 10); }
+      if (ae < 0) { const char* e = getenv("RSX_FSR_AUTOEXP"); ae = (e && atoi(e) > 0) ? 1 : 0; }
       cd.flags = (ae != (s_fsr_ab == 1)) ? FFX_UPSCALE_ENABLE_AUTO_EXPOSURE : 0u; }
     s_fsr_ab_ctx = s_fsr_ab == 1;
     { const char* e = getenv("RSX_FSR_LINEAR"); if (!(e && atoi(e))) cd.flags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE; }
