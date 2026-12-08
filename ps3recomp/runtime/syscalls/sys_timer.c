@@ -389,6 +389,14 @@ int64_t sys_time_get_current_time(ppu_context* ctx)
 
     uint64_t sec, nsec;
 
+    { extern int port_bench_fixed_clock(void); extern unsigned long long port_bench_elapsed_usec(void);
+      if (port_bench_fixed_clock()) {   /* cellRtc.c: a scripted benchmark with the fixed clock on */
+          const unsigned long long us = 1000000000ULL + port_bench_elapsed_usec();
+          if (sec_addr) write_be64(sec_addr, us / 1000000ULL);
+          if (nsec_addr) write_be64(nsec_addr, (us % 1000000ULL) * 1000ULL);
+          return CELL_OK;
+      } }
+
 #ifdef _WIN32
     ensure_qpc_init();
     LARGE_INTEGER now;

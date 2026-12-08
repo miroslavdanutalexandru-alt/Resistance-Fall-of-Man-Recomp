@@ -704,6 +704,12 @@ static void lx_register()
            "fps, 1% / 0.1% low, stutters) and a CSV with every frame time, and the summary shows on the Saves & tools "
            "page. F11 is free unless you bound it in controls.txt.", "RFOM_BENCH_KEY",
            { {"F11", ""}, {"F6", "F6"}, {"F5", "F5"}, {"Off", "off"} });
+    lx_add(0, "benchclock", "Benchmark fixed clock",
+           "Remaster option for comparing builds, off by default; only used by Saves & tools > Run benchmark, never in normal play. The date and wall clock the game reads start at the same moment in every benchmark run, so anything the game seeds from the date repeats. Not fully repeatable: the game's threads still run at PC speed, so particles and enemies can differ a little (tools\\bench_compare.ps1 allows for that).", "PORT_BENCH_FIXED_CLOCK",
+           { {"Off", ""}, {"On", "1"} });
+    lx_add(0, "benchwarm", "Benchmark warm-up",
+           "Seconds at the start of the measured part of a benchmark that are not counted in the average and lows (the level streaming in and frame generation settling after the load). All frames stay in the CSV.", "RFOM_BENCH_WARMUP",
+           { {"5 s", ""}, {"0 s", "0"}, {"10 s", "10"}, {"20 s", "20"} });
     lx_add(0, "winremember", "Remember window position",
            "Windowed mode: the game reopens where you last left its window (and at that size), while the window "
            "size and monitor settings stay the same and the spot is still on a screen (window_pos.txt). Off: centred.",

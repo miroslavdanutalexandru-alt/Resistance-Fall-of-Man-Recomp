@@ -1430,6 +1430,10 @@ static volatile long s_app_active = 1;
 static volatile long s_quit_req = 0;       /* 1 = ask, 2 = quit now */
 static volatile long s_quit_prompt = 0;    /* the prompt is up (the game is paused) */
 static volatile long s_shot_req = 0;
+/* the scripted benchmark (rfom_pcextra.cpp): this frame to the given PNG, without the toast */
+static wchar_t s_shot_bench[MAX_PATH]; static volatile long s_shot_bench_on = 0;
+void port_bench_shot(const wchar_t* path)
+{ wcsncpy_s(s_shot_bench, MAX_PATH, path, _TRUNCATE); InterlockedExchange(&s_shot_bench_on, 1); InterlockedExchange(&s_shot_req, 1); }
 static volatile long s_quitting = 0;       /* never pause again: a save may need to finish */
 extern volatile long g_ps3_audio_mute_rt;  /* cellAudio.c */
 extern volatile long g_ps3_savedata_busy;  /* cellSaveData.c */
@@ -1644,7 +1648,7 @@ static int pc_monitors(RECT* out, int max)
     return m.n;
 }
 
-typedef struct { u8* px; u32 w, h, pitch, fmt; } PcShot;
+typedef struct { u8* px; u32 w, h, pitch, fmt; wchar_t bench[MAX_PATH]; } PcShot;
 static float pc_half(u16 h)
 {
     const u32 s = (u32)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
@@ -1694,6 +1698,7 @@ static DWORD WINAPI pc_shot_thread(LPVOID arg)
     wchar_t path[MAX_PATH];
     _snwprintf(path, MAX_PATH, L"screenshots\\RFOM_%04u%02u%02u_%02u%02u%02u_%03u.png",
                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    if (s->bench[0]) wcscpy_s(path, MAX_PATH, s->bench);
     /* RGBA -> BGR rows for the PNG encoder */
     const u32 stride = s->w * 3;
     u8* bgr = (u8*)malloc((size_t)stride * s->h);
@@ -1728,7 +1733,7 @@ static DWORD WINAPI pc_shot_thread(LPVOID arg)
         free(bgr);
     }
     fprintf(stderr, ok ? "[screenshot] saved %ls (%ux%u)%c" : "[screenshot] FAILED writing %ls (%ux%u)%c", path, s->w, s->h, 10);
-    { extern void rfpf_toast(const char* title, const char* text, char badge);   /* project/rfom_pcfeat.cpp */
+    if (!s->bench[0]) { extern void rfpf_toast(const char* title, const char* text, char badge);   /* project/rfom_pcfeat.cpp */
       char t[MAX_PATH + 16]; snprintf(t, sizeof t, "%ls (%ux%u)", path, s->w, s->h);
       rfpf_toast(ok ? "Screenshot saved" : "Screenshot FAILED", t, 0); }
     free(s->px); free(s);
@@ -3219,7 +3224,8 @@ static void present_blit(int vs)
         if (ps && SUCCEEDED(shot_buf->lpVtbl->Map(shot_buf, 0, &rr, &p)) && p) {
             ps->px = (u8*)malloc((size_t)pitch * h);
             if (ps->px) { memcpy(ps->px, (u8*)p + shot_fp.Offset, (size_t)pitch * h);
-                          ps->w = w; ps->h = h; ps->pitch = pitch; ps->fmt = (u32)s_sc_fmt; }
+                          ps->w = w; ps->h = h; ps->pitch = pitch; ps->fmt = (u32)s_sc_fmt;
+                          if (InterlockedExchange(&s_shot_bench_on, 0)) wcscpy_s(ps->bench, MAX_PATH, s_shot_bench); }
             D3D12_RANGE wr0 = { 0, 0 }; shot_buf->lpVtbl->Unmap(shot_buf, 0, &wr0);
         }
         HANDLE th = (ps && ps->px) ? CreateThread(NULL, 0, pc_shot_thread, ps, 0, NULL) : NULL;

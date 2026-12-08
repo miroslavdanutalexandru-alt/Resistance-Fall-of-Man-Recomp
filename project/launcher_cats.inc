@@ -36,7 +36,7 @@ static const CatGroup g_cat[] = {
     { P_AUDIO,    "IN THE BACKGROUND",            "background", nullptr },
     { P_UI,       "NOTIFICATIONS",                "trophytoast trophystyle", nullptr },
     { P_UI,       "MOVIES",                       "cutscene_skip cutscene_skip_all skiphint", nullptr },
-    { P_UI,       "OVERLAYS",                     "overlay overlay_pos ovgraph uiscale benchkey", nullptr },
+    { P_UI,       "OVERLAYS",                     "overlay overlay_pos ovgraph uiscale benchkey benchclock benchwarm", nullptr },
     { P_UI,       "PHOTO MODE AND DISCORD",       "photo discord", nullptr },
     { P_ADVANCED, "TESTING (NEW FIXES)",          "t_surfindex t_spinrelax t_wccopycb t_srvcache t_shadowtaps t_fpfinite hudfix t_hudedges t_scriptwalk t_scriptturn t_aimassistrestore t_kbmdrivefix t_dualpistolrmb t_dualpistolslot t_audiospu t_pmstub t_fghudlost t_fgcamskin t_fgvmcam "
                                                   "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude t_blitwait t_statspause t_fsprefetch t_icallcache t_fpprec t_vtxexact t_texexact t_texwatch t_cubeface t_sampaddr t_fmadds_fused t_fmas_exact t_farith_exact t_vmx_nj t_vexplog t_spu_xfloat t_shaderrec cheat_unlock",

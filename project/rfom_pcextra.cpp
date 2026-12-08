@@ -438,12 +438,51 @@ static int cap_start(int kind)
     return 1;
 }
 /* logs\bench\<P>_bench_<date>.txt (summary, read by the launcher), .csv (every frame) and a row in bench_history.csv */
+/* Remaster (item 19): a scripted run also writes a run folder logs\bench\<P>_bench_<date>\ with frames.csv,
+ * summary.txt and shot_<s>s.png taken BENCH_SHOTS seconds into the measurement (default 10,30,50; "off" = none),
+ * which tools\bench_compare.ps1 compares between two builds. Only in a scripted benchmark (BENCH=1). */
+static std::string s_bench_dir;
+static std::vector<double> s_bench_shots;
+static size_t s_bench_shot_i = 0;
+extern "C" void port_bench_shot(const wchar_t* path);   /* the screenshot code: this frame to that PNG */
+static void bench_run_begin(void)
+{
+    SYSTEMTIME t; GetLocalTime(&t);
+    char d[MAX_PATH]; snprintf(d, sizeof d, "logs\\bench\\%s_bench_%04u%02u%02u_%02u%02u%02u", PCX_PREFIX,
+                               t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    CreateDirectoryA("logs", NULL); CreateDirectoryA("logs\\bench", NULL);
+    s_bench_dir = CreateDirectoryA(d, NULL) || GetLastError() == ERROR_ALREADY_EXISTS ? d : "";
+    s_bench_shots.clear(); s_bench_shot_i = 0;
+    const std::string v = envs("BENCH_SHOTS", "10,30,50");
+    if (_stricmp(v.c_str(), "off") != 0)
+        for (size_t i = 0; i < v.size();) {
+            size_t c = v.find(',', i); if (c == std::string::npos) c = v.size();
+            const double at = atof(v.substr(i, c - i).c_str());
+            if (at > 0 && at < s_bench_secs) s_bench_shots.push_back(at);
+            i = c + 1;
+        }
+    std::sort(s_bench_shots.begin(), s_bench_shots.end());
+    LOG("benchmark: run folder %s, %zu screenshots", s_bench_dir.c_str(), s_bench_shots.size());
+}
+static void bench_shot_tick(void)
+{
+    if (s_bench_dir.empty() || s_bench_shot_i >= s_bench_shots.size() || now_s() - s_bench_m0 < s_bench_shots[s_bench_shot_i]) return;
+    const double at = s_bench_shots[s_bench_shot_i++];
+    wchar_t cwd[MAX_PATH], p[MAX_PATH];
+    GetCurrentDirectoryW(MAX_PATH, cwd);
+    swprintf_s(p, L"%s\\%hs\\shot_%.0fs.png", cwd, s_bench_dir.c_str(), at);
+    port_bench_shot(p);
+}
 static std::string bench_report(const float* ft, unsigned n, double secs, int kind)
 {
     const double dpf = kind == 1 && s_bench_prof_n ? s_bench_dpf_sum / s_bench_prof_n : 0;
     const double us_draw = kind == 1 && s_bench_prof_n ? s_bench_upd_sum / s_bench_prof_n : 0;
     std::vector<float> scratch(n ? n : 1);
-    PcxBenchStats st; pcx_bench_stats(ft, n, secs, scratch.data(), &st);
+    double warm = kind == 1 ? std::max(0.0, atof(envs("BENCH_WARMUP", "5").c_str())) : 0, warm_ms = 0;
+    unsigned skip = 0;
+    while (warm > 0 && skip < n && warm_ms + ft[skip] <= warm * 1000.0) warm_ms += ft[skip++];
+    if (n - skip < 10) { skip = 0; warm_ms = 0; warm = 0; }   /* too short: keep every frame */
+    PcxBenchStats st; pcx_bench_stats(ft + skip, n - skip, secs - warm_ms / 1000.0, scratch.data(), &st);
     CreateDirectoryA("logs", NULL); CreateDirectoryA("logs\\bench", NULL);
     SYSTEMTIME t; GetLocalTime(&t);
     char base[MAX_PATH]; snprintf(base, sizeof base, "logs\\bench\\%s_bench_%04u%02u%02u_%02u%02u%02u", PCX_PREFIX,
@@ -455,6 +494,7 @@ static std::string bench_report(const float* ft, unsigned n, double secs, int ki
         fprintf(f, "level            %s\n", level_pretty().c_str());
         fprintf(f, "seconds          %.1f\n", st.secs);
         fprintf(f, "frames           %u\n", st.frames);
+        if (kind == 1) fprintf(f, "warm-up s        %.1f (%u frames not counted; BENCH_WARMUP)\n", warm_ms / 1000.0, skip);
         fprintf(f, "avg fps          %.2f\n", st.avg_fps);
         fprintf(f, "1%% low fps       %.2f\n", st.low1_fps);
         fprintf(f, "0.1%% low fps     %.2f\n", st.low01_fps);
@@ -478,6 +518,10 @@ static std::string bench_report(const float* ft, unsigned n, double secs, int ki
         for (unsigned i = 0; i < n; i++) { at += ft[i]; fprintf(f, "%u,%.3f,%.3f\n", i, at, ft[i]); }
         fclose(f);
     }
+    if (kind == 1 && !s_bench_dir.empty()) {
+        CopyFileA(csv.c_str(), (s_bench_dir + "\\frames.csv").c_str(), FALSE);
+        CopyFileA(txt.c_str(), (s_bench_dir + "\\summary.txt").c_str(), FALSE);
+    }
     const bool hdr = GetFileAttributesA("logs\\bench\\bench_history.csv") == INVALID_FILE_ATTRIBUTES;
     if (FILE* h = fopen("logs\\bench\\bench_history.csv", "a")) {
         if (hdr) fprintf(h, "date,game,level,seconds,frames,avg_fps,low1_fps,low01_fps,draws_per_frame,us_per_draw\n");
@@ -500,6 +544,7 @@ static std::string cap_stop_report(void)
 static void bench_tick(HWND game)
 {
     if (!s_bench || s_bench_state == 2) return;
+    if (s_bench_state == 1) bench_shot_tick();
     if (!s_is_level_exe) {                   /* front end: the menu script only */
         const double t = now_s() - s_bench_t0;
         while (s_bench_step < (int)s_bench_steps.size() && t >= s_bench_steps[s_bench_step].at) {
@@ -512,7 +557,7 @@ static void bench_tick(HWND game)
     if (s_bench_state == 0) {
         if (s_first_frame <= 0 || now_s() - s_first_frame < s_bench_settle || s_movie_on) return;
         if (s_cap_on) cap_stop_report();     /* a hotkey capture still running is saved first */
-        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1);
+        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin();
         s_bench_dpf_sum = s_bench_upd_sum = 0; s_bench_prof_n = 0;
         rsx_prof_enable(1);
         LOG("benchmark: measuring for %.0f s", s_bench_secs);
