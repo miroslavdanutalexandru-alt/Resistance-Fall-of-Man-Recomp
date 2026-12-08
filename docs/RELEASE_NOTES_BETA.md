@@ -12,6 +12,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 
+- **Smoother frame rate at 60 fps and below (on by default, *Not yet tested in game*).** With the frame rate set to 60 or lower, the game waited for each picture to reach the screen before starting the next frame, so a late frame dropped the rate in steps (72 to 60, 51, 45). It now queues the picture and carries on, as it already did above 60 fps. Launcher > Advanced > Testing: *Smoother frame rate at 60 fps and below* (Off = old).
 - **Modern aiming for controllers (issue #36, off by default, *Not yet tested in game*).** Launcher > Controls > Controller > *Modern aiming* (also in F9, applies at once; `PORT_PAD_MODERN_AIM=1`). The game turns left/right and up/down separately with a squared response, so pushing the right stick diagonally turns slowly and drifts toward straight lines. With this on the right stick aims radially, like Halo MCC: the view turns in the direction you push, as fast diagonally as straight. *Modern aiming curve* (`PORT_PAD_MODERN_CURVE`: Classic = the game's feel, Linear, 1.5, 3) and *Modern aiming deadzone* (`PORT_PAD_MODERN_DZ`, default 24%) tune it; the outer and anti-deadzone settings still apply. The move stick is unchanged.
 
 ### Graphics accuracy

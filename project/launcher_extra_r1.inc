@@ -315,6 +315,12 @@ static void lx_register()
            "own camera; the port now uses that to recognise every gun and arm piece (before: a guess by distance "
            "from the eye, which missed parts). Off: as before (the distance guess only).",
            "RSX_DLSS_VIEWMODEL_NEAR", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_waitflipfree", "Smoother frame rate at 60 fps and below",
+           "With the frame rate set to 60 or lower, the game's processor waited for each picture to reach the "
+           "screen before it started the next frame, so the frame rate dropped in steps (72 to 60, 51, 45). On: it "
+           "queues the picture and goes on, as it already does above 60 fps; the frame-rate limit still paces the "
+           "game. Original pacing (the game's own) keeps the wait. Off: as before.",
+           "RFOM_WAITFLIP_FREE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_fghudlost", "Frame generation: pause when the HUD vanishes",
            "Ghosting fix for DLSS Frame Generation. When the HUD disappears during a level (scripted moments, death "
            "camera, overlays) and the camera stands completely still, generated frames are paused until the HUD comes "
