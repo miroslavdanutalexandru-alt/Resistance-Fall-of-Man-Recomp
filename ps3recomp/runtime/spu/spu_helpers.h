@@ -1382,23 +1382,35 @@ static inline __attribute__((always_inline)) uint64_t spu__d_out(double d) {
  * fscrwr is not modelled). RPCS3 runs its SPU threads in FE_TOWARDZERO too
  * (SPUThread.cpp cpu_task; its per-slice SetHostRoundingMode is #if 0), so here we follow
  * the hardware, not RPCS3. Each double helper switches MXCSR to round-to-nearest with
- * FTZ|DAZ (denormals as RPCS3's SPU threads: flushed) for its own lanes and restores the
- * caller's MXCSR. The empty asm statements pin the FP ops between the two MXCSR writes.
- * 0 = the thread's mode, as before. */
+ * DAZ for its own lanes and restores the caller's MXCSR. The empty asm statements pin the
+ * FP ops between the two MXCSR writes. 0 = the thread's mode, as before.
+ * PS3_SPU_DP_DENORM (default 1): the SPU forces denormal double OPERANDS to zero (DENORM
+ * flag; spu__d_in does that here) but delivers denormal RESULTS ("implementations might
+ * support denorms only as results", SPU ISA 1.2 section 9.2; frds and fesd likewise), and
+ * RPCS3's precise DFASM/DFMA/FRDS keep them too. The thread's FTZ used to flush them, so
+ * the helpers now clear FTZ as well. 0 = flushed, as before. */
 SPU_GATE int g_spu_dp_nearest = -1;
+SPU_GATE int g_spu_dp_denorm = -1;
 static __attribute__((noinline, cold, unused)) int spu__dp_nearest_init(void) {
     const char* e = getenv("PS3_SPU_DP_NEAREST");
     g_spu_dp_nearest = (e && e[0] == '0') ? 0 : 1;
     return g_spu_dp_nearest;
 }
+static __attribute__((noinline, cold, unused)) int spu__dp_denorm_init(void) {
+    const char* e = getenv("PS3_SPU_DP_DENORM");
+    g_spu_dp_denorm = (e && e[0] == '0') ? 0 : 1;
+    return g_spu_dp_denorm;
+}
 #if defined(__x86_64__) || defined(_M_X64)
 #define SPU__DPIN(v) __asm__ volatile("" : "+x"(v))
 static inline __attribute__((always_inline)) unsigned spu__dp_enter(void) {
     const unsigned csr = _mm_getcsr();
-    if (g_spu_dp_nearest > 0 || (g_spu_dp_nearest < 0 && spu__dp_nearest_init())) {
-        const unsigned want = (csr & ~0x6000u) | 0x8040u;
-        if (want != csr) { _mm_setcsr(want); return csr | 0x80000000u; }
-    }
+    unsigned want = csr;
+    if (g_spu_dp_nearest > 0 || (g_spu_dp_nearest < 0 && spu__dp_nearest_init()))
+        want = (want & ~0x6000u) | 0x8040u;
+    if (g_spu_dp_denorm > 0 || (g_spu_dp_denorm < 0 && spu__dp_denorm_init()))
+        want &= ~0x8000u;
+    if (want != csr) { _mm_setcsr(want); return csr | 0x80000000u; }
     return 0;
 }
 static inline __attribute__((always_inline)) void spu__dp_leave(unsigned saved) {
