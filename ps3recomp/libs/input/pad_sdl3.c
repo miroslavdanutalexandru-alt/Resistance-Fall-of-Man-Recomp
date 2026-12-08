@@ -71,6 +71,9 @@ static unsigned short s_req_lo[PADX_SLOTS], s_req_hi[PADX_SLOTS];
 static int     s_req_player[PADX_SLOTS], s_req_bar[PADX_SLOTS];
 static volatile LONG64 s_poll_ms = 0;
 
+static volatile int s_cfg_motion = 0;   /* PAD_SIXAXIS: raw motion for the game (cellPad sensor words) */
+static float   s_mo_acc[PADX_SLOTS][3], s_mo_gyr[PADX_SLOTS][3];
+static Uint64  s_mo_t[PADX_SLOTS];
 static volatile int s_cfg_gyro = 0, s_cfg_inv = 0, s_cfg_space = 0, s_cfg_cal = 1, s_cfg_recal = 0;
 static volatile double s_cfg_sens = 2.0;
 static volatile int s_nswap = 0, s_dedup = 1;
@@ -201,7 +204,7 @@ static void padx_open(SDL_JoystickID id)
         for (int i = 0; i < s_ndev; i++) if (s_dev[i].cand && s_dev[i].state == 1) {
             s_dev[i].recheck = 1; memset(s_dev[i].pair, 0, sizeof s_dev[i].pair);
         }
-    if (s_cfg_gyro) padx_sensors(d, 1);
+    if (s_cfg_gyro || s_cfg_motion) padx_sensors(d, 1);
 }
 
 static void padx_close_at(int i)
@@ -275,7 +278,7 @@ static void padx_dedup(void)
                 printf("[pad-sdl3] %s: the controller it copied is gone, using it\n", c->name);
                 c->recheck = 0; c->ghosted = 0; memset(c->pair, 0, sizeof c->pair); memset(&c->fr, 0, sizeof c->fr);
                 padx_give_slot(c);
-                if (s_cfg_gyro) padx_sensors(c, 1);
+                if (s_cfg_gyro || s_cfg_motion) padx_sensors(c, 1);
                 continue;
             }
             const Uint64 now = SDL_GetTicks();
@@ -292,7 +295,7 @@ static void padx_dedup(void)
                 memset(c->pair, 0, sizeof c->pair); memset(&c->fr, 0, sizeof c->fr);
                 c->ghost_ms = now; c->recheck = 1;
                 padx_give_slot(c);
-                if (s_cfg_gyro) padx_sensors(c, 1);
+                if (s_cfg_gyro || s_cfg_motion) padx_sensors(c, 1);
             }
             continue;
         }
@@ -339,6 +342,13 @@ static void padx_on_sensor(const SDL_GamepadSensorEvent* e)
     if (!d || !d->sensors_on) return;
     const Uint64 ns = e->sensor_timestamp ? e->sensor_timestamp : e->timestamp;
     const double t = (double)ns * 1e-9;
+    if (s_cfg_motion && d->slot >= 0 && d->slot < PADX_SLOTS && (e->sensor == d->accel_s || e->sensor == d->gyro_s)) {
+        AcquireSRWLockExclusive(&s_lock);
+        float* m = e->sensor == d->accel_s ? s_mo_acc[d->slot] : s_mo_gyr[d->slot];
+        m[0] = e->data[0]; m[1] = e->data[1]; m[2] = e->data[2];
+        s_mo_t[d->slot] = SDL_GetTicksNS();
+        ReleaseSRWLockExclusive(&s_lock);
+    }
     if (e->sensor == d->accel_s) { padg_accel(&d->g, t, e->data); return; }
     if (e->sensor != d->gyro_s) return;
     PadGyroCfg c = { s_cfg_sens, s_cfg_inv, s_cfg_space, s_cfg_cal };
@@ -475,7 +485,7 @@ static DWORD WINAPI padx_thread(LPVOID arg)
                 for (int i = 0; i < s_ndev; i++) if (s_dev[i].id == ev.gdevice.which) { padx_close_at(i); break; }
             } else if (ev.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE) padx_on_sensor(&ev.gsensor);
         }
-        const int gy = s_cfg_gyro;
+        const int gy = s_cfg_gyro || s_cfg_motion;
         if (gy != gyro_was || s_cfg_recal) {
             s_cfg_recal = 0;
             for (int i = 0; i < s_ndev; i++) {
@@ -582,5 +592,15 @@ int padx_gyro_calibrating(int slot)
     return slot >= 0 && slot < PADX_SLOTS && s_gy_cal[slot];
 }
 void padx_gyro_recalibrate(void) { s_cfg_recal = 1; }
+void padx_motion_config(int on) { s_cfg_motion = on ? 1 : 0; }
+int padx_motion(int slot, float accel[3], float gyro[3])
+{
+    if (slot < 0 || slot >= PADX_SLOTS) return 0;
+    AcquireSRWLockShared(&s_lock);
+    const Uint64 t = s_mo_t[slot];
+    for (int k = 0; k < 3; k++) { accel[k] = s_mo_acc[slot][k]; gyro[k] = s_mo_gyr[slot][k]; }
+    ReleaseSRWLockShared(&s_lock);
+    return t && SDL_GetTicksNS() - t < 200000000ull;
+}
 
 #endif /* _WIN32 && PS3RECOMP_PAD_SDL3 */

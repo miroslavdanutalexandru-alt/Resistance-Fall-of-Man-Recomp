@@ -146,8 +146,24 @@ static volatile int s_gyro_inv = 0, s_gyro_space = 0, s_gyro_cal = 1;
 static double s_gyro_stick_dps = 360.0, s_gyro_stick_adz = 0.20;
 static volatile unsigned long long s_gyro_direct_ms = 0;   /* cellpad_gyro_take last served port 0 */
 static unsigned long long s_gyro_take_ms = 0;
+/* PC remaster: PAD_SIXAXIS=1 (default off) feeds the controller's real motion sensors into the Sixaxis words
+ * of cellPadGetData (SENSOR_X/Y/Z/G) instead of the resting values, so the game's own tilt / shake prompts work
+ * on a DualShock 4 / DualSense / Switch Pro / Joy-Con / Steam Deck (SDL3 backend). Scale as on a DualShock 3:
+ * 512 = 0, 113 counts per g; the yaw gyro 123 counts per 90 deg/s. */
+static int pad_sixaxis_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("PAD_SIXAXIS"); on = e && *e && *e != '0'; }
+    return on;
+}
+static u16 pad_sensor_word(double v)
+{
+    const long w = lround(v);
+    return (u16)(w < 0 ? 0 : w > 1023 ? 1023 : w);
+}
 static void pad_gyro_apply_cfg(void)
 {
+    padx_motion_config(pad_sixaxis_on());
     padx_gyro_config(s_gyro_mode > 0, s_gyro_sens, s_gyro_inv, s_gyro_space, s_gyro_cal);
 }
 static void pad_gyro_init(void)
@@ -2420,6 +2436,17 @@ skip_inject: ;
         data->button[CELL_PAD_BTN_OFFSET_SENSOR_Y] = 399; /* gravity */
         data->button[CELL_PAD_BTN_OFFSET_SENSOR_Z] = 512;
         data->button[CELL_PAD_BTN_OFFSET_SENSOR_G] = 512;
+        if (pad_sixaxis_on() && s_backend == 1 && port_no < PAD_MAX_HOST_PORTS) {
+            const int msl = s_port_slot[port_no];
+            float ac[3], gy[3];
+            if (msl >= 0 && padx_motion(msl, ac, gy)) {
+                const double g = 9.80665, dps = 57.29577951308232;
+                data->button[CELL_PAD_BTN_OFFSET_SENSOR_X] = pad_sensor_word(512.0 - ac[0] / g * 113.0);
+                data->button[CELL_PAD_BTN_OFFSET_SENSOR_Y] = pad_sensor_word(512.0 - ac[1] / g * 113.0);
+                data->button[CELL_PAD_BTN_OFFSET_SENSOR_Z] = pad_sensor_word(512.0 - ac[2] / g * 113.0);
+                data->button[CELL_PAD_BTN_OFFSET_SENSOR_G] = pad_sensor_word(512.0 - gy[1] * dps * 123.0 / 90.0);
+            }
+        }
     }
     }  /* end connected block */
 

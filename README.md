@@ -147,6 +147,7 @@ More input options (launcher → Controls page, written to `settings.bat`; log l
 | Gyro vertical | **Normal**, Inverted | `PAD_GYRO_INVERT_Y=1` | On top of the game's own invert setting. |
 | Gyro turning axis | **Controller**, Player | `PAD_GYRO_SPACE=local\|player` | Player: yaw follows gravity, so it works with the controller flat or upright. |
 | Gyro calibration | **On connect**, Off | `PAD_GYRO_CALIBRATE=0` | Off: no 1 s still-calibration. |
+| Sixaxis motion (remaster) | **Off**, On | `PAD_SIXAXIS=1` | The pad's real accelerometer / gyro go to the game's Sixaxis words (tilt / shake prompts); SDL3 controllers only. |
 | Light bar | **Player colour** (blue), Off | `PAD_LIGHTBAR=0` | DualShock 4 / DualSense light bar. |
 | Nintendo button layout | **By position**, Nintendo style | `PAD_NINTENDO_SWAP=1` | Switch controllers: A confirms, B cancels. |
 | (none) | **Automatic** (the one used last) | `PAD_P1_CONTROLLER=1..8` | Which controller (SDL3: in connection order) is the player's while it is connected; otherwise the controller used last (SDL3; with XInput or local co-op on, the first connected one). |

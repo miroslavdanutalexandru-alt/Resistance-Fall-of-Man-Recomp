@@ -25,7 +25,7 @@ static const CatGroup g_cat[] = {
                                                   "pad_disconnect_pause pad_southpaw p1pad rumble enterbtn padbg outerdz antidz trigdz turnboost modernaim moderncurve moderndz crouchmode",
       "Controllers work automatically. Their buttons are set in the game's own Options \xE2\x80\xBA Controls screen." },
     { P_CONTROLS, "LOCAL CO-OP",                  "coop p2pad", nullptr },
-    { P_CONTROLS, "GYRO",                         "gyro gyrosens gyroinvy gyrospace gyrocal", nullptr },
+    { P_CONTROLS, "GYRO",                         "gyro gyrosens gyroinvy gyrospace gyrocal sixaxis", nullptr },
     { P_CONTROLS, "CONTROLLER BUTTONS",           "padmap_*",
       "Also in game: F10 \xE2\x80\xBA More PC Options \xE2\x80\xBA Controller layout. Key bindings for keyboard and "
       "mouse are above." },
