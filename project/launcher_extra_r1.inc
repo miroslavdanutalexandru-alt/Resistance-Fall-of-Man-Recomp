@@ -366,6 +366,11 @@ static void lx_register()
            "queues the picture and goes on, as it already does above 60 fps; the frame-rate limit still paces the "
            "game. Original pacing (the game's own) keeps the wait. Off: as before.",
            "RFOM_WAITFLIP_FREE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_mblurvm", "Motion blur: keep the gun and arms sharp",
+           "Only with Motion blur (remaster) on. The gun and arms are found by the game's weapon camera / distance "
+           "from the eye, checked again on every draw, and left out of the blur. Off: the whole picture is blurred, "
+           "gun included (the first motion-blur version). No effect while Motion blur is Off.",
+           "PORT_MBLUR_WEAPON_MASK", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_fghudlost", "Frame generation: pause when the HUD vanishes",
            "Ghosting fix for DLSS Frame Generation. When the HUD disappears during a level (scripted moments, death "
            "camera, overlays) and the camera stands completely still, generated frames are paused until the HUD comes "
