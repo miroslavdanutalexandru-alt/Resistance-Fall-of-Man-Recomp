@@ -108,7 +108,7 @@ static void lx_register()
     // rsx_fsr.inc fsr_merge: remaster motion blur along the upscaler's motion vectors (before the HUD)
     lx_add(0, "mblur", "Motion blur (remaster)",
            "PC remaster option, Off = the PS3 look. Blurs moving parts of the picture along their motion, before the "
-           "HUD is drawn (the HUD stays sharp; the weapon can blur when it moves). Needs Anti-aliasing / upscaling set to FSR 3.1, DLSS or "
+           "HUD is drawn (the HUD, weapon and arms stay sharp). Needs Anti-aliasing / upscaling set to FSR 3.1, DLSS or "
            "XeSS (it uses their motion data); with anything else it does nothing. Strength is how much of one frame's "
            "motion is blurred.",
            "PORT_MBLUR", { {"Off  (PS3 original)", ""}, {"Low  (25%)", "25"}, {"Medium  (50%)", "50"},
@@ -372,6 +372,11 @@ static void lx_register()
            "queues the picture and goes on, as it already does above 60 fps; the frame-rate limit still paces the "
            "game. Original pacing (the game's own) keeps the wait. Off: as before.",
            "RFOM_WAITFLIP_FREE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_mblurvm", "Motion blur: keep the gun and arms sharp",
+           "Only with Motion blur (remaster) on. The gun and arms are found by the game's weapon camera / distance "
+           "from the eye, checked again on every draw, and left out of the blur. Off: the whole picture is blurred, "
+           "gun included (the first motion-blur version). No effect while Motion blur is Off.",
+           "PORT_MBLUR_WEAPON_MASK", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_fghudlost", "Frame generation: pause when the HUD vanishes",
            "Ghosting fix for DLSS Frame Generation. When the HUD disappears during a level (scripted moments, death "
            "camera, overlays) and the camera stands completely still, generated frames are paused until the HUD comes "
@@ -452,6 +457,12 @@ static void lx_register()
            "texture (every face, mip level and padded row the port reads) is sent to the graphics card again exactly "
            "when the game changed it, without reading it every frame. Off: compare the texture's bytes (slower).",
            "RSX_TEX_WRITEWATCH", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_rtreadstamp", "Keep render targets that are still being read",
+           "Accuracy fix. On the PS3 an image the game drew into stays in graphics memory until something draws over "
+           "it. When the port's pool of such images is full it drops the oldest one; before, an image drawn once and "
+           "then read every frame counted as old and could be dropped, and the next read got the game's memory "
+           "instead (usually blank). Now an image read in the last frame is kept. Off: old behaviour.",
+           "R1_RT_READSTAMP", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_cubeface", "Accurate cube map faces",
            "Accuracy fix. The six faces of a cube map (reflections, sky boxes) are read from where the PS3 GPU "
            "stores them, as in RPCS3. Before, faces 2 to 6 of the larger compressed kind were read from the wrong "
