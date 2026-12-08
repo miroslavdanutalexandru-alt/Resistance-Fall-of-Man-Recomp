@@ -1172,7 +1172,7 @@ static void nv3089_blit(void)
      * done on the GPU too -- the guest-memory copy below moves bytes the RSX
      * never wrote there (the Auger's through-wall refraction read those: black). */
     { extern int cellGcmOffsetIsDisplay(u32 offset);
-      extern int rsx_d3d12_blit_from_surface(u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
+      extern int rsx_d3d12_blit_from_surface(u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
       const u32 ff = s_nv3089.fmt & 0xFF;
       const int sl = (s_nv3089.src_dma != 0xFEED0001u), dl = (s_gcm2d.dst_dma != 0xFEED0001u);
       const u32 l2w = (s_nv309e.fmt >> 16) & 0xFF, l2h = (s_nv309e.fmt >> 24) & 0xFF;
@@ -1181,7 +1181,8 @@ static void nv3089_blit(void)
           !cellGcmOffsetIsDisplay(s_gcm2d.dst_offset))
           rsx_d3d12_blit_from_surface(s_nv3089.in_off, s_nv3089.in_sz & 0xFFFF, s_nv3089.in_sz >> 16, in_pitch,
                                       s_nv3089.in_uv, s_nv3089.ds_dx, s_nv3089.dt_dy,
-                                      s_gcm2d.dst_offset, dst_pitch, out_x, out_y, out_w, out_h);
+                                      s_gcm2d.dst_offset, dst_pitch, out_x, out_y, out_w, out_h,
+                                      ff, s_gcm2d.color_fmt);
       /* RFOM_RTVTX_DBG/SKIP: the destination inherits "GPU-written, stale". */
       { extern void rsx_d3d12_rtvtx_blit(u32, u32, u32, u32);
         const u32 ih = s_nv3089.in_sz >> 16;

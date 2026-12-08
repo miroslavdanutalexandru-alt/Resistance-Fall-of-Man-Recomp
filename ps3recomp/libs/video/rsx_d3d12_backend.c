@@ -12182,13 +12182,42 @@ static D3D12_PRIMITIVE_TOPOLOGY topo_to_d3d(u32 t)
  * refracts it (fp 0x16764C1): black blobs. Recorded in draw order instead; the
  * replay renders the window into a render target at the destination address,
  * which is what a texture at that address then samples. RSX_GPU_BLIT=0 off. */
+/* R1_RT_BLIT (default 1, 0 = off): the RPCS3 upload_scaled_image decision
+ * (texture_cache.h) for an NV3089 copy whose source is a live colour surface:
+ * copy GPU to GPU, only for a 32-bit A8R8G8B8 -> A8R8G8B8 transfer out of a
+ * 32-bit surface (is_blit_source_format_compatible), and keep the destination
+ * GPU-resident only until something newer writes that memory. It replaces the
+ * v189e RSX_GPU_BLIT path, which was off because it broke the frame when the
+ * Auger fired. What that path got wrong, and this one does not:
+ *  - its copy texture shadowed EVERY later read of the destination address at
+ *    that size for 256 further copies, even after the guest rendered a surface
+ *    there again (0x1680000 is also the bloom source / occlusion target);
+ *  - it took 16-bit (R5G6B5), 8-bit (Y8) and X8B8G8R8 transfers as RGBA8
+ *    copies, and any surface format as the source;
+ *  - it created a new committed texture for every new (offset, size), without
+ *    bound (the Auger window changes size with distance);
+ *  - with an upscaler on it read the whole scene surface while the scene was
+ *    still in its render-resolution corner;
+ *  - after each copy it forced a full target rebind, which re-resolves depth
+ *    and clears a shared depth buffer.
+ * RSX_GPU_BLIT=1 with R1_RT_BLIT=0 is the old v189c path. */
+static int rt_blit_on(void)
+{
+    static int e = -1;
+    if (e < 0) { const char* v = getenv("R1_RT_BLIT"); e = v ? atoi(v) : 1;
+        if (e) fprintf(stderr, "[RTBLIT] NV3089 copies out of rendered surfaces are done on the GPU (R1_RT_BLIT=0 off)%c", 10); }
+    return e;
+}
 int rsx_d3d12_blit_from_surface(u32 src_off, u32 in_w, u32 in_h, u32 in_pitch, u32 in_uv,
                                 u32 ds_dx, u32 dt_dy, u32 dst_off, u32 dst_pitch,
-                                u32 out_x, u32 out_y, u32 out_w, u32 out_h)
+                                u32 out_x, u32 out_y, u32 out_w, u32 out_h, u32 src_fmt, u32 dst_fmt)
 {
     static int en = -1;
     if (en < 0) { const char* e = getenv("RSX_GPU_BLIT"); en = e ? atoi(e) : 0; }   /* v189e: OFF by default -- broke the frame (black/beige screens, flashing, 2 fps) when the Auger fired; see NOTES */
-    if (!en || !src_off || !dst_off || out_x || out_y || !out_w || !out_h || out_w > 4096 || out_h > 4096) return 0;
+    const int fx = rt_blit_on();
+    /* NV3089 source A8R8G8B8 (scale format 3) into an NV3062 A8R8G8B8 (0xA) destination */
+    if (fx && (src_fmt != 3u || dst_fmt != 0xAu)) return 0;
+    if ((!en && !fx) || !src_off || !dst_off || out_x || out_y || !out_w || !out_h || out_w > 4096 || out_h > 4096) return 0;
     if (dst_pitch != out_w * 4u) return 0;   /* a whole, tightly packed image: a texture of exactly this size */
     /* v189b: the source offset is the START OF THE COPIED REGION inside the
      * surface (base + y*pitch + x*4), and IMAGE_IN_SIZE is that region's size,
@@ -12203,6 +12232,7 @@ int rsx_d3d12_blit_from_surface(u32 src_off, u32 in_w, u32 in_h, u32 in_pitch, u
     for (int i = 0; i < MAX_OFF_RTS; i++) {
         const OffRT* r = &s_d3d.off_rt[i];
         if (!r->res || r->w * 4u > in_pitch || src_off < r->off || src_off >= r->off + in_pitch * r->h) continue;
+        if (fx && r->dxgi != DXGI_FORMAT_R8G8B8A8_UNORM) continue;   /* 32-bit transfers read 32-bit surfaces only */
         if (si < 0 || r->last > s_d3d.off_rt[si].last) si = i;
     }
     if (si < 0 || T_DRAWCNT >= MAX_DRAWS) return 0;
@@ -12290,8 +12320,12 @@ static int off_rt_find_col(u32 off);   /* fwd */
 /* v189c: copy textures -- (offset, w, h) -> an R8G8B8A8 texture the GPU copy
  * renders into; a texture of exactly that address and size samples it. */
 #define GBC_N 64
-typedef struct { u32 off, w, h; u64 last; ID3D12Resource* res; D3D12_RESOURCE_STATES st; } GbcTex;
+typedef struct { u32 off, w, h; u64 last; ID3D12Resource* res; D3D12_RESOURCE_STATES st;
+                 int live; u32 wbatch; } GbcTex;   /* R1_RT_BLIT: holds the newest data at off; batch of its copy */
 static GbcTex s_gbc[GBC_N]; static ID3D12DescriptorHeap* s_gbc_rtv; static u64 s_gbc_clock;
+static u32 s_gbc_batch, s_gbc_new;   /* R1_RT_BLIT: batch counter; copy textures created this batch */
+#define GBC_NEW_MAX 8u
+#define GBC_MAX_AGE 8u
 static int gbc_find(u32 off, u32 w, u32 h)
 {
     for (int i = 0; i < GBC_N; i++) if (s_gbc[i].res && s_gbc[i].off == off && s_gbc[i].w == w && s_gbc[i].h == h) return i;
@@ -12300,14 +12334,25 @@ static int gbc_find(u32 off, u32 w, u32 h)
 static int gbc_get(u32 off, u32 w, u32 h)
 {
     int i = gbc_find(off, w, h);
-    if (i >= 0) { s_gbc[i].last = ++s_gbc_clock; return i; }
+    if (i >= 0) { s_gbc[i].last = ++s_gbc_clock; if (rt_blit_on()) s_gbc[i].wbatch = s_gbc_batch; return i; }
     if (!s_gbc_rtv) {
         D3D12_DESCRIPTOR_HEAP_DESC hd = {0}; hd.NumDescriptors = GBC_N; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
         if (FAILED(s_d3d.device->lpVtbl->CreateDescriptorHeap(s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_gbc_rtv))) return -1;
     }
+    if (rt_blit_on()) {
+        /* a dead copy texture of this size takes the new offset: no allocation */
+        int r = -1;
+        for (int k = 0; k < GBC_N; k++)
+            if (s_gbc[k].res && !s_gbc[k].live && s_gbc[k].w == w && s_gbc[k].h == h &&
+                s_gbc[k].wbatch != s_gbc_batch && (r < 0 || s_gbc[k].last < s_gbc[r].last)) r = k;
+        if (r >= 0) { s_gbc[r].off = off; s_gbc[r].last = ++s_gbc_clock; s_gbc[r].wbatch = s_gbc_batch; return r; }
+        if (s_gbc_new >= GBC_NEW_MAX) return -1;   /* bounded: the copy is dropped, the reader falls back */
+        s_gbc_new++;
+    }
     i = 0;
     for (int k = 0; k < GBC_N; k++) { if (!s_gbc[k].res) { i = k; break; } if (s_gbc[k].last < s_gbc[i].last) i = k; }
     if (s_gbc[i].res) { grave_defer(s_gbc[i].res); s_gbc[i].res = NULL; }
+    s_gbc[i].live = 0; s_gbc[i].wbatch = 0;
     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC td = {0};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; td.Width = SC(w); td.Height = SC(h);
@@ -12316,6 +12361,7 @@ static int gbc_get(u32 off, u32 w, u32 h)
     if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL, &IID_ID3D12Resource, (void**)&s_gbc[i].res))) { s_gbc[i].res = NULL; return -1; }
     s_gbc[i].off = off; s_gbc[i].w = w; s_gbc[i].h = h; s_gbc[i].last = ++s_gbc_clock;
+    if (rt_blit_on()) s_gbc[i].wbatch = s_gbc_batch;
     s_gbc[i].st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     D3D12_CPU_DESCRIPTOR_HANDLE rh; s_gbc_rtv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_gbc_rtv, &rh);
     rh.ptr += (u64)i * s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -12332,9 +12378,44 @@ static void gbc_transition(int i, D3D12_RESOURCE_STATES to)
     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     s_gbc[i].st = to;
 }
+/* R1_RT_BLIT, in record order: a copy makes its texture the newest data at its
+ * destination; a later colour write to overlapping memory (a surface rendered
+ * there again, or another copy) supersedes it, as a write to that memory does
+ * on the RSX. Ranges are guest bytes. */
+static void gbc_kill_range(u32 a, u32 n, int keep)
+{
+    if (!n) return;
+    for (int i = 0; i < GBC_N; i++) {
+        if (i == keep || !s_gbc[i].res || !s_gbc[i].live) continue;
+        const u32 b = s_gbc[i].off, m = s_gbc[i].w * s_gbc[i].h * 4u;
+        if (a < b + m && b < a + n) s_gbc[i].live = 0;
+    }
+}
+static void gbc_note_op(const D3D12DrawRecord* dr)
+{
+    if (!rt_blit_on() || !dr->is_vp) return;
+    if (dr->is_blit) {
+        const int gi = gbc_find(dr->bl_dst, dr->rt_w, dr->rt_h);
+        gbc_kill_range(dr->bl_dst, dr->rt_w * dr->rt_h * 4u, gi);
+        if (gi >= 0) { s_gbc[gi].live = 1; s_gbc[gi].wbatch = s_gbc_batch; }
+        return;
+    }
+    if (!(dr->is_clear ? (dr->clear_mask & 0xF0u) : (dr->cmask & 0xFu))) return;
+    /* the surface's guest bytes: its pitch is not recorded, so take the
+     * largest the AA modes allow (4 samples across) -- over-killing only
+     * means a reader falls back to what it read before this fix */
+    const u32 sz = dr->rt_w * dr->rt_h * 16u;
+    if (dr->rt_off) gbc_kill_range(dr->rt_off, sz, -1);
+    for (int m = 0; m < 3; m++) if (dr->rt_mrt[m]) gbc_kill_range(dr->rt_mrt[m], sz, -1);
+}
+static int gbc_fresh(int gi)
+{
+    if (!rt_blit_on()) return s_gbc_clock - s_gbc[gi].last < 256u;
+    return s_gbc[gi].live && s_gbc_batch - s_gbc[gi].wbatch <= GBC_MAX_AGE;
+}
 /* Replay side: render dr's window of its source surface into its copy texture. */
 static u32 s_cp_bl_drop[3];   /* R1_CREAM_PROBE */
-static void gpu_blit_replay(const D3D12DrawRecord* dr)
+static void gpu_blit_replay(const D3D12DrawRecord* dr, float corner)
 {
     s_rs_epoch++;
     if (!gb_init()) { s_cp_bl_drop[0]++; return; }
@@ -12357,8 +12438,9 @@ static void gpu_blit_replay(const D3D12DrawRecord* dr)
     s_d3d.srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_d3d.srv_heap, &gh);
     gh.ptr += (u64)(RT_SRV_BASE + src) * s_d3d.srv_inc;
     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 0, gh);
-    const float k[4] = { dr->bl_u0 / iw, dr->bl_v0 / ih,
-                         (float)dr->rt_w * dr->bl_du / iw, (float)dr->rt_h * dr->bl_dv / ih };
+    /* corner: share of the surface the scene occupies before this frame's upscale (1 = all) */
+    const float k[4] = { corner * dr->bl_u0 / iw, corner * dr->bl_v0 / ih,
+                         corner * (float)dr->rt_w * dr->bl_du / iw, corner * (float)dr->rt_h * dr->bl_dv / ih };
     cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 1, 4, k, 0);
     D3D12_VIEWPORT vp = {0, 0, (float)SC(dr->rt_w), (float)SC(dr->rt_h), 0.0f, 1.0f};
     D3D12_RECT sc = {0, 0, (LONG)SC(dr->rt_w), (LONG)SC(dr->rt_h)};
@@ -13536,6 +13618,7 @@ static void render_frame_impl(void)
             if (surf_pass_scale(dr->rt_off, dr->zeta_off, dr->rt_w, dr->rt_h) == rs_scale()) continue;
             if (fp_wpos_has(dr->fp_addr)) ss_pin(dr->rt_off, "a fragment program drawing into it reads WPOS", dr->fp_addr);
         }
+    s_gbc_batch++; s_gbc_new = 0;   /* R1_RT_BLIT */
     for (u32 _d = 0; _d < T_DRAWCNT && _d < MAX_DRAWS; _d++) {
         D3D12DrawRecord* dr = &T_DRAWS[_d];
         const float _psc = (dr->is_vp && dr->rt_off) ? surf_pass_scale(dr->rt_off, dr->zeta_off, dr->rt_w, dr->rt_h) : rs_scale();
@@ -13558,6 +13641,7 @@ static void render_frame_impl(void)
     mtr_csum_begin(T_DRAWS, T_DRAWCNT < MAX_DRAWS ? T_DRAWCNT : MAX_DRAWS);
     for (u32 _d = 0; _d < T_DRAWCNT && _d < MAX_DRAWS; _d++) {
         D3D12DrawRecord* dr = &T_DRAWS[_d];
+        if (_d && !T_DRAWS[_d - 1].is_clear) gbc_note_op(&T_DRAWS[_d - 1]);   /* R1_RT_BLIT: the previous draw's writes */
         dr->srv_win = _d;
         dr->samp_disp = 0;
         /* Resistance port: give this op's zeta surface its depth buffer now,
@@ -13582,7 +13666,11 @@ static void render_frame_impl(void)
             if (rs >= 0) { int zi; D3D12_CPU_DESCRIPTOR_HANDLE none = {0};
                 (void)zeta_dsv(dr->zeta_off, s_d3d.off_rt[rs].w, s_d3d.off_rt[rs].h, s_d3d.off_rt[rs].sc, none, &zi); }
         }
-        if (!dr->is_vp || dr->is_clear) continue;
+        /* R1_RT_BLIT: a draw that samples a copy's destination BEFORE that draw
+         * writes it reads the copy, so the unit bind below runs first and the
+         * write is noted after (see the end of this iteration). Copies and
+         * clears have no units. */
+        if (!dr->is_vp || dr->is_clear) { gbc_note_op(dr); continue; }
         /* Debug: RTT_VIEWRT=<hex raw offset> makes display draws sample that
          * offscreen RT at t0 (the composite blit then shows it fullscreen). */
         { static const char* vr = (const char*)1;     /* hoisted: this runs per DRAW */
@@ -13775,7 +13863,7 @@ static void render_frame_impl(void)
             }
             if (dr->tex[_u].set && (dr->tex[_u].fmt & 0x9Fu) == 0x85u && !dr->tex[_u].cube) {   /* v189c copy texture */
                 const int gi = gbc_find(dr->tex[_u].raw, dr->tex[_u].w, dr->tex[_u].h);
-                if (gi >= 0 && s_gbc_clock - s_gbc[gi].last < 256u) {
+                if (gi >= 0 && gbc_fresh(gi)) {
                     dr->gbc_mask |= (u16)(1u << _u);
                     srv_write(wslot, s_gbc[gi].res, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
                     continue;
@@ -13995,6 +14083,8 @@ static void render_frame_impl(void)
         }
         DP_ADD(DP_PRE_PSO, _dpps); if (perf_on()) s_perf_pso += perf_now() - _ps0;
     }
+    { const u32 _n = T_DRAWCNT < MAX_DRAWS ? T_DRAWCNT : MAX_DRAWS;   /* R1_RT_BLIT: the last draw's writes */
+      if (_n && !T_DRAWS[_n - 1].is_clear) gbc_note_op(&T_DRAWS[_n - 1]); }
     mtr_csum_end();
     { const u64 _dpj = DP_T0(); mtr_srv_end(); DP_ADD(DP_PRE_SRV, _dpj); }
 
@@ -14262,7 +14352,21 @@ static void render_frame_impl(void)
                     } else mtrp_flush();
                 }
                 /* v189: GPU-side NV3089 copy; rebinds its own target, so the next op rebinds */
-                if (dr->is_blit) { gpu_blit_replay(dr); cur_rt = -3; om_ok = 0; continue; }
+                if (dr->is_blit) {
+                    if (!rt_blit_on()) { gpu_blit_replay(dr, 1.0f); cur_rt = -3; om_ok = 0; continue; }
+                    /* R1_RT_BLIT: before this frame's upscale the scene is in its
+                     * render-resolution corner (as the scissored clear above) */
+                    const float corner = (fsr_mode() && g_up_frac < 1.0f && g_fsr_live &&
+                                          dr->bl_src == g_fsr_scene_off && !s_fsr_done) ? g_up_frac : 1.0f;
+                    gpu_blit_replay(dr, corner);
+                    if (!om_ok) { cur_rt = -3; continue; }
+                    /* put back exactly the targets that were bound: no re-resolve, no depth clear */
+                    if (cur_rt >= 0) off_rt_transition(cur_rt, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    for (int _m = 0; _m < 3; _m++) if (cur_m[_m] >= 0) off_rt_transition(cur_m[_m], D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, rpb.nrt, rpb.rtv, FALSE,
+                                                               rpb.dsv.ptr ? &rpb.dsv : NULL);
+                    continue;
+                }
                 if (cp_on()) cp_note_op(dr);   /* R1_CREAM_PROBE */
                 if (_p2) { const u64 t = __rdtsc(); s_rp_cyc[3] += t - _cA; if (s_dp_on > 0) s_dp[DP_RP_DRAW] += t - _cA; _cA = t; }   /* previous draw's call + tail */
                 /* The reduced-viewport passes (this title's reflection, drawn
