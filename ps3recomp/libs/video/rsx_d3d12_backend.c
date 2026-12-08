@@ -12226,7 +12226,7 @@ int rsx_d3d12_blit_from_surface(u32 src_off, u32 in_w, u32 in_h, u32 in_pitch, u
         }
         if (any >= 0) {
             const int why = (src_fmt != 3u || dst_fmt != 0xAu) ? 0 : (out_x || out_y) ? 1 :
-                            (dst_pitch != out_w * 4u) ? 2 : (s_d3d.off_rt[any].dxgi != DXGI_FORMAT_R8G8B8A8_UNORM) ? 3 : -1;
+                            (dst_pitch < out_w * 4u || (dst_pitch & 3u)) ? 2 : (s_d3d.off_rt[any].dxgi != DXGI_FORMAT_R8G8B8A8_UNORM) ? 3 : -1;
             static u32 said;
             if (why >= 0 && !(said & (1u << why))) {
                 static const char* const wn[4] = { "format", "offset destination", "padded destination", "non-32-bit surface" };
@@ -12239,7 +12239,10 @@ int rsx_d3d12_blit_from_surface(u32 src_off, u32 in_w, u32 in_h, u32 in_pitch, u
     /* NV3089 source A8R8G8B8 (scale format 3) into an NV3062 A8R8G8B8 (0xA) destination */
     if (fx && (src_fmt != 3u || dst_fmt != 0xAu)) return 0;
     if ((!en && !fx) || !src_off || !dst_off || out_x || out_y || !out_w || !out_h || out_w > 4096 || out_h > 4096) return 0;
-    if (dst_pitch != out_w * 4u) return 0;   /* a whole, tightly packed image: a texture of exactly this size */
+    /* a whole image: a texture of exactly this size. R1_RT_BLIT also takes a
+     * padded row: the game's screen-copy textures (func_000903C8) are w x h
+     * with the pitch rounded up to 16 texels, and a sampler reads w x h of it */
+    if (fx ? (dst_pitch < out_w * 4u || (dst_pitch & 3u)) : dst_pitch != out_w * 4u) return 0;
     /* v189b: the source offset is the START OF THE COPIED REGION inside the
      * surface (base + y*pitch + x*4), and IMAGE_IN_SIZE is that region's size,
      * not the surface's. v189 matched only regions starting at the surface's
