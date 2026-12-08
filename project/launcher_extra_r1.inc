@@ -266,6 +266,11 @@ static void lx_register()
            "once nearly all Leapers are dead. A Leaper stuck for over 20 s out of reach (over 25 m away, or up in the rafters) and out of view "
            "now counts as dead for that wave, so the game can go on. Nothing else changes. Off: the original rule.",
            "RFOM_CATHEDRAL_ASSIST", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_creamprobe", "Cream screen self-check (#46)",
+           "Diagnostic only, changes nothing on screen: if the 3D view stays one flat cream / white colour for 2 s, "
+           "one [cream-probe] report is written to logs\\run.log to find the cause. Nothing is logged otherwise. "
+           "Off: no check.",
+           "R1_CREAM_PROBE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_rtvtxskip", "Water stray-triangle fix (experimental)",
            "Skips draws that would read geometry the PS3 GPU had rendered but the PC never copied back; these cause the "
            "stray triangles on far-off water. Experimental: if it is the cause, the triangles vanish, but a real object "
