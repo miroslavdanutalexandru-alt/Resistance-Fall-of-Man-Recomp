@@ -462,7 +462,16 @@ static unsigned __stdcall sp_pump(void* arg)
         AudioObjectType_BackRight, AudioObjectType_SideLeft, AudioObjectType_SideRight };
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     while (!s_sp_stop) {
-        if (WaitForSingleObject(s_sp_event, 100) != WAIT_OBJECT_0) continue;
+        if (WaitForSingleObject(s_sp_event, 100) != WAIT_OBJECT_0) {
+            /* No period event for 100 ms: after a device loss the event stops for good. Probe the stream so the
+             * error (AUDCLNT_E_DEVICE_INVALIDATED / SPTLAUDCLNT_E_DESTROYED) reaches s_sp_err and the reopen runs. */
+            UINT32 pd = 0, pf = 0;
+            if (s_sp_stop) break;
+            HRESULT ph = s_sp_stream->lpVtbl->BeginUpdatingAudioObjects(s_sp_stream, &pd, &pf);
+            if (FAILED(ph)) InterlockedExchange(&s_sp_err, (LONG)ph);
+            else s_sp_stream->lpVtbl->EndUpdatingAudioObjects(s_sp_stream);
+            continue;
+        }
         UINT32 dyn = 0, fc = 0;
         HRESULT hr = s_sp_stream->lpVtbl->BeginUpdatingAudioObjects(s_sp_stream, &dyn, &fc);
         if (FAILED(hr)) { InterlockedExchange(&s_sp_err, (LONG)hr); Sleep(10); continue; }
