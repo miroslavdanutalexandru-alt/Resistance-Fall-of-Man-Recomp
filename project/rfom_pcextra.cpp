@@ -312,13 +312,17 @@ extern "C" uint32_t rfom_movie_skip_unseen(uint32_t seen, uint32_t id)
     if (s_skip_used != t0) { s_skip_used = t0; LOG("movie skip: unwatched movie %u: game skip check overridden after the hold", id); }
     return 1;
 }
+extern "C" int rfom_difficulty_id(void);   /* stubs.cpp: 1..4 Easy..Superhuman, 0 = not known */
 static int s_is_level_exe = 0;             /* ResistanceFoMGame.exe (the levels); else the front end */
 static std::string level_pretty(void)
 {
     std::string lv; { std::lock_guard<std::mutex> g(s_lvl_mu); lv = s_level; }
     if (!s_is_level_exe) return "In the menus";
-    if (lv.empty()) return "Playing the campaign";
-    return "Playing (" + lv + ")";
+    static const char* const dn[5] = { "", "Easy", "Medium", "Hard", "Superhuman" };
+    const int d = rfom_difficulty_id();
+    const std::string tail = d ? std::string(" - ") + dn[d] : std::string();
+    if (lv.empty()) return "Playing the campaign" + tail;
+    return "Playing (" + lv + ")" + tail;
 }
 
 /* ======================================================================
@@ -390,7 +394,7 @@ static DWORD WINAPI discord_thread(LPVOID)
  * for RFOM_BENCH_SECONDS, writes the report and closes. */
 struct BenchStep { double at; uint32_t btn; };
 static std::vector<BenchStep> s_bench_steps;
-static int s_bench = 0, s_bench_step = 0, s_bench_state = 0;   /* 0 script / settle, 1 measuring, 2 done */
+static int s_bench = 0, s_bench_step = 0, s_bench_state = 0;   /* 0 script / settle, 1 measuring, 2 done, 3 screenshots after the measurement */
 static double s_bench_t0 = 0, s_bench_m0 = 0, s_bench_secs = 60, s_bench_settle = 45;
 static double s_last_frame = 0, s_first_frame = 0;
 static double s_bench_dpf_sum = 0, s_bench_upd_sum = 0; static int s_bench_prof_n = 0;
@@ -438,12 +442,53 @@ static int cap_start(int kind)
     return 1;
 }
 /* logs\bench\<P>_bench_<date>.txt (summary, read by the launcher), .csv (every frame) and a row in bench_history.csv */
+/* Remaster (item 19): a scripted run also writes a run folder logs\bench\<P>_bench_<date>\ with frames.csv,
+ * summary.txt and, only if BENCH_SHOTS lists times (off by default), shot_<s>s.png taken that many seconds after the
+ * measurement ends (outside the measured frames, so the capture never touches the lows),
+ * which tools\bench_compare.ps1 compares between two builds. Only in a scripted benchmark (BENCH=1). */
+static std::string s_bench_dir;
+static std::vector<double> s_bench_shots;
+static size_t s_bench_shot_i = 0;
+static double s_bench_m1 = 0;          /* end of the measurement: the screenshots are timed from here */
+extern "C" void port_bench_shot(const wchar_t* path);   /* the screenshot code: this frame to that PNG */
+static void bench_run_begin(void)
+{
+    SYSTEMTIME t; GetLocalTime(&t);
+    char d[MAX_PATH]; snprintf(d, sizeof d, "logs\\bench\\%s_bench_%04u%02u%02u_%02u%02u%02u", PCX_PREFIX,
+                               t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    CreateDirectoryA("logs", NULL); CreateDirectoryA("logs\\bench", NULL);
+    s_bench_dir = CreateDirectoryA(d, NULL) || GetLastError() == ERROR_ALREADY_EXISTS ? d : "";
+    s_bench_shots.clear(); s_bench_shot_i = 0;
+    const std::string v = envs("BENCH_SHOTS", "");
+    if (!v.empty() && _stricmp(v.c_str(), "off") != 0 && v != "0")
+        for (size_t i = 0; i < v.size();) {
+            size_t c = v.find(',', i); if (c == std::string::npos) c = v.size();
+            const double at = atof(v.substr(i, c - i).c_str());
+            if (at > 0 && at <= 120) s_bench_shots.push_back(at);
+            i = c + 1;
+        }
+    std::sort(s_bench_shots.begin(), s_bench_shots.end());
+    LOG("benchmark: run folder %s, %zu screenshots", s_bench_dir.c_str(), s_bench_shots.size());
+}
+static void bench_shot_tick(void)
+{
+    if (s_bench_dir.empty() || s_bench_shot_i >= s_bench_shots.size() || now_s() - s_bench_m1 < s_bench_shots[s_bench_shot_i]) return;
+    const double at = s_bench_shots[s_bench_shot_i++];
+    wchar_t cwd[MAX_PATH], p[MAX_PATH];
+    GetCurrentDirectoryW(MAX_PATH, cwd);
+    swprintf_s(p, L"%s\\%hs\\shot_%.0fs.png", cwd, s_bench_dir.c_str(), at);
+    port_bench_shot(p);
+}
 static std::string bench_report(const float* ft, unsigned n, double secs, int kind)
 {
     const double dpf = kind == 1 && s_bench_prof_n ? s_bench_dpf_sum / s_bench_prof_n : 0;
     const double us_draw = kind == 1 && s_bench_prof_n ? s_bench_upd_sum / s_bench_prof_n : 0;
     std::vector<float> scratch(n ? n : 1);
-    PcxBenchStats st; pcx_bench_stats(ft, n, secs, scratch.data(), &st);
+    double warm = kind == 1 ? std::max(0.0, atof(envs("BENCH_WARMUP", "0").c_str())) : 0, warm_ms = 0;
+    unsigned skip = 0;
+    while (warm > 0 && skip < n && warm_ms + ft[skip] <= warm * 1000.0) warm_ms += ft[skip++];
+    if (n - skip < 10) { skip = 0; warm_ms = 0; warm = 0; }   /* too short: keep every frame */
+    PcxBenchStats st; pcx_bench_stats(ft + skip, n - skip, secs - warm_ms / 1000.0, scratch.data(), &st);
     CreateDirectoryA("logs", NULL); CreateDirectoryA("logs\\bench", NULL);
     SYSTEMTIME t; GetLocalTime(&t);
     char base[MAX_PATH]; snprintf(base, sizeof base, "logs\\bench\\%s_bench_%04u%02u%02u_%02u%02u%02u", PCX_PREFIX,
@@ -455,6 +500,7 @@ static std::string bench_report(const float* ft, unsigned n, double secs, int ki
         fprintf(f, "level            %s\n", level_pretty().c_str());
         fprintf(f, "seconds          %.1f\n", st.secs);
         fprintf(f, "frames           %u\n", st.frames);
+        if (kind == 1) fprintf(f, "warm-up s        %.1f (%u frames not counted; BENCH_WARMUP)\n", warm_ms / 1000.0, skip);
         fprintf(f, "avg fps          %.2f\n", st.avg_fps);
         fprintf(f, "1%% low fps       %.2f\n", st.low1_fps);
         fprintf(f, "0.1%% low fps     %.2f\n", st.low01_fps);
@@ -478,6 +524,10 @@ static std::string bench_report(const float* ft, unsigned n, double secs, int ki
         for (unsigned i = 0; i < n; i++) { at += ft[i]; fprintf(f, "%u,%.3f,%.3f\n", i, at, ft[i]); }
         fclose(f);
     }
+    if (kind == 1 && !s_bench_dir.empty()) {
+        CopyFileA(csv.c_str(), (s_bench_dir + "\\frames.csv").c_str(), FALSE);
+        CopyFileA(txt.c_str(), (s_bench_dir + "\\summary.txt").c_str(), FALSE);
+    }
     const bool hdr = GetFileAttributesA("logs\\bench\\bench_history.csv") == INVALID_FILE_ATTRIBUTES;
     if (FILE* h = fopen("logs\\bench\\bench_history.csv", "a")) {
         if (hdr) fprintf(h, "date,game,level,seconds,frames,avg_fps,low1_fps,low01_fps,draws_per_frame,us_per_draw\n");
@@ -500,6 +550,14 @@ static std::string cap_stop_report(void)
 static void bench_tick(HWND game)
 {
     if (!s_bench || s_bench_state == 2) return;
+    if (s_bench_state == 3) {                /* screenshots after the measurement, then done */
+        bench_shot_tick();
+        if (s_bench_shot_i >= s_bench_shots.size() || now_s() - s_bench_m1 > 125) {
+            s_bench_state = 2;
+            if (envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
+        }
+        return;
+    }
     if (!s_is_level_exe) {                   /* front end: the menu script only */
         const double t = now_s() - s_bench_t0;
         while (s_bench_step < (int)s_bench_steps.size() && t >= s_bench_steps[s_bench_step].at) {
@@ -512,7 +570,7 @@ static void bench_tick(HWND game)
     if (s_bench_state == 0) {
         if (s_first_frame <= 0 || now_s() - s_first_frame < s_bench_settle || s_movie_on) return;
         if (s_cap_on) cap_stop_report();     /* a hotkey capture still running is saved first */
-        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1);
+        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin();
         s_bench_dpf_sum = s_bench_upd_sum = 0; s_bench_prof_n = 0;
         rsx_prof_enable(1);
         LOG("benchmark: measuring for %.0f s", s_bench_secs);
@@ -522,10 +580,11 @@ static void bench_tick(HWND game)
       if (n >= next) { next = n + 0.5; double fps = 0, dpf = 0, upd = 0;
                        if (n - s_bench_m0 > 1.0 && rsx_prof_sample(&fps, &dpf, &upd)) { s_bench_dpf_sum += dpf; s_bench_upd_sum += upd; s_bench_prof_n++; } } }
     if (now_s() - s_bench_m0 >= s_bench_secs) {
-        s_bench_state = 2;
+        s_bench_state = s_bench_dir.empty() || s_bench_shots.empty() ? 2 : 3;
+        s_bench_m1 = now_s();
         cap_stop_report();
         if (!rfpf_overlay_get()) rsx_prof_enable(0);
-        if (envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
+        if (s_bench_state == 2 && envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
     }
 }
 /* the capture hotkey: press to start, press again to stop and save (also stops when the buffer is full) */
@@ -642,6 +701,36 @@ static void opt_add(const wchar_t* title, const wchar_t* help, const char* ini, 
     s_opts.push_back(std::move(o));
 }
 #define ENVN(x) PCX_PREFIX "_" x
+/* PC remaster rows (launcher keys / envs; '' = Off = the PS3 look). "Original PS3 look" turns all of them off,
+ * also the ones on other branches that have no row here yet (motion blur, HD textures). */
+extern "C" void cellaudio_set_full_range(int on);                       /* cellAudio.c */
+static void live_fullrange(const std::string& v) { cellaudio_set_full_range(v == "1"); }
+static void live_sixaxis(const std::string& v) { cellpad_set_pad_opt("PAD_SIXAXIS", v.c_str()); }
+static void live_adtrig(const std::string& v) { cellpad_set_pad_opt("PAD_ADAPTIVE_TRIGGERS", v.c_str()); }
+static const struct { const char* ini; const char* env; } s_remaster_keys[] = {
+    { "lut", ENVN("LUT") }, { "lutmix", ENVN("LUT_MIX") }, { "spatial", "PORT_SPATIAL_AUDIO" },
+    { "fullrange", "PORT_AUDIO_FULL_RANGE" }, { "sixaxis", "PAD_SIXAXIS" }, { "adtrig", "PAD_ADAPTIVE_TRIGGERS" },
+    { "mblur", "PORT_MBLUR" },
+};
+static void live_ps3look(const std::string& v)
+{
+    if (v != "1") return;
+    int n = 0;
+    for (auto& o : s_opts) {
+        if (!strcmp(o.ini, "ps3look")) { o.sel = 0; ini_set(o.ini, ""); bat_set(o.env, ""); continue; }
+        for (const auto& k : s_remaster_keys) {
+            if (strcmp(o.ini, k.ini)) continue;
+            for (size_t j = 0; j < o.ch.size(); j++)
+                if (o.ch[j].value.empty() && (int)j != o.sel) { o.sel = (int)j; ini_set(o.ini, ""); bat_set(o.env, ""); if (o.live) o.live(""); n++; }
+        }
+    }
+    for (const auto& k : s_remaster_keys) {   /* the rest (no row in this menu): settings only, next start */
+        bool row = false;
+        for (auto& o : s_opts) if (!strcmp(o.ini, k.ini)) row = true;
+        if (!row) { ini_set(k.ini, ""); bat_set(k.env, ""); }
+    }
+    LOG("Original PS3 look: remaster options off (%d changed in the menu; colour grading / 3D audio / motion blur / HD textures at the next start)", n);
+}
 static void opts_init(void)
 {
     if (!s_opts.empty()) return;
@@ -653,6 +742,22 @@ static void opts_init(void)
     const std::vector<XChoice> onoff = { {L"On", ""}, {L"Off", "0"} };
     opt_add(L"Colour-blind filter", L"Daltonization filter on the final image.", "colorblind", ENVN("COLORBLIND"), 0,
             { {L"Off", ""}, {L"Protanopia (red)", "1"}, {L"Deuteranopia (green)", "2"}, {L"Tritanopia (blue)", "3"} }, "", live_cvd);
+    /* PC remaster (same keys / values as the launcher rows; Off = the PS3 look) */
+    opt_add(L"Original PS3 look", L"Turns every PC remaster option off at once (colour grading, 3D audio, full range, Sixaxis, "
+            L"adaptive triggers, motion blur, HD textures). Choose Apply.", "ps3look", "PORT_PS3LOOK", 0,
+            { {L"\u2014", ""}, {L"Apply", "1"} }, "", live_ps3look);
+    opt_add(L"Colour grading (LUT)", L"Remaster: grade the picture with a .cube LUT from the luts folder. Takes effect on restart.",
+            "lut", ENVN("LUT"), 1, { {L"Off (PS3 look)", ""}, {L"Original (identity)", "original"}, {L"Custom (luts\\custom.cube)", "custom"} }, "", NULL);
+    opt_add(L"Colour grading strength", L"Remaster: how much of the LUT is used. Takes effect on restart.", "lutmix", ENVN("LUT_MIX"), 1,
+            { {L"100%", ""}, {L"75%", "75"}, {L"50%", "50"}, {L"25%", "25"} }, "", NULL);
+    opt_add(L"Headphone 3D audio", L"Remaster: the 7.1 mix through Windows Spatial Sound (Windows Sonic / Dolby Atmos / DTS). Takes effect on restart.",
+            "spatial", "PORT_SPATIAL_AUDIO", 1, { {L"Off", ""}, {L"On", "1"} }, "", NULL);
+    opt_add(L"Full dynamic range", L"Remaster: 6 dB of headroom before the port's limiter, so loud scenes keep their punch (quieter overall).",
+            "fullrange", "PORT_AUDIO_FULL_RANGE", 0, { {L"Off", ""}, {L"On", "1"} }, "", live_fullrange);
+    opt_add(L"Sixaxis motion", L"Remaster: the controller's motion sensors drive the game's tilt / shake prompts (SDL3 controller support).",
+            "sixaxis", "PAD_SIXAXIS", 0, { {L"Off", ""}, {L"On", "1"} }, "", live_sixaxis);
+    opt_add(L"DualSense adaptive triggers", L"Remaster: R2 resistance wall, L2 light resistance during play (DualSense, SDL3 controller support).",
+            "adtrig", "PAD_ADAPTIVE_TRIGGERS", 0, { {L"Off", ""}, {L"On", "1"} }, "", live_adtrig);
     opt_add(L"Brightness", L"Picture gamma: lower is brighter, higher darker (SDR; in HDR use HDR paper white).",
             "gamma", "PS3_DISPLAY_GAMMA", 0,
             { {L"1.0 (as the game)", ""}, {L"0.8 (brighter)", "0.8"}, {L"0.9 (brighter)", "0.9"}, {L"1.1 (darker)", "1.1"},

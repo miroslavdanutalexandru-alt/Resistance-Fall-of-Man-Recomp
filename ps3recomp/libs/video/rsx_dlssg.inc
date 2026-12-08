@@ -612,7 +612,7 @@ static void fg_present(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D3D12_CPU
         cl->lpVtbl->ClearRenderTargetView(cl, ur, zero, 0, NULL);
         cl->lpVtbl->RSSetViewports(cl, 1, vp);
         cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
-        cl->lpVtbl->SetGraphicsRootSignature(cl, s_blit_rs);
+        cl->lpVtbl->SetGraphicsRootSignature(cl, s_blit_rs); lut_bind(cl);
         cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_fg_srv_heap);
         cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 8, k, 0);
@@ -645,7 +645,7 @@ static void fg_present(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D3D12_CPU
             cl->lpVtbl->ClearRenderTargetView(cl, sc_rtv, s_fg_dbg == 2 ? grey : black, 0, NULL);
             cl->lpVtbl->RSSetViewports(cl, 1, vp);
             cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
-            cl->lpVtbl->SetGraphicsRootSignature(cl, s_blit_rs);
+            cl->lpVtbl->SetGraphicsRootSignature(cl, s_blit_rs); lut_bind(cl);
             cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_fg_srv_heap);
             cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 8, k, 0);

@@ -12,6 +12,9 @@
 #include <string.h>
 #include <stdlib.h>   /* abs */
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -30,9 +33,38 @@
  * Internal helpers
  * -----------------------------------------------------------------------*/
 
+/* PORT_BENCH_FIXED_CLOCK=1 (Launcher: Benchmark fixed clock), honoured only in a scripted benchmark run
+ * (<prefix>_BENCH=1): the wall clock the game reads (date, cellRtc ticks) starts at the same date every run
+ * (2010-06-01 00:00 UTC) and then runs at real speed, so a date-seeded random number is the same in two runs. */
+int port_bench_fixed_clock(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char* f = getenv("PORT_BENCH_FIXED_CLOCK");
+        static const char* const runs[] = { "RFOM_BENCH", "R1_BENCH", "R2_BENCH", "R3_BENCH" };
+        int bench = 0;
+        for (int i = 0; i < 4; i++) { const char* b = getenv(runs[i]); bench |= b && atoi(b) != 0; }
+        v = f && atoi(f) != 0 && bench;
+    }
+    return v;
+}
+unsigned long long port_bench_elapsed_usec(void)
+{
+#ifdef _WIN32
+    static LARGE_INTEGER f0, t0;
+    LARGE_INTEGER n;
+    if (!f0.QuadPart) { QueryPerformanceFrequency(&f0); QueryPerformanceCounter(&t0); }
+    QueryPerformanceCounter(&n);
+    return (unsigned long long)((n.QuadPart - t0.QuadPart) * 1000000.0 / (double)f0.QuadPart);
+#else
+    return 0;
+#endif
+}
+
 /* Get current Unix time in microseconds */
 static u64 get_host_time_usec(void)
 {
+    if (port_bench_fixed_clock()) return 1275350400ULL * USEC_PER_SEC + port_bench_elapsed_usec();
 #ifdef _WIN32
     struct _timeb tb;
     _ftime_s(&tb);

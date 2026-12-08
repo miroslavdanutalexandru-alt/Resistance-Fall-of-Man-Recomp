@@ -395,6 +395,7 @@ static void fgx_draw(ID3D12GraphicsCommandList* cl, ID3D12PipelineState* pso, ID
 static void fgx_restore(ID3D12GraphicsCommandList* cl, const float* k)
 {
     cl->lpVtbl->SetGraphicsRootSignature(cl, s_blit_rs);
+    lut_bind(cl);
     cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_fg_srv_heap);
     cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 8, k, 0);
 }

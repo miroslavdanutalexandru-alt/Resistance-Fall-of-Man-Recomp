@@ -50,6 +50,11 @@ int  padx_gyro_rate(int slot, double* yaw_dps, double* pitch_dps);
 int  padx_gyro_calibrating(int slot);
 /* Start calibrating every pad's gyro again (keep them still for a second). */
 void padx_gyro_recalibrate(void);
+/* PAD_SIXAXIS: keep the motion sensors on and hand their raw samples to cellPad (accel m/s^2, gyro rad/s,
+ * SDL axes). padx_motion returns 0 without a recent sample. */
+void padx_motion_config(int on);
+void padx_trig_config(int on);   /* PAD_ADAPTIVE_TRIGGERS, live */
+int  padx_motion(int slot, float accel[3], float gyro[3]);
 /* PAD_NINTENDO_SWAP: Nintendo pads confirm with A (east) instead of the bottom button. */
 void padx_set_nintendo_swap(int on);
 

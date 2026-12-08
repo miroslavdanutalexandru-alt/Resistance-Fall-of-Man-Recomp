@@ -55,6 +55,7 @@ typedef struct {
     unsigned short rum_lo, rum_hi;
     Uint64         rum_ns;
     int            led_player, led_bar, led_set;
+    int            ps5, trig;     /* DualSense; adaptive-trigger effect applied (PAD_ADAPTIVE_TRIGGERS) */
     PadxState      st;
 } PadDev;
 
@@ -71,12 +72,54 @@ static unsigned short s_req_lo[PADX_SLOTS], s_req_hi[PADX_SLOTS];
 static int     s_req_player[PADX_SLOTS], s_req_bar[PADX_SLOTS];
 static volatile LONG64 s_poll_ms = 0;
 
+static volatile int s_cfg_motion = 0;   /* PAD_SIXAXIS: raw motion for the game (cellPad sensor words) */
+static float   s_mo_acc[PADX_SLOTS][3], s_mo_gyr[PADX_SLOTS][3];
+static Uint64  s_mo_t[PADX_SLOTS];
 static volatile int s_cfg_gyro = 0, s_cfg_inv = 0, s_cfg_space = 0, s_cfg_cal = 1, s_cfg_recal = 0;
 static volatile double s_cfg_sens = 2.0;
 static volatile int s_nswap = 0, s_dedup = 1;
 
 static volatile int s_state = 0;   /* 0 not started, 1 running, -1 failed */
 static volatile int s_quit = 0;
+/* PC remaster: DualSense adaptive triggers (PAD_ADAPTIVE_TRIGGERS=1, default off). While the game runs its
+ * hero update (g_port_play_ms, stamped by stubs.cpp every gameplay frame) and polls the pad, a PS5 controller
+ * gets a resistance "wall" on R2 (fire) and a light one on L2 (zoom / alt-fire). Menus, the pause menu, photo
+ * mode, background pause, loading and cutscenes without a hero update stop the stamp, so the effect is cleared
+ * within a quarter second; also on disconnect and at exit (padx_trig_atexit). Other pads: nothing is sent. */
+extern volatile unsigned long long g_port_play_ms;
+static volatile int s_cfg_trig = 0, s_trig_exit = 0;
+static HANDLE s_trig_done = NULL;
+static void padx_trig_send(PadDev* d, int on)
+{
+    /* SDL's DS5EffectsState_t (47 bytes): enable bits, ..., right trigger effect at 10, left at 21 */
+    Uint8 st[47];
+    memset(st, 0, sizeof st);
+    st[0] = 0x04 | 0x08;
+    if (on) {
+        const Uint8 r2[11] = { 0x02, 0x50, 0xA0 };   /* section resistance from 31% to 63% of the pull: the fire "wall" */
+        const Uint8 l2[11] = { 0x01, 0x60, 0x30 };   /* light continuous resistance from 38%: zoom / alt-fire */
+        memcpy(st + 10, r2, 11); memcpy(st + 21, l2, 11);
+    } else {
+        st[10] = 0x05; st[21] = 0x05;                /* effect off */
+    }
+    SDL_SendGamepadEffect(d->gp, st, sizeof st);
+    d->trig = on;
+}
+static void padx_trig_atexit(void)
+{
+    if (!s_cfg_trig || s_state <= 0 || !s_trig_done) return;
+    s_trig_exit = 1;
+    WaitForSingleObject(s_trig_done, 250);
+}
+/* the F10 extras menu: switch it live (off: the pad thread clears an applied effect on its next poll) */
+void padx_trig_config(int on)
+{
+    if (on && !s_trig_done) {
+        s_trig_done = CreateEventA(NULL, TRUE, FALSE, NULL);
+        atexit(padx_trig_atexit);
+    }
+    s_cfg_trig = on ? 1 : 0;
+}
 static HANDLE s_thread = NULL, s_ready = NULL;
 
 static int padx_class_of(SDL_Gamepad* gp, unsigned short vid)
@@ -175,6 +218,7 @@ static void padx_open(SDL_JoystickID id)
     PadDev* d = &s_dev[s_ndev++];
     memset(d, 0, sizeof *d);
     d->id = id; d->gp = gp; d->slot = -1; d->led_player = -2;
+    d->ps5 = SDL_GetGamepadType(gp) == SDL_GAMEPAD_TYPE_PS5 || SDL_GetRealGamepadType(gp) == SDL_GAMEPAD_TYPE_PS5;
     d->vid = SDL_GetGamepadVendor(gp); d->pid = SDL_GetGamepadProduct(gp);
     d->type = padx_class_of(gp, d->vid);
     const char* nm = SDL_GetGamepadName(gp);
@@ -201,7 +245,7 @@ static void padx_open(SDL_JoystickID id)
         for (int i = 0; i < s_ndev; i++) if (s_dev[i].cand && s_dev[i].state == 1) {
             s_dev[i].recheck = 1; memset(s_dev[i].pair, 0, sizeof s_dev[i].pair);
         }
-    if (s_cfg_gyro) padx_sensors(d, 1);
+    if (s_cfg_gyro || s_cfg_motion) padx_sensors(d, 1);
 }
 
 static void padx_close_at(int i)
@@ -210,6 +254,7 @@ static void padx_close_at(int i)
     if (d->slot >= 0) printf("[pad-sdl3] controller %d disconnected (%s)\n", d->slot + 1, d->name);
     else if (d->state == 2) printf("[pad-sdl3] duplicate %s removed\n", d->name);
     fflush(stdout);
+    if (d->trig) padx_trig_send(d, 0);
     SDL_CloseGamepad(d->gp);
     for (int j = i; j < s_ndev - 1; j++) s_dev[j] = s_dev[j + 1];
     s_ndev--;
@@ -275,7 +320,7 @@ static void padx_dedup(void)
                 printf("[pad-sdl3] %s: the controller it copied is gone, using it\n", c->name);
                 c->recheck = 0; c->ghosted = 0; memset(c->pair, 0, sizeof c->pair); memset(&c->fr, 0, sizeof c->fr);
                 padx_give_slot(c);
-                if (s_cfg_gyro) padx_sensors(c, 1);
+                if (s_cfg_gyro || s_cfg_motion) padx_sensors(c, 1);
                 continue;
             }
             const Uint64 now = SDL_GetTicks();
@@ -292,7 +337,7 @@ static void padx_dedup(void)
                 memset(c->pair, 0, sizeof c->pair); memset(&c->fr, 0, sizeof c->fr);
                 c->ghost_ms = now; c->recheck = 1;
                 padx_give_slot(c);
-                if (s_cfg_gyro) padx_sensors(c, 1);
+                if (s_cfg_gyro || s_cfg_motion) padx_sensors(c, 1);
             }
             continue;
         }
@@ -339,6 +384,13 @@ static void padx_on_sensor(const SDL_GamepadSensorEvent* e)
     if (!d || !d->sensors_on) return;
     const Uint64 ns = e->sensor_timestamp ? e->sensor_timestamp : e->timestamp;
     const double t = (double)ns * 1e-9;
+    if (s_cfg_motion && d->slot >= 0 && d->slot < PADX_SLOTS && (e->sensor == d->accel_s || e->sensor == d->gyro_s)) {
+        AcquireSRWLockExclusive(&s_lock);
+        float* m = e->sensor == d->accel_s ? s_mo_acc[d->slot] : s_mo_gyr[d->slot];
+        m[0] = e->data[0]; m[1] = e->data[1]; m[2] = e->data[2];
+        s_mo_t[d->slot] = SDL_GetTicksNS();
+        ReleaseSRWLockExclusive(&s_lock);
+    }
     if (e->sensor == d->accel_s) { padg_accel(&d->g, t, e->data); return; }
     if (e->sensor != d->gyro_s) return;
     PadGyroCfg c = { s_cfg_sens, s_cfg_inv, s_cfg_space, s_cfg_cal };
@@ -381,6 +433,11 @@ static void padx_apply_outputs(void)
         if (lo != d->rum_lo || hi != d->rum_hi || ((lo | hi) && now - d->rum_ns > 400000000ull)) {
             SDL_RumbleGamepad(d->gp, lo, hi, (lo | hi) ? 1000 : 0);
             d->rum_lo = lo; d->rum_hi = hi; d->rum_ns = now;
+        }
+        if (d->ps5 && (s_cfg_trig || d->trig)) {
+            const int want = s_cfg_trig && !s_trig_exit && polling &&
+                             (unsigned long long)GetTickCount64() - g_port_play_ms < 250ull;
+            if (want != d->trig) padx_trig_send(d, want);
         }
         if (!d->led_set || pl != d->led_player || bar != d->led_bar) {
             d->led_set = 1; d->led_player = pl; d->led_bar = bar;
@@ -475,7 +532,7 @@ static DWORD WINAPI padx_thread(LPVOID arg)
                 for (int i = 0; i < s_ndev; i++) if (s_dev[i].id == ev.gdevice.which) { padx_close_at(i); break; }
             } else if (ev.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE) padx_on_sensor(&ev.gsensor);
         }
-        const int gy = s_cfg_gyro;
+        const int gy = s_cfg_gyro || s_cfg_motion;
         if (gy != gyro_was || s_cfg_recal) {
             s_cfg_recal = 0;
             for (int i = 0; i < s_ndev; i++) {
@@ -495,6 +552,7 @@ static DWORD WINAPI padx_thread(LPVOID arg)
         }
         ReleaseSRWLockExclusive(&s_lock);
         padx_apply_outputs();
+        if (s_trig_exit && s_trig_done) SetEvent(s_trig_done);
         SDL_Delay(1);
     }
     while (s_ndev > 0) padx_close_at(s_ndev - 1);
@@ -508,6 +566,13 @@ int padx_init(void)
     { const char* e = getenv("PAD_DEDUP"); if (e && *e == '0') s_dedup = 0; }
     { const char* e = getenv("PAD_NINTENDO_SWAP"); if (e && *e && *e != '0') s_nswap = 1; }
     for (int s = 0; s < PADX_SLOTS; s++) { s_req_player[s] = -1; s_req_bar[s] = 1; }
+    { const char* e = getenv("PAD_ADAPTIVE_TRIGGERS");
+      if (e && *e && *e != '0') {
+          s_cfg_trig = 1;
+          s_trig_done = CreateEventA(NULL, TRUE, FALSE, NULL);
+          atexit(padx_trig_atexit);
+          printf("[pad-sdl3] DualSense adaptive triggers on (PAD_ADAPTIVE_TRIGGERS)\n");
+      } }
     s_ready = CreateEventA(NULL, TRUE, FALSE, NULL);
     s_thread = CreateThread(NULL, 256 * 1024, padx_thread, NULL, 0, NULL);
     if (!s_thread) { s_state = -1; return 0; }
@@ -582,5 +647,15 @@ int padx_gyro_calibrating(int slot)
     return slot >= 0 && slot < PADX_SLOTS && s_gy_cal[slot];
 }
 void padx_gyro_recalibrate(void) { s_cfg_recal = 1; }
+void padx_motion_config(int on) { s_cfg_motion = on ? 1 : 0; }
+int padx_motion(int slot, float accel[3], float gyro[3])
+{
+    if (slot < 0 || slot >= PADX_SLOTS) return 0;
+    AcquireSRWLockShared(&s_lock);
+    const Uint64 t = s_mo_t[slot];
+    for (int k = 0; k < 3; k++) { accel[k] = s_mo_acc[slot][k]; gyro[k] = s_mo_gyr[slot][k]; }
+    ReleaseSRWLockShared(&s_lock);
+    return t && SDL_GetTicksNS() - t < 200000000ull;
+}
 
 #endif /* _WIN32 && PS3RECOMP_PAD_SDL3 */

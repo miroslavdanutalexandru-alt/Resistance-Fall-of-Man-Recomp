@@ -168,12 +168,34 @@ static void lx_register()
            "Pros of a larger buffer: no crackles or stretching when the CPU is busy. Cons: sound lags the picture a "
            "little more. Smaller: tighter sound, but may crackle on a busy CPU.", "PORT_AUDIO_BUFFER_MS",
            { {"Auto", ""}, {"80 ms", "80"}, {"100 ms", "100"}, {"150 ms", "150"}, {"200 ms", "200"} });
+    lx_add(5, "spatial", "Headphone 3D audio",
+           "Remaster option, off by default. Sends the game's 7.1 mix to Windows Spatial Sound (eight static bed "
+           "channels), so Windows Sonic for Headphones, Dolby Atmos or DTS Headphone:X turn it into 3D sound on "
+           "headphones. Turn a spatial format on first: Windows Sound settings > your headphones > Spatial "
+           "sound. Without one the port logs it and plays the normal output. Off = the normal stereo/surround "
+           "output.", "PORT_SPATIAL_AUDIO", { {"Off", ""}, {"On", "1"} });
+    lx_add(5, "fullrange", "Full dynamic range",
+           "Remaster option, off by default. The games have no compressor of their own; the port's safety "
+           "limiter pulls the volume down whenever the mix would clip and lets it come back over about 0.3 s, so "
+           "big explosions pump. On gives the whole mix 6 dB of headroom first, so loud and quiet parts keep "
+           "their original distance and the limiter only catches rare peaks. Sound is quieter overall: turn "
+           "Windows or your amplifier up to match.", "PORT_AUDIO_FULL_RANGE", { {"Off", ""}, {"On", "1"} });
     // "GAMEPLAY" options (stubs.cpp)
     lx_add(0, "gamma", "Brightness",
            "Picture gamma on the final image: lower is brighter, higher is darker (1.0 = as the game). SDR only; in HDR "
            "use HDR paper white. Also in game: F9 (changes at once).", "PS3_DISPLAY_GAMMA",
            { {"1.0  (as the game)", ""}, {"0.8  (brighter)", "0.8"}, {"0.9  (brighter)", "0.9"}, {"1.1  (darker)", "1.1"},
              {"1.2  (darker)", "1.2"} });
+    lx_add(0, "lut", "Colour grading (LUT)",
+           "Remaster option. Off (default) = the PS3 look. Grades the final picture with a 3D colour LUT from the "
+           "luts folder (.cube files from Resolve, Photoshop, OBS packs...): original.cube is an identity LUT (the "
+           "original look, the template to make your own), custom.cube is yours. Applied before Brightness, the "
+           "colour-blind filter and HDR; the HUD is graded too. No cost when Off.", "RFOM_LUT",
+           { {"Off  (PS3 look)", ""}, {"Original (identity)", "original"}, {"Custom (luts\\custom.cube)", "custom"} });
+    lx_add(0, "lutmix", "Colour grading strength",
+           "How much of the LUT is used: 100% = the LUT as made, lower blends it with the original picture. Only "
+           "with Colour grading on.", "RFOM_LUT_MIX",
+           { {"100%", ""}, {"75%", "75"}, {"50%", "50"}, {"25%", "25"} });
     lx_add(6, "language", "Game language",
            "The language the game is told the console uses: its text and speech, for the languages your copy of the "
            "game has (others fall back to English). Windows language = the language of Windows. Also in game: F9 "
@@ -729,6 +751,16 @@ static void lx_register()
     lx_add(5, "audio_mono", "Mono audio",
            "Accessibility: mixes every channel to both ears, so nothing is lost when you hear with one ear or "
            "use a single speaker.", "PORT_AUDIO_MONO", { {"Off", ""}, {"On", "1"} });
+    lx_add(7, "sixaxis", "Sixaxis motion (tilt / shake prompts)",
+           "Remaster option, off by default. Sends the controller's real motion sensors to the game as a PS3 "
+           "Sixaxis (tilt, shake, turn), so the game's own motion prompts work on a DualShock 4, DualSense, "
+           "Switch Pro, Joy-Con or Steam Deck (SDL3 controller support). Off = the controller reports lying "
+           "still, as before. Separate from Gyro aiming.", "PAD_SIXAXIS", { {"Off", ""}, {"On", "1"} });
+    lx_add(7, "adtrig", "DualSense adaptive triggers",
+           "Remaster option, off by default, DualSense (PS5 controller) only, SDL3 controller support. During "
+           "play R2 (fire) gets a resistance wall halfway down and L2 (zoom / alt-fire) a light resistance. "
+           "Menus, pause, photo mode, loading and leaving the game clear it within a quarter second; other "
+           "controllers are not touched. Off = normal triggers.", "PAD_ADAPTIVE_TRIGGERS", { {"Off", ""}, {"On", "1"} });
     lx_add(0, "ovgraph", "Frame-time graph",
            "Adds a graph of the last 120 frame times under the F3 performance overlay's numbers. Tall yellow or red "
            "bars are slow frames (stutter).", "PORT_OVERLAY_GRAPH", { {"On", ""}, {"Off", "0"} });
@@ -742,6 +774,12 @@ static void lx_register()
            "fps, 1% / 0.1% low, stutters) and a CSV with every frame time, and the summary shows on the Saves & tools "
            "page. F11 is free unless you bound it in controls.txt.", "RFOM_BENCH_KEY",
            { {"F11", ""}, {"F6", "F6"}, {"F5", "F5"}, {"Off", "off"} });
+    lx_add(0, "benchclock", "Benchmark fixed clock",
+           "Remaster option for comparing builds, off by default; only used by Saves & tools > Run benchmark, never in normal play. The date and wall clock the game reads start at the same moment in every benchmark run, so anything the game seeds from the date repeats. Not fully repeatable: the game's threads still run at PC speed, so particles and enemies can differ a little (tools\\bench_compare.ps1 allows for that).", "PORT_BENCH_FIXED_CLOCK",
+           { {"Off", ""}, {"On", "1"} });
+    lx_add(0, "benchwarm", "Benchmark warm-up",
+           "Seconds at the start of the measured part of a benchmark that are not counted in the average and lows (the level streaming in and frame generation settling after the load). Off by default (every frame counts). All frames stay in the CSV.", "RFOM_BENCH_WARMUP",
+           { {"Off  (0 s)", ""}, {"5 s", "5"}, {"10 s", "10"}, {"20 s", "20"} });
     lx_add(0, "winremember", "Remember window position",
            "Windowed mode: the game reopens where you last left its window (and at that size), while the window "
            "size and monitor settings stay the same and the spot is still on a screen (window_pos.txt). Off: centred.",
@@ -1435,9 +1473,50 @@ static void lx_gf_default()
     lx_gf_apply(def);
 }
 
+// Saves & tools > Export discovered shader pipelines (remaster, item 22): writes the pipelines this PC's game has
+// built to shadercache\\my_pso_seed_r1.txt in the format of the shipped list (shaderseed\\pso_seed_r1.txt): shader identifiers and render state only, no shader
+// code or game data. Testers on later chapters send the file in; nothing is uploaded.
+static void lx_seed_export()
+{
+    const std::string out = path_of("shadercache\\my_pso_seed_r1.txt"), log = path_of("logs\\export_pipelines.log");
+    CreateDirectoryA(path_of("logs").c_str(), NULL);
+    std::string cl = "cmd.exe /c \"powershell -NoProfile -ExecutionPolicy Bypass -File \"" + path_of("tools\\export_pso_seed_r1.ps1") + "\" > \"" +
+                     log + "\" 2>&1\"";
+    STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi = {};
+    HCURSOR was = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    DWORD code = 2;
+    if (CreateProcessA(NULL, &cl[0], NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        if (WaitForSingleObject(pi.hProcess, 180000) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    }
+    SetCursor(was);
+    std::string msg;
+    if (FILE* f = fopen(log.c_str(), "r")) { char b[512]; while (fgets(b, sizeof b, f)) msg += b; fclose(f); }
+    if (msg.size() > 1500) msg = "..." + msg.substr(msg.size() - 1500);
+    const bool ok = code == 0 && GetFileAttributesA(out.c_str()) != INVALID_FILE_ATTRIBUTES;
+    MessageBoxA(g_hw, ((ok ? "Exported to\n" + out + "\n\nSend this file to the port's testers (for example with a bug report). "
+                             "It holds shader identifiers and render state only. Nothing was uploaded.\n\n"
+                           : std::string("Nothing was exported.\n\n")) + msg).c_str(),
+                "Export discovered shader pipelines", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
+    if (ok) ShellExecuteA(g_hw, "open", "explorer.exe", ("/select,\"" + out + "\"").c_str(), NULL, SW_SHOWNORMAL);
+}
+
+// Saves & tools > Verify game files (remaster, item 21): tools\\verify_gamefiles.ps1 checks the game files folder
+// against tools\\gamefiles_sha256.txt (SHA-256 and size of every file of a known-good dump). Read-only, in its own
+// console window (it takes minutes); nothing is changed or uploaded.
+static void lx_verify_gamefiles()
+{
+    std::string cl = "cmd.exe /c \"title Verify game files & powershell -NoProfile -ExecutionPolicy Bypass -File \"" +
+                     path_of("tools\\verify_gamefiles.ps1") + "\" -GameFiles \"" + gf_dir() + "\" & echo. & pause\"";
+    STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi = {};
+    if (CreateProcessA(NULL, &cl[0], NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    } else MessageBoxA(g_hw, "Could not start PowerShell to check the game files.", "Verify game files", MB_ICONERROR);
+}
+
 enum { BT_X_BACKUP = 100, BT_X_OPEN_SAVES, BT_X_OPEN_BACKUPS, BT_X_BENCH, BT_X_BENCH_LOGS, BT_X_RESTORE, BT_X_DELETE,
        BT_X_IMPORT, BT_X_MOD_UP, BT_X_MOD_DOWN, BT_X_MOD_TOGGLE, BT_X_OPEN_MODS, BT_X_HDUI_MAKE, BT_X_HDUI_REMOVE,
-       BT_X_GF_PICK, BT_X_GF_DEFAULT, BT_X_GF_OPEN, BT_X_ONLINE_TXT, BT_X_HOSTS_TXT };
+       BT_X_GF_PICK, BT_X_GF_DEFAULT, BT_X_GF_OPEN, BT_X_ONLINE_TXT, BT_X_HOSTS_TXT, BT_X_SEED_EXPORT, BT_X_GF_VERIFY };
 
 static void lx_online_controls(float x, float& y, float w)
 {
@@ -1558,6 +1637,19 @@ static void lx_layout_tools(float x, float& y, float w)
         gd.title = "Use default"; gd.help = "Back to gamefiles in the game folder."; gd.disabled = g_gamefiles.empty();
         Widget& go = add(W_BUTTON, RectF(x + SF(364), y, SF(150), SF(38)), BT_X_GF_OPEN);
         go.title = "Open folder"; go.help = "Opens the game files folder in Explorer.";
+        Widget& gv = add(W_BUTTON, RectF(x + SF(526), y, SF(180), SF(38)), BT_X_GF_VERIFY);
+        gv.title = "Verify game files"; gv.help = "Checks every file of your copy against a known-good dump (SHA-256; a few minutes, in its own window) and lists missing or damaged files. Read-only.";
+        y += SF(56);
+    }
+    deco(D_H2, RectF(x, y, w, SF(22)), "SHADER PIPELINES"); y += SF(30);
+    deco(D_NOTE, RectF(x, y, w, SF(40)), "For testers: saves the shader pipelines your game has built so far to shadercache\\my_pso_seed_r1.txt, "
+                                         "to send in so the shared shader list covers later chapters. Nothing is uploaded.");
+    y += SF(44);
+    {
+        Widget& px = add(W_BUTTON, RectF(x, y, SF(330), SF(38)), BT_X_SEED_EXPORT);
+        px.title = "Export discovered shader pipelines";
+        px.help = "Writes shadercache\\my_pso_seed_r1.txt in the format of the shipped list (shaderseed\\pso_seed_r1.txt): shader identifiers and render state only, no "
+                  "shader code or game data. Then shows the file in Explorer. Log: logs\\export_pipelines.log.";
         y += SF(56);
     }
     deco(D_H2, RectF(x, y, w, SF(22)), "BENCHMARK"); y += SF(30);
@@ -1628,6 +1720,8 @@ static bool lx_click(int id, int sub)
         lx_gf_pick();
     } else if (id == BT_X_GF_DEFAULT) {
         lx_gf_default();
+    } else if (id == BT_X_GF_VERIFY) {
+        lx_verify_gamefiles();
     } else if (id == BT_X_GF_OPEN) {
         ShellExecuteA(g_hw, "open", gf_dir().c_str(), NULL, NULL, SW_SHOWNORMAL);
     } else if (id == BT_X_BENCH) {
@@ -1636,6 +1730,8 @@ static bool lx_click(int id, int sub)
                         MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) return true;
         SetEnvironmentVariableA("RFOM_BENCH", "1");      // the game also turns pause-on-focus-loss off for the run
         play();
+    } else if (id == BT_X_SEED_EXPORT) {
+        lx_seed_export();
     } else if (id == BT_X_BENCH_LOGS) {
         CreateDirectoryA(path_of("logs").c_str(), NULL); CreateDirectoryA(path_of("logs\\bench").c_str(), NULL);
         ShellExecuteA(g_hw, "open", path_of("logs\\bench").c_str(), NULL, NULL, SW_SHOWNORMAL);

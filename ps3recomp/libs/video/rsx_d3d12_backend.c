@@ -1433,6 +1433,10 @@ static volatile long s_app_active = 1;
 static volatile long s_quit_req = 0;       /* 1 = ask, 2 = quit now */
 static volatile long s_quit_prompt = 0;    /* the prompt is up (the game is paused) */
 static volatile long s_shot_req = 0;
+/* the scripted benchmark (rfom_pcextra.cpp): this frame to the given PNG, without the toast */
+static wchar_t s_shot_bench[MAX_PATH]; static volatile long s_shot_bench_on = 0;
+void port_bench_shot(const wchar_t* path)
+{ wcsncpy_s(s_shot_bench, MAX_PATH, path, _TRUNCATE); InterlockedExchange(&s_shot_bench_on, 1); InterlockedExchange(&s_shot_req, 1); }
 static volatile long s_quitting = 0;       /* never pause again: a save may need to finish */
 extern volatile long g_ps3_audio_mute_rt;  /* cellAudio.c */
 extern volatile long g_ps3_savedata_busy;  /* cellSaveData.c */
@@ -1647,7 +1651,7 @@ static int pc_monitors(RECT* out, int max)
     return m.n;
 }
 
-typedef struct { u8* px; u32 w, h, pitch, fmt; } PcShot;
+typedef struct { u8* px; u32 w, h, pitch, fmt; wchar_t bench[MAX_PATH]; } PcShot;
 static float pc_half(u16 h)
 {
     const u32 s = (u32)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
@@ -1697,6 +1701,7 @@ static DWORD WINAPI pc_shot_thread(LPVOID arg)
     wchar_t path[MAX_PATH];
     _snwprintf(path, MAX_PATH, L"screenshots\\RFOM_%04u%02u%02u_%02u%02u%02u_%03u.png",
                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    if (s->bench[0]) wcscpy_s(path, MAX_PATH, s->bench);
     /* RGBA -> BGR rows for the PNG encoder */
     const u32 stride = s->w * 3;
     u8* bgr = (u8*)malloc((size_t)stride * s->h);
@@ -1731,7 +1736,7 @@ static DWORD WINAPI pc_shot_thread(LPVOID arg)
         free(bgr);
     }
     fprintf(stderr, ok ? "[screenshot] saved %ls (%ux%u)%c" : "[screenshot] FAILED writing %ls (%ux%u)%c", path, s->w, s->h, 10);
-    { extern void rfpf_toast(const char* title, const char* text, char badge);   /* project/rfom_pcfeat.cpp */
+    if (!s->bench[0]) { extern void rfpf_toast(const char* title, const char* text, char badge);   /* project/rfom_pcfeat.cpp */
       char t[MAX_PATH + 16]; snprintf(t, sizeof t, "%ls (%ux%u)", path, s->w, s->h);
       rfpf_toast(ok ? "Screenshot saved" : "Screenshot FAILED", t, 0); }
     free(s->px); free(s);
@@ -2105,6 +2110,17 @@ static HWND create_window(u32 width, u32 height, const char* title)
     "#define PC_SRC(uv) easu(uv)\n" \
     "#else\n" \
     "#define PC_SRC(uv) t0.Sample(s0, uv).rgb\n" \
+    "#endif\n" \
+    "#ifdef PC_LUT\n" \
+    "cbuffer L : register(b1) { float4 lut[4096]; };\n" \
+    "float3 lutf(int3 i) { return lut[i.z * 256 + i.y * 16 + i.x].rgb; }\n" \
+    "float3 grade(float3 c) { float3 p = saturate(c) * 15.0; int3 i = min(int3(p), 14); float3 f = p - float3(i);\n" \
+    "  float3 a = lerp(lerp(lutf(i), lutf(i + int3(1, 0, 0)), f.x), lerp(lutf(i + int3(0, 1, 0)), lutf(i + int3(1, 1, 0)), f.x), f.y);\n" \
+    "  float3 b = lerp(lerp(lutf(i + int3(0, 0, 1)), lutf(i + int3(1, 0, 1)), f.x), lerp(lutf(i + int3(0, 1, 1)), lutf(i + int3(1, 1, 1)), f.x), f.y);\n" \
+    "  return lerp(a, b, f.z); }\n" \
+    "#define PC_GRADE(c) c = grade(c)\n" \
+    "#else\n" \
+    "#define PC_GRADE(c)\n" \
     "#endif\n"
 static const char s_blit_hlsl[] =
     "Texture2D t0 : register(t0); SamplerState s0 : register(s0);\n"
@@ -2132,6 +2148,7 @@ static const char s_blit_hlsl[] =
     "             + t0.Sample(s0, i.uv + float2(-k.y, 0)).rgb + t0.Sample(s0, i.uv + float2(k.y, 0)).rgb;\n"
     "    c = saturate(c + k.x * (c * 4 - n) * 0.5);\n"
     "  }\n"
+    "  PC_GRADE(c);\n"
     "  if (k.w > 0) c = pow(saturate(c), k.w);\n"
     "  if (k2.y > 0.5) c = cvd(c, k2.y);\n"
     "  return float4(c, 1); }\n";
@@ -2185,6 +2202,7 @@ static const char s_blit_hdr_hlsl[] =
     "             + t0.Sample(s0, i.uv + float2(-k.y, 0)).rgb + t0.Sample(s0, i.uv + float2(k.y, 0)).rgb;\n"
     "    c = saturate(c + k.x * (c * 4 - n) * 0.5);\n"
     "  }\n"
+    "  PC_GRADE(c);\n"
     "  if (k2.y > 0.5) c = cvd(c, k2.y);\n"
     "  return float4(hdr(saturate(c), i.p.xy), 1); }\n";
 
@@ -2199,6 +2217,79 @@ static int sc_get_buffers(void)
         h.ptr += s_sc_rtv_inc;
     }
     return 0;
+}
+
+/* RFOM_LUT=<name> (remaster, default off = the PS3 look): colour grading with luts\\<name>.cube (Adobe/Resolve
+ * .cube 3D LUT, any LUT_3D_SIZE 2..64, DOMAIN 0..1), resampled to 16^3 and held in a 64 KB constant buffer (b1)
+ * of the present pass, applied to the game's SDR picture before gamma / the colour-blind filter / HDR.
+ * RFOM_LUT_MIX=0..100 (default 100) blends it with the original. Off: no buffer, no shader change, the root
+ * signature is the old one, so the present pass is byte-for-byte what it was. luts\\original.cube is an
+ * identity LUT (the original look) and the template for making packs. */
+static ID3D12Resource* s_lut_buf = NULL;
+static int lut_parse(const char* path, float* out /* 4096*4 */)
+{
+    FILE* f = fopen(path, "r");
+    if (!f) return 0;
+    char ln[256]; int n = 0, got = 0, cap = 0; float* src = NULL;
+    while (fgets(ln, sizeof ln, f)) {
+        const char* p = ln; while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '#' || *p == '\n' || *p == '\r') continue;
+        if (!strncmp(p, "LUT_3D_SIZE", 11)) { n = atoi(p + 11); if (n < 2 || n > 64) break;
+                                              cap = n * n * n; src = (float*)malloc(sizeof(float) * 3 * (size_t)cap); continue; }
+        if ((*p >= 'A' && *p <= 'Z')) continue;   /* TITLE, DOMAIN_MIN/MAX, LUT_1D_SIZE (1D not supported: n stays 0) */
+        if (!src) continue;
+        float r, g, b;
+        if (sscanf(p, "%f %f %f", &r, &g, &b) == 3 && got < cap) { src[3 * got] = r; src[3 * got + 1] = g; src[3 * got + 2] = b; got++; }
+    }
+    fclose(f);
+    if (!src || got != cap) { free(src); return 0; }
+    for (int z = 0; z < 16; z++) for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+        const float q[3] = { x / 15.0f * (n - 1), y / 15.0f * (n - 1), z / 15.0f * (n - 1) };
+        int i0[3], i1[3]; float t[3];
+        for (int a = 0; a < 3; a++) { i0[a] = (int)q[a]; if (i0[a] > n - 2) i0[a] = n - 2; i1[a] = i0[a] + 1; t[a] = q[a] - (float)i0[a]; }
+        float* o = out + 4 * (z * 256 + y * 16 + x);
+        for (int ch = 0; ch < 3; ch++) {
+            float v = 0.0f;
+            for (int k = 0; k < 8; k++) {   /* .cube order: red fastest, then green, then blue */
+                const int xi = (k & 1) ? i1[0] : i0[0], yi = (k & 2) ? i1[1] : i0[1], zi = (k & 4) ? i1[2] : i0[2];
+                const float w = ((k & 1) ? t[0] : 1 - t[0]) * ((k & 2) ? t[1] : 1 - t[1]) * ((k & 4) ? t[2] : 1 - t[2]);
+                v += w * src[3 * ((zi * n + yi) * n + xi) + ch];
+            }
+            o[ch] = v;
+        }
+        o[3] = 1.0f;
+    }
+    free(src);
+    return 1;
+}
+static void lut_init(ID3D12Device* d)
+{
+    const char* e = getenv("RFOM_LUT");
+    if (!e || !*e || !strcmp(e, "0") || !_stricmp(e, "off")) return;
+    char path[MAX_PATH]; snprintf(path, sizeof path, "luts\\%s%s", e, strchr(e, '.') ? "" : ".cube");
+    static float tab[4096 * 4];
+    if (!lut_parse(path, tab)) { fprintf(stderr, "[display] colour LUT %s: not found or not a 3D .cube LUT; off%c", path, 10); return; }
+    float mix = 1.0f;
+    { const char* m = getenv("RFOM_LUT_MIX"); if (m && *m) { mix = (float)atof(m) / 100.0f; if (mix < 0) mix = 0; if (mix > 1) mix = 1; } }
+    for (int z = 0; z < 16; z++) for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+        float* o = tab + 4 * (z * 256 + y * 16 + x);
+        o[0] = x / 15.0f + (o[0] - x / 15.0f) * mix; o[1] = y / 15.0f + (o[1] - y / 15.0f) * mix; o[2] = z / 15.0f + (o[2] - z / 15.0f) * mix;
+    }
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC rd = {0};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = sizeof tab; rd.Height = 1; rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(d->lpVtbl->CreateCommittedResource(d, &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
+                                                  &IID_ID3D12Resource, (void**)&s_lut_buf))) { s_lut_buf = NULL; return; }
+    void* p = NULL; const D3D12_RANGE none = {0, 0};
+    if (FAILED(s_lut_buf->lpVtbl->Map(s_lut_buf, 0, &none, &p)) || !p) { s_lut_buf->lpVtbl->Release(s_lut_buf); s_lut_buf = NULL; return; }
+    memcpy(p, tab, sizeof tab); s_lut_buf->lpVtbl->Unmap(s_lut_buf, 0, NULL);
+    fprintf(stderr, "[display] colour LUT: %s, mix %.0f%% (RFOM_LUT)%c", path, mix * 100.0f, 10);
+}
+/* after every SetGraphicsRootSignature(s_blit_rs): the LUT's root CBV (no-op when the LUT is off) */
+static void lut_bind(ID3D12GraphicsCommandList* cl)
+{
+    if (s_lut_buf) cl->lpVtbl->SetGraphicsRootConstantBufferView(cl, 2, s_lut_buf->lpVtbl->GetGPUVirtualAddress(s_lut_buf));
 }
 
 #include "rsx_osd.inc"   /* in-swapchain toasts / F3 overlay (rfom_pcfeat.cpp) */
@@ -2238,7 +2329,10 @@ static int blit_init(void)
 
     D3D12_DESCRIPTOR_RANGE rg = {0};
     rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = 1;
-    D3D12_ROOT_PARAMETER rp[2] = {0};
+    lut_init(d);
+    D3D12_ROOT_PARAMETER rp[3] = {0};
+    rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    rp[2].Descriptor.ShaderRegister = 1; rp[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rp[0].Constants.ShaderRegister = 0; rp[0].Constants.Num32BitValues = 8;
     rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -2253,7 +2347,7 @@ static int blit_init(void)
     sm.AddressU = sm.AddressV = sm.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sm.MaxLOD = D3D12_FLOAT32_MAX; sm.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_ROOT_SIGNATURE_DESC rd = {0};
-    rd.NumParameters = 2; rd.pParameters = rp; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &sm;
+    rd.NumParameters = s_lut_buf ? 3 : 2; rd.pParameters = rp; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &sm;
     ID3DBlob* sig = NULL; ID3DBlob* err = NULL;
     hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err);
     if (FAILED(hr)) { if (err) err->lpVtbl->Release(err); return -1; }
@@ -2263,13 +2357,14 @@ static int blit_init(void)
     if (FAILED(hr)) return -1;
 
     ID3DBlob *vsb = NULL, *psb = NULL;
-    const D3D_SHADER_MACRO fsr1_def[] = { { "PC_FSR1", "1" }, { NULL, NULL } };
+    const D3D_SHADER_MACRO fsr1_def[] = { { "PC_FSR1", "1" }, { s_lut_buf ? "PC_LUT" : NULL, "1" }, { NULL, NULL } };
+    const D3D_SHADER_MACRO lut_def[] = { { "PC_LUT", "1" }, { NULL, NULL } };
     const char* bsrc = g_pc_hdr_active ? s_blit_hdr_hlsl : s_blit_hlsl;
     const SIZE_T blen = g_pc_hdr_active ? sizeof s_blit_hdr_hlsl - 1 : sizeof s_blit_hlsl - 1;
     if (FAILED(D3DCompile(bsrc, blen, "present_blit", NULL, NULL, "vs", "vs_5_0", 0, 0, &vsb, &err))) {
         if (err) { printf("[D3D12] present blit VS: %s\n", (const char*)err->lpVtbl->GetBufferPointer(err)); err->lpVtbl->Release(err); }
         return -1; }
-    if (FAILED(D3DCompile(bsrc, blen, "present_blit", s_blit_fsr1 ? fsr1_def : NULL, NULL, "ps", "ps_5_0", 0, 0, &psb, &err))) {
+    if (FAILED(D3DCompile(bsrc, blen, "present_blit", s_blit_fsr1 ? fsr1_def : s_lut_buf ? lut_def : NULL, NULL, "ps", "ps_5_0", 0, 0, &psb, &err))) {
         if (err) { printf("[D3D12] present blit PS: %s\n", (const char*)err->lpVtbl->GetBufferPointer(err)); err->lpVtbl->Release(err); }
         vsb->lpVtbl->Release(vsb); return -1; }
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {0};
@@ -2918,6 +3013,7 @@ static void present_draw_frame(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D
     cl->lpVtbl->RSSetViewports(cl, 1, &vp);
     cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
     cl->lpVtbl->SetGraphicsRootSignature(cl, s_blit_rs);
+    lut_bind(cl);
     cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_blit_srv_heap);
     D3D12_GPU_DESCRIPTOR_HANDLE g;
     s_blit_srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_blit_srv_heap, &g);
@@ -3222,7 +3318,8 @@ static void present_blit(int vs)
         if (ps && SUCCEEDED(shot_buf->lpVtbl->Map(shot_buf, 0, &rr, &p)) && p) {
             ps->px = (u8*)malloc((size_t)pitch * h);
             if (ps->px) { memcpy(ps->px, (u8*)p + shot_fp.Offset, (size_t)pitch * h);
-                          ps->w = w; ps->h = h; ps->pitch = pitch; ps->fmt = (u32)s_sc_fmt; }
+                          ps->w = w; ps->h = h; ps->pitch = pitch; ps->fmt = (u32)s_sc_fmt;
+                          if (InterlockedExchange(&s_shot_bench_on, 0)) wcscpy_s(ps->bench, MAX_PATH, s_shot_bench); }
             D3D12_RANGE wr0 = { 0, 0 }; shot_buf->lpVtbl->Unmap(shot_buf, 0, &wr0);
         }
         HANDLE th = (ps && ps->px) ? CreateThread(NULL, 0, pc_shot_thread, ps, 0, NULL) : NULL;

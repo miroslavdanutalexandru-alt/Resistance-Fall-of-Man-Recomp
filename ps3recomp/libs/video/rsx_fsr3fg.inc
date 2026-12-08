@@ -310,6 +310,7 @@ static ffxReturnCode_t f3_present_cb(f3PresentCb* p, void* user)
         cl->lpVtbl->RSSetViewports(cl, 1, &vp);
         cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
         cl->lpVtbl->SetGraphicsRootSignature(cl, s_blit_rs);
+        lut_bind(cl);
         cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_f3_srv_heap);
         cl->lpVtbl->SetPipelineState(cl, s_fg_over_pso);
         cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
