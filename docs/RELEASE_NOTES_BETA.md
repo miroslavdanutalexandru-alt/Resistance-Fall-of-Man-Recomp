@@ -12,6 +12,8 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 
+- **Motion blur (PC remaster, off by default, *Not yet tested in game*).** Launcher › Graphics › PC remaster › *Motion blur (remaster)*: Off / 25 / 50 / 75 / 100% (`PORT_MBLUR`). Blurs moving parts of the picture along the motion data that FSR 3.1 / DLSS / XeSS already use. It is drawn before the HUD, and the weapon stays sharp. Needs one of those upscalers.
+
 - **Modern aiming for controllers (issue #36, off by default, *Not yet tested in game*).** Launcher > Controls > Controller > *Modern aiming* (also in F9, applies at once; `PORT_PAD_MODERN_AIM=1`). The game turns left/right and up/down separately with a squared response, so pushing the right stick diagonally turns slowly and drifts toward straight lines. With this on the right stick aims radially, like Halo MCC: the view turns in the direction you push, as fast diagonally as straight. *Modern aiming curve* (`PORT_PAD_MODERN_CURVE`: Classic = the game's feel, Linear, 1.5, 3) and *Modern aiming deadzone* (`PORT_PAD_MODERN_DZ`, default 24%) tune it; the outer and anti-deadzone settings still apply. The move stick is unchanged.
 
 ### Graphics accuracy
