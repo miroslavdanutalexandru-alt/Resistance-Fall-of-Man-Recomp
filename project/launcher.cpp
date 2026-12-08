@@ -688,7 +688,7 @@ static int g_drag = 0;                   // slider being dragged
 // toggles
 enum { TG_INVERT = 1 };
 // buttons
-enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK };
+enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK, BT_HANDHELD };
 // key capture
 static int g_cap_a = -1, g_cap_k = -1;   // action/slot being captured (-2 = mouse release key)
 static std::wstring g_toast; static DWORD g_toast_until = 0;
@@ -807,7 +807,13 @@ static void layout_recommend_panel(float x, float& y, float w)
     bd.help = "Battery-friendly handheld settings: PS3 resolution with FSR 3.1 anti-aliasing, 40 fps (set the Deck's "
               "screen to 40 Hz), 30 fps menus, a 1280 x 800 window, 150% UI and Xbox button prompts. Also the "
               "defaults when the launcher runs on a Steam Deck. Controls are not changed.";
-    deco(D_LABEL_DIM, RectF(x + SF(468), y, w - SF(468), SF(36)),
+    Widget& bh = add(W_BUTTON, RectF(x + SF(462), y, SF(190), SF(36)), BT_HANDHELD);
+    bh.title = "Preset: Handheld 800p";
+    bh.help = "Remaster preset for any handheld PC (Steam Deck, ROG Ally, Legion Go...): 1280 x 800 window, FSR 3.1 "
+              "Quality (the scene at 67% of 720p, rebuilt by FSR), the low quality tier, 150% UI, Xbox prompts and "
+              "a choice of 60 fps (60 Hz screen) or 40 fps (40 Hz mode, longer battery). It only changes settings "
+              "that already exist; Auto-detect undoes it.";
+    deco(D_LABEL_DIM, RectF(x + SF(664), y, w - SF(664), SF(36)),
          differs_from_recommended() ? "Your settings differ from the recommendation." : "Using the recommended settings.");
     y = top + SF(150) + SF(22);
 }
@@ -1517,6 +1523,24 @@ static void deck_preset()
     save_settings();
     toast(std::string("Steam Deck preset: ") + st + ", 40 fps, 1280 x 800, UI 150%, 30 fps menus");
 }
+// Remaster: handheld preset (any handheld PC): the Deck preset's choices, then FSR 3.1 Quality at the 720p render
+// resolution and 60 or 40 fps. Uses existing settings only.
+static void handheld_preset()
+{
+    const int r = MessageBoxA(g_hw, "Handheld preset (1280 x 800, FSR 3.1 Quality).\n\nYes = 60 fps (60 Hz screen).\n"
+                              "No = 40 fps (40 Hz mode, longer battery life).", "Preset: Handheld 800p",
+                              MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (r == IDCANCEL) return;
+    deck_preset();
+    auto sel = [](int si, const char* v) {
+        for (size_t i = 0; i < g_set[si].choices.size(); i++)
+            if (!strcmp(g_set[si].choices[i].value, v)) g_set[si].sel = (int)i;
+    };
+    sel(S_RES, "1"); sel(S_FSR, "1"); sel(S_UPSCALE, "0.667"); sel(S_FPS, r == IDYES ? "60" : "40");
+    save_settings();
+    toast(std::string("Handheld preset: 1280 x 800, FSR 3.1 Quality, ") + (r == IDYES ? "60" : "40") +
+          " fps, UI 150%, Xbox prompts");
+}
 static void restore_graphics()
 {
     for (int si = 0; si < S_INPUT_FIRST; si++) g_set[si].sel = g_set[si].def;
@@ -2026,6 +2050,8 @@ static void click(int i, float x, float y)
                 toast("Everything reset to defaults (graphics: the recommendation for this PC)."); }
         } else if (w.id == BT_DECK) {
             deck_preset();
+        } else if (w.id == BT_HANDHELD) {
+            handheld_preset();
         } else if (w.id == BT_AUTO) {
             apply_recommended();
             char st[200]; rfac::describe(g_rec, st, sizeof st);
