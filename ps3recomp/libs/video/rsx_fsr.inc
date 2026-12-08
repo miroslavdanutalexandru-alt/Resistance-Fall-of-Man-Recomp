@@ -833,6 +833,24 @@ static int fsr_rm_near_quick(int vs_idx, const char* csrc, const float* epi)
     if (!fsr_probe(ve, pg, (const float*)csrc, epi, 0, o, q)) return 0;
     return (o[0] != 0.0f || o[1] != 0.0f || o[2] != 0.0f || o[3] != 0.0f) && rfom_viewmodel_near(o[0], o[1], o[3], vm);
 }
+static int fsr_mblur(void);
+static int fsr_vmk_env(void)
+{
+    static int v = -1; if (v < 0) v = dlss_env_i("PORT_MBLUR_WEAPON_MASK", 1, 0, 1);   /* 0 = no weapon mask (old blur) */
+    return v;
+}
+/* PORT_MBLUR weapon mask: is this view-attached-key draw near the eye in THIS draw? The key's fsr_key_near answer is
+ * carried per mesh/material for up to 64 frames, so a world mesh that once passed near the eye would stay unblurred for
+ * about a second; the mask re-probes each such draw every frame (one vertex-program run, view-attached keys only, at
+ * most 512 a frame, then the cached answer). Only while motion blur is on: the motion-vector path never reads it. */
+static int fsr_vm_fresh(int vs_idx, const char* csrc, const float* epi, u32 fr)
+{
+    static u32 bf, bn;   /* FIFO thread only */
+    if (bf != fr) { bf = fr; bn = 0; }
+    if (bn >= 512u) return 1;
+    bn++;
+    return fsr_rm_near_quick(vs_idx, csrc, epi);
+}
 /* Is this draw key view-attached (weapon / arms)? Probed on the key's first draw of a frame when last frame had no
  * answer for it (and every 64th frame per key), carried in the key's map entry: 2 near the eye, 1 not, 0 unknown
  * (over the 256 probes a frame). Matched weapon draws are never re-matched, so the over-budget path could not learn
@@ -1515,7 +1533,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
     float* vpx = (float*)(dst + 8192);
     vpx[4] = epi[4] + nx; vpx[5] = epi[5] + ny;   /* v181: write only (dst is write-combined) */
     dr->fsr = 1; dr->fsr_frame = fr; dr->fsr_prev = (u32)prev_off; dr->fsr_jnx = nx; dr->fsr_jny = ny;
-    dr->fsr_vm = (u8)(kn == 2 || dr->fsr_mt == 7);
+    dr->fsr_vm = (u8)(dr->fsr_mt == 7 || (kn == 2 && (!fsr_vmk_env() || fsr_mblur() <= 0 || fsr_vm_fresh(vs_idx, csrc, epi, fr))));
     if (dlss_cam_exact()) {
         CamFrame* cf = cam_frame(fr);
         cf->jnx = nx; cf->jny = ny;
@@ -2858,8 +2876,7 @@ static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int r
     const float tw = (float)rt->w, th = (float)rt->h;
     ID3D12PipelineState* last = NULL;
     u32 n = 0, ncut = 0, nrx = 0, nmul = 0;
-    static int vmk_env = -1; if (vmk_env < 0) vmk_env = dlss_env_i("PORT_MBLUR_WEAPON_MASK", 1, 0, 1);   /* 0 = no weapon mask (old blur) */
-    const int vmk = vmk_env && fsr_mblur() > 0 && !fsr_dbg_view() && !s_vmk_fail;   /* PORT_MBLUR weapon mask: draws noted only */
+    const int vmk = fsr_vmk_env() && fsr_mblur() > 0 && !fsr_dbg_view() && !s_vmk_fail;   /* PORT_MBLUR weapon mask: draws noted only */
     static u32 s_vml[512]; u32 nvm = 0;
     for (u32 d = d0; d < d1 && d < MAX_DRAWS; d++) {
         const D3D12DrawRecord* dr = &T_DRAWS[d];
