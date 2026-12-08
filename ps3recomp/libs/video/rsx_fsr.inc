@@ -2883,11 +2883,31 @@ static const char s_mg_hlsl[] =
 "Texture2D src : register(t0);\n"
 "Texture2D<float2> mvt : register(t1);\n"
 "Texture2D<float> zt : register(t2);\n"
-"cbuffer K : register(b0) { float4 k; };\n"   /* x: RSX_DLSS_DEBUG view, y: render/output, z: motion scale */
+"cbuffer K : register(b0) { float4 k; };\n"   /* x: RSX_DLSS_DEBUG view, y: render/output, z: motion scale, w: PORT_MBLUR strength */
 "float4 vs(uint i : SV_VertexID) : SV_Position { float2 t = float2((i << 1) & 2, i & 2); return float4(t * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
 "float4 ps(float4 p : SV_Position) : SV_Target {\n"
 "    float4 c = src.Load(int3(p.xy, 0));\n"
-"    if (k.x < 0.5) return c;\n"
+"    if (k.x < 0.5) {\n"
+"        if (k.w <= 0.0) return c;\n"   /* PORT_MBLUR: blur along this pixel's own motion (UV, towards the previous frame) */
+"        float W, H; src.GetDimensions(W, H);\n"
+"        float rW, rH; mvt.GetDimensions(rW, rH);\n"
+"        int2 qm = int2(rW, rH) - 1;\n"
+"        float2 mc = mvt.Load(int3(min(int2(p.xy * k.y), qm), 0));\n"
+"        float2 d = mc * float2(W, H) * k.w;\n"
+"        float len = length(d), mx = W * 0.05;\n"
+"        if (len > mx) { d *= mx / len; len = mx; }\n"
+"        if (len < 0.75) return c;\n"
+"        float lc = length(mc);\n"
+"        float3 acc = c.rgb; float ws = 1.0;\n"
+"        [unroll] for (int i = 0; i < 8; i++) {\n"
+"            float t = ((float)i + 0.5) / 8.0 - 0.5;\n"
+"            float2 sp = clamp(p.xy + d * t, float2(0, 0), float2(W, H) - 1.0);\n"
+"            float2 mt = mvt.Load(int3(min(int2(sp * k.y), qm), 0));\n"   /* a tap that moves less (the weapon, a target tracked by the camera) is in front: keep it out */
+"            float w = saturate(length(mt) / max(lc, 1e-6));\n"
+"            acc += src.Load(int3(int2(sp), 0)).rgb * w; ws += w;\n"
+"        }\n"
+"        return float4(acc / ws, c.a);\n"
+"    }\n"
 "    int3 q = int3(int2(p.xy * k.y), 0);\n"
 "    float3 l = dot(c.rgb, float3(0.299, 0.587, 0.114)) * 0.35;\n"
 "    float z = zt.Load(q);\n"
@@ -2900,7 +2920,21 @@ static const char s_mg_hlsl[] =
 "               t == 6 ? float3(1, 0, 1) : t == 7 ? float3(1, 1, 1) : t == 8 ? float3(0.6, 0.3, 1) : float3(1, 0, 0);\n"
 "    return float4(l + mc * 0.6, c.a);\n"
 "}\n";
-static int fsr_merge(int slot)
+/* PORT_MBLUR=0..100 (default 0 = off, the PS3 look): remaster motion blur in the merge pass above, along the
+ * motion vectors the upscaler was given (needs FSR 3.1 / DLSS / XeSS on). Strength in percent of one frame's motion,
+ * capped at 5% of the screen width. Runs before the HUD (the scene surface, not the swap chain); off on frames the
+ * upscaler resets (camera cuts, frame gaps). No per-pixel weapon test (the merge has no view-attached tag and R1's
+ * weapon depth is not known): taps that move less than the pixel are only weighted down. port_mblur_set():
+ * live change (in-game menu). */
+static volatile int s_mblur = -1;
+static int fsr_mblur(void)
+{
+    if (s_mblur < 0) { const char* e = getenv("PORT_MBLUR"); int v = e && *e ? atoi(e) : 0; s_mblur = v < 0 ? 0 : v > 100 ? 100 : v; }
+    return s_mblur;
+}
+void port_mblur_set(int pct) { s_mblur = pct < 0 ? 0 : pct > 100 ? 100 : pct; }
+int port_mblur_get(void) { return fsr_mblur(); }
+static int fsr_merge(int slot, int reset)
 {
     OffRT* rt = &s_d3d.off_rt[slot];
     ID3D12Device* dv = s_d3d.device;
@@ -2961,7 +2995,8 @@ static int fsr_merge(int slot)
     }
     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
     fsr_barrier(s_fsr_out, &s_fsr_out_st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    if (fsr_dbg_view()) {
+    const int mbl = (fsr_dbg_view() || reset) ? 0 : fsr_mblur();   /* cuts / frame gaps: last frame's motion is not valid */
+    if (fsr_dbg_view() || mbl) {
         const D3D12_RESOURCE_STATES rd2 = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         fsr_barrier(s_fsr_mv, &s_fsr_mv_st, rd2);
         fsr_barrier(s_fsr_z, &s_fsr_z_st, rd2);
@@ -2979,7 +3014,7 @@ static int fsr_merge(int slot)
     D3D12_GPU_DESCRIPTOR_HANDLE gh; s_mg_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_mg_heap, &gh);
     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 0, gh);
     {   const float uf = (s_fsr_up_r > 0.0f && s_fsr_up_r < 1.0f) ? s_fsr_up_r : 1.0f;
-        const float k[4] = { (float)fsr_dbg_view(), uf, fsr_dbg_scale(), 0.0f };
+        const float k[4] = { (float)fsr_dbg_view(), uf, fsr_dbg_scale(), (float)mbl * 0.01f };
         cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 1, 4, k, 0); }
     cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
     vp_set_heaps(cl);   /* + the guest sampler heap (Phase 2) */
@@ -3714,7 +3749,7 @@ static void fsr_dispatch(void)
       } }
     s_fsr_last_frame = s_fsr_frame_r;
     s_fsr_disp_frame = s_fsr_frame_r; s_fsr_disp_ms = GetTickCount64();
-    if (!fsr_merge(slot)) {
+    if (!fsr_merge(slot, dd.reset ? 1 : 0)) {
         fsr_barrier(s_fsr_out, &s_fsr_out_st, D3D12_RESOURCE_STATE_COPY_SOURCE);
         off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_DEST);
         cl->lpVtbl->CopyResource(cl, rt->res, s_fsr_out);

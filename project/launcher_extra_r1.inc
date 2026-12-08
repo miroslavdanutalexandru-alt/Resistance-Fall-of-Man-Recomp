@@ -105,6 +105,14 @@ static void lx_register()
            "with a recent driver. Auto picks Reflex on NVIDIA and Anti-Lag 2 on AMD. Default leaves it to the row above. "
            "Not used while frame generation is on (that has its own). Experimental.", "PORT_LATENCY",
            { {"Default  (Low latency row)", ""}, {"Off", "off"}, {"NVIDIA Reflex", "reflex"}, {"AMD Anti-Lag 2", "antilag"}, {"Auto", "auto"} });
+    // rsx_fsr.inc fsr_merge: remaster motion blur along the upscaler's motion vectors (before the HUD)
+    lx_add(0, "mblur", "Motion blur (remaster)",
+           "PC remaster option, Off = the PS3 look. Blurs moving parts of the picture along their motion, before the "
+           "HUD is drawn (the HUD stays sharp; the weapon can blur when it moves). Needs Anti-aliasing / upscaling set to FSR 3.1, DLSS or "
+           "XeSS (it uses their motion data); with anything else it does nothing. Strength is how much of one frame's "
+           "motion is blurred.",
+           "PORT_MBLUR", { {"Off  (PS3 original)", ""}, {"Low  (25%)", "25"}, {"Medium  (50%)", "50"},
+                           {"High  (75%)", "75"}, {"Full  (100%)", "100"} });
     lx_add(0, "hudfix", "Ultrawide HUD",
            "With an ultrawide Aspect ratio the picture is stretched from 16:9. Centred keeps the HUD and menus (ammo, "
            "health, text) undistorted in a centred 16:9 area, while full-screen fades, damage tints and the scope's "

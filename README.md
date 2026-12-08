@@ -270,6 +270,14 @@ There is no *Sprint button* option (Resistance 2 / 3 have one): this game starts
 | Graphics › Quality | Ambient occlusion | **Game**, Port SSAO (extra), CACAO, Off | `RFOM_AO_MODE` = (game) / `1` / `cacao` / `off` (`RSX_SSAO=1` still means Port SSAO). Fall of Man has no AO of its own, so Game and Off look the same. CACAO: AMD FidelityFX CACAO (`rsx_cacao.inc`, higher quality) at the same point as the port SSAO, from the game camera's near / far / field of view; `RSX_CACAO_RADIUS` (0.6, in metres) and `RSX_CACAO_STRENGTH` (0.5) tune it (smaller than FFX's defaults so flat walls and facades stay unshaded). Also in F9 (on restart). Port SSAO: A screen-space AO pass computed from the scene depth when the scene pass ends, before the game's post-processing. Both are applied at the end of the solid scene, before smoke, fog and other see-through effects (`RFOM_AO_BEFORE_FX=0`: after them, the old point). `RSX_SSAO_STRENGTH=<0..1>` (0.6) and `RSX_SSAO_RADIUS=<0.1..8>` (1.0) tune it |
 | Graphics › Quality | Ambient occlusion quality | **Medium**, Low, High | `RFOM_AO_QUALITY` = (medium) / `low` / `high`: CACAO quality preset (3 / 5 / 12 samples per pixel). |
 
+### PC remaster options (off by default)
+
+Optional extras that the PS3 version doesn't have. Each one is Off by default, which keeps the PS3 look.
+
+| Page | Option | Values | Notes |
+|---|---|---|---|
+| Graphics › PC remaster | Motion blur (remaster) | **Off**, Low 25%, Medium 50%, High 75%, Full 100% | `PORT_MBLUR=0..100`: blurs the picture along the motion vectors that FSR 3.1 / DLSS / XeSS already get, in the pass that writes the upscaled scene back (`rsx_fsr.inc` `fsr_merge`), so it is drawn before the HUD. Off on frames where the upscaler resets its history (camera cuts, frame gaps). Taps that move less than the pixel are weighted down; there is no per-pixel weapon test (R1's weapon depth is not known), so the weapon can blur when it moves on screen. Strength is a share of one frame's motion, capped at 5% of the screen width. It needs one of those upscalers; with anything else it has no effect. Off: no extra GPU work. |
+
 
 ### Effects Resistance 2 / 3 can turn off that this game doesn't have
 
@@ -284,7 +292,7 @@ The options are sorted into pages (the same pages as the Resistance 2 / 3 launch
 | N | Page | What is on it |
 |---|---|---|
 | 0 | Display | Screen (mode, window size, monitor, resizable window, Alt+Enter, aspect ratio, seamless level loads), Frame rate (limit, menu frame rate, VSync, tearing), HDR |
-| 1 | Graphics | Resolution (render resolution, scaling), Quality (texture filtering, LOD bias, shadow maps, ambient occlusion), View (field of view), Accessibility (colour-blind filter) |
+| 1 | Graphics | Resolution (render resolution, scaling), Quality (texture filtering, LOD bias, shadow maps, ambient occlusion), View (field of view), Accessibility (colour-blind filter), PC remaster (opt-in extras, Off = PS3 look) |
 | 2 | Upscaling & Frame Gen | Anti-aliasing and upscaling (DLSS / FSR / XeSS, DLSS model, sharpening, object motion vectors), Frame generation and latency (Frame Generation, Reflex) |
 | 3 | Performance | Shader cache (compile before playing, compile threads, **Rebuild shader cache**) |
 | 4 | Controls | Key bindings, Mouse, Controller, Gyro, Controller buttons |

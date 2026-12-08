@@ -16,6 +16,7 @@ static const CatGroup g_cat[] = {
     { P_GRAPHICS, "QUALITY",                      "aniso lodbias shadowscale ssao aoquality", nullptr },
     { P_GRAPHICS, "VIEW",                         "@fov", nullptr },
     { P_GRAPHICS, "ACCESSIBILITY",                "colorblind", nullptr },
+    { P_GRAPHICS, "PC REMASTER (OFF = PS3 LOOK)", "mblur", nullptr },
     { P_UPSCALE,  "ANTI-ALIASING AND UPSCALING",  "fsr upscale dlsspreset sharpen fsr_sharp objmv", nullptr },
     { P_UPSCALE,  "FRAME GENERATION AND LATENCY", "dlss_fg fg_backend reflex latency", nullptr },
     { P_PERF,     "SHADER CACHE",                 "precompile shaderseed shaderthreads psolibkeep", nullptr },
