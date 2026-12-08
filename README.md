@@ -379,6 +379,7 @@ Privacy: the server sees your IP address and player name, and may log the lobby 
 | Audio output | **Auto**, Stereo, 5.1, 7.1 | `PORT_AUDIO_CHANNELS=2\|6\|8` | Auto = the Windows device's speaker setup |
 | Audio buffer | **Auto** (100 ms; 150 ms under 12 CPU threads), 80, 100, 150, 200 ms | `PORT_AUDIO_BUFFER_MS` | See *Audio*. |
 | Headphone 3D audio (remaster) | **Off**, On | `PORT_SPATIAL_AUDIO=1` | 7.1 mix through Windows Spatial Sound (Windows Sonic / Dolby Atmos / DTS Headphone:X must be chosen in Windows); falls back to the normal output |
+| Colour grading (LUT) (remaster) | **Off**, Original (identity), Custom | `RFOM_LUT=<name>` (`luts\<name>.cube`), `RFOM_LUT_MIX=0..100` | 3D colour LUT on the final picture (any .cube LUT_3D_SIZE 2..64, resampled to 16³), before Brightness / colour-blind filter / HDR. `luts\original.cube` = identity (the PS3 look, template for packs). Off: the present pass is unchanged. |
 | Full dynamic range (remaster) | **Off**, On | `PORT_AUDIO_FULL_RANGE=1` | Fixed -6 dB headroom before the port's peak limiter (the games have no compressor), so loud scenes stop pumping; quieter overall |
 | In the background | **Pause and mute**, Mute only, Keep running | `RSX_FOCUS_PAUSE=0\|1`, `RSX_FOCUS_MUTE=0\|1` | What happens on Alt+Tab or a click on another window. Pausing frees the CPU/GPU, releases the mouse and resumes exactly where you were. |
 

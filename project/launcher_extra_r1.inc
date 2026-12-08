@@ -178,6 +178,16 @@ static void lx_register()
            "use HDR paper white. Also in game: F9 (changes at once).", "PS3_DISPLAY_GAMMA",
            { {"1.0  (as the game)", ""}, {"0.8  (brighter)", "0.8"}, {"0.9  (brighter)", "0.9"}, {"1.1  (darker)", "1.1"},
              {"1.2  (darker)", "1.2"} });
+    lx_add(0, "lut", "Colour grading (LUT)",
+           "Remaster option. Off (default) = the PS3 look. Grades the final picture with a 3D colour LUT from the "
+           "luts folder (.cube files from Resolve, Photoshop, OBS packs...): original.cube is an identity LUT (the "
+           "original look, the template to make your own), custom.cube is yours. Applied before Brightness, the "
+           "colour-blind filter and HDR; the HUD is graded too. No cost when Off.", "RFOM_LUT",
+           { {"Off  (PS3 look)", ""}, {"Original (identity)", "original"}, {"Custom (luts\\custom.cube)", "custom"} });
+    lx_add(0, "lutmix", "Colour grading strength",
+           "How much of the LUT is used: 100% = the LUT as made, lower blends it with the original picture. Only "
+           "with Colour grading on.", "RFOM_LUT_MIX",
+           { {"100%", ""}, {"75%", "75"}, {"50%", "50"}, {"25%", "25"} });
     lx_add(6, "language", "Game language",
            "The language the game is told the console uses: its text and speech, for the languages your copy of the "
            "game has (others fall back to English). Windows language = the language of Windows. Also in game: F9 "

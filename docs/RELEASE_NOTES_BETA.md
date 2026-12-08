@@ -12,6 +12,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 
+- **Colour grading (LUT)** (remaster, Off by default). Display › Picture: grade the picture with a `.cube` LUT from the new `luts` folder (`original.cube` = identity template, `custom.cube` = yours), with a strength setting.
 - **Discord Rich Presence shows the difficulty.** With *Discord Rich Presence* on, the status now reads e.g. "Playing (level20) - Hard".
 - **Verify game files.** Launcher *Saves & tools › Game files folder* button (`tools\verify_gamefiles.ps1`): SHA-256 of every game file against a known-good dump; lists what to copy again. Read-only.
 - **Export discovered shader pipelines (for testers).** Launcher *Saves & tools* button: writes `shadercache\my_pso_seed_r1.txt` from your own shader cache (identifiers and render state only, same format as `shaderseed\pso_seed_r1.txt`) to send in. Nothing is uploaded.

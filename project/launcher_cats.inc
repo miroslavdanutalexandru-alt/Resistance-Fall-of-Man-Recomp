@@ -11,7 +11,7 @@ static const CatGroup g_cat[] = {
     { P_DISPLAY,  "SCREEN",                       "display window monitor winremember resizable altenter aspect hudfix seamless", nullptr },
     { P_DISPLAY,  "FRAME RATE",                   "fps menufps vsync present dsync", nullptr },
     { P_DISPLAY,  "HDR",                          "hdr*", nullptr },
-    { P_DISPLAY,  "PICTURE",                      "gamma", nullptr },
+    { P_DISPLAY,  "PICTURE",                      "gamma lut lutmix", nullptr },
     { P_GRAPHICS, "RESOLUTION",                   "res filter", nullptr },
     { P_GRAPHICS, "QUALITY",                      "aniso lodbias shadowscale ssao aoquality", nullptr },
     { P_GRAPHICS, "VIEW",                         "@fov", nullptr },
