@@ -12215,6 +12215,27 @@ int rsx_d3d12_blit_from_surface(u32 src_off, u32 in_w, u32 in_h, u32 in_pitch, u
     static int en = -1;
     if (en < 0) { const char* e = getenv("RSX_GPU_BLIT"); en = e ? atoi(e) : 0; }   /* v189e: OFF by default -- broke the frame (black/beige screens, flashing, 2 fps) when the Auger fired; see NOTES */
     const int fx = rt_blit_on();
+    /* R1_RT_BLIT: a copy whose source lies in a live surface but is left to the
+     * CPU path is named once per reason (4 lines at most), so a log shows what
+     * the Auger's copy actually is */
+    if (fx && src_off && in_pitch) {
+        int any = -1;
+        for (int i = 0; i < MAX_OFF_RTS; i++) {
+            const OffRT* r = &s_d3d.off_rt[i];
+            if (r->res && src_off >= r->off && src_off < r->off + in_pitch * r->h) { any = i; break; }
+        }
+        if (any >= 0) {
+            const int why = (src_fmt != 3u || dst_fmt != 0xAu) ? 0 : (out_x || out_y) ? 1 :
+                            (dst_pitch != out_w * 4u) ? 2 : (s_d3d.off_rt[any].dxgi != DXGI_FORMAT_R8G8B8A8_UNORM) ? 3 : -1;
+            static u32 said;
+            if (why >= 0 && !(said & (1u << why))) {
+                static const char* const wn[4] = { "format", "offset destination", "padded destination", "non-32-bit surface" };
+                said |= 1u << why;
+                fprintf(stderr, "[RTBLIT] copy out of surface 0x%08X left to the CPU (%s): src=0x%08X fmt=0x%X dst=0x%08X/%u fmt=0x%X out=%ux%u at %u,%u%c",
+                        s_d3d.off_rt[any].off, wn[why], src_off, src_fmt, dst_off, dst_pitch, dst_fmt, out_w, out_h, out_x, out_y, 10);
+            }
+        }
+    }
     /* NV3089 source A8R8G8B8 (scale format 3) into an NV3062 A8R8G8B8 (0xA) destination */
     if (fx && (src_fmt != 3u || dst_fmt != 0xAu)) return 0;
     if ((!en && !fx) || !src_off || !dst_off || out_x || out_y || !out_w || !out_h || out_w > 4096 || out_h > 4096) return 0;
