@@ -48,7 +48,7 @@ static const CatGroup g_cat[] = {
     { P_ADVANCED, "GAMEPLAY",                     "gore dyndiff", nullptr },
     { P_ADVANCED, "CHEATS (SINGLE PLAYER)",       "cheat_god cheat_ammo cheat_grenades cheat_keys cheat_unlock", nullptr },
     { P_ADVANCED, "LANGUAGE",                     "language", nullptr },
-    { P_ADVANCED, "MODS AND TEXTURES",            "mods texpack hdui", nullptr },
+    { P_ADVANCED, "MODS AND TEXTURES",            "mods texpack hdui adtrig", nullptr },
     { P_ADVANCED, "SAVES",                        "savedir savebackup", nullptr },
     { P_ADVANCED, "CPU THREADS",                  "pcores threadprio", nullptr },
     { P_ADVANCED, "UPDATES",                      "updates", nullptr },

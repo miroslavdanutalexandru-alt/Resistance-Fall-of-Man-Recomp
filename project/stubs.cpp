@@ -2199,8 +2199,10 @@ static void dualpistol_watch(uint32_t hero)
         if (cls == 0x784u || cls == 0x788u) { g_rfom_dualpistol_ms = GetTickCount64(); return; }
     }
 }
+extern "C" volatile unsigned long long g_port_play_ms;   /* cellPad.c: PAD_ADAPTIVE_TRIGGERS */
 extern "C" void rfom_mouselook_pre(uint32_t player)
 {
+    g_port_play_ms = GetTickCount64();
     fall_watch(player);   /* v168 */
     rfom_cheats_player(player);   /* local hero for the cheats; God mode top-up */
     dualpistol_watch(player);

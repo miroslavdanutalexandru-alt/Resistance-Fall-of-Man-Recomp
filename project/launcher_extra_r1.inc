@@ -686,6 +686,11 @@ static void lx_register()
            "Sixaxis (tilt, shake, turn), so the game's own motion prompts work on a DualShock 4, DualSense, "
            "Switch Pro, Joy-Con or Steam Deck (SDL3 controller support). Off = the controller reports lying "
            "still, as before. Separate from Gyro aiming.", "PAD_SIXAXIS", { {"Off", ""}, {"On", "1"} });
+    lx_add(7, "adtrig", "DualSense adaptive triggers",
+           "Remaster option, off by default, DualSense (PS5 controller) only, SDL3 controller support. During "
+           "play R2 (fire) gets a resistance wall halfway down and L2 (zoom / alt-fire) a light resistance. "
+           "Menus, pause, photo mode, loading and leaving the game clear it within a quarter second; other "
+           "controllers are not touched. Off = normal triggers.", "PAD_ADAPTIVE_TRIGGERS", { {"Off", ""}, {"On", "1"} });
     lx_add(0, "ovgraph", "Frame-time graph",
            "Adds a graph of the last 120 frame times under the F3 performance overlay's numbers. Tall yellow or red "
            "bars are slow frames (stutter).", "PORT_OVERLAY_GRAPH", { {"On", ""}, {"Off", "0"} });

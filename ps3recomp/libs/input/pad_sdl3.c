@@ -55,6 +55,7 @@ typedef struct {
     unsigned short rum_lo, rum_hi;
     Uint64         rum_ns;
     int            led_player, led_bar, led_set;
+    int            ps5, trig;     /* DualSense; adaptive-trigger effect applied (PAD_ADAPTIVE_TRIGGERS) */
     PadxState      st;
 } PadDev;
 
@@ -80,6 +81,36 @@ static volatile int s_nswap = 0, s_dedup = 1;
 
 static volatile int s_state = 0;   /* 0 not started, 1 running, -1 failed */
 static volatile int s_quit = 0;
+/* PC remaster: DualSense adaptive triggers (PAD_ADAPTIVE_TRIGGERS=1, default off). While the game runs its
+ * hero update (g_port_play_ms, stamped by stubs.cpp every gameplay frame) and polls the pad, a PS5 controller
+ * gets a resistance "wall" on R2 (fire) and a light one on L2 (zoom / alt-fire). Menus, the pause menu, photo
+ * mode, background pause, loading and cutscenes without a hero update stop the stamp, so the effect is cleared
+ * within a quarter second; also on disconnect and at exit (padx_trig_atexit). Other pads: nothing is sent. */
+extern volatile unsigned long long g_port_play_ms;
+static volatile int s_cfg_trig = 0, s_trig_exit = 0;
+static HANDLE s_trig_done = NULL;
+static void padx_trig_send(PadDev* d, int on)
+{
+    /* SDL's DS5EffectsState_t (47 bytes): enable bits, ..., right trigger effect at 10, left at 21 */
+    Uint8 st[47];
+    memset(st, 0, sizeof st);
+    st[0] = 0x04 | 0x08;
+    if (on) {
+        const Uint8 r2[11] = { 0x02, 0x50, 0xA0 };   /* section resistance from 31% to 63% of the pull: the fire "wall" */
+        const Uint8 l2[11] = { 0x01, 0x60, 0x30 };   /* light continuous resistance from 38%: zoom / alt-fire */
+        memcpy(st + 10, r2, 11); memcpy(st + 21, l2, 11);
+    } else {
+        st[10] = 0x05; st[21] = 0x05;                /* effect off */
+    }
+    SDL_SendGamepadEffect(d->gp, st, sizeof st);
+    d->trig = on;
+}
+static void padx_trig_atexit(void)
+{
+    if (!s_cfg_trig || s_state <= 0 || !s_trig_done) return;
+    s_trig_exit = 1;
+    WaitForSingleObject(s_trig_done, 250);
+}
 static HANDLE s_thread = NULL, s_ready = NULL;
 
 static int padx_class_of(SDL_Gamepad* gp, unsigned short vid)
@@ -178,6 +209,7 @@ static void padx_open(SDL_JoystickID id)
     PadDev* d = &s_dev[s_ndev++];
     memset(d, 0, sizeof *d);
     d->id = id; d->gp = gp; d->slot = -1; d->led_player = -2;
+    d->ps5 = SDL_GetGamepadType(gp) == SDL_GAMEPAD_TYPE_PS5 || SDL_GetRealGamepadType(gp) == SDL_GAMEPAD_TYPE_PS5;
     d->vid = SDL_GetGamepadVendor(gp); d->pid = SDL_GetGamepadProduct(gp);
     d->type = padx_class_of(gp, d->vid);
     const char* nm = SDL_GetGamepadName(gp);
@@ -213,6 +245,7 @@ static void padx_close_at(int i)
     if (d->slot >= 0) printf("[pad-sdl3] controller %d disconnected (%s)\n", d->slot + 1, d->name);
     else if (d->state == 2) printf("[pad-sdl3] duplicate %s removed\n", d->name);
     fflush(stdout);
+    if (d->trig) padx_trig_send(d, 0);
     SDL_CloseGamepad(d->gp);
     for (int j = i; j < s_ndev - 1; j++) s_dev[j] = s_dev[j + 1];
     s_ndev--;
@@ -392,6 +425,11 @@ static void padx_apply_outputs(void)
             SDL_RumbleGamepad(d->gp, lo, hi, (lo | hi) ? 1000 : 0);
             d->rum_lo = lo; d->rum_hi = hi; d->rum_ns = now;
         }
+        if (d->ps5 && (s_cfg_trig || d->trig)) {
+            const int want = s_cfg_trig && !s_trig_exit && polling &&
+                             (unsigned long long)GetTickCount64() - g_port_play_ms < 250ull;
+            if (want != d->trig) padx_trig_send(d, want);
+        }
         if (!d->led_set || pl != d->led_player || bar != d->led_bar) {
             d->led_set = 1; d->led_player = pl; d->led_bar = bar;
             SDL_SetGamepadPlayerIndex(d->gp, pl);
@@ -505,6 +543,7 @@ static DWORD WINAPI padx_thread(LPVOID arg)
         }
         ReleaseSRWLockExclusive(&s_lock);
         padx_apply_outputs();
+        if (s_trig_exit && s_trig_done) SetEvent(s_trig_done);
         SDL_Delay(1);
     }
     while (s_ndev > 0) padx_close_at(s_ndev - 1);
@@ -518,6 +557,13 @@ int padx_init(void)
     { const char* e = getenv("PAD_DEDUP"); if (e && *e == '0') s_dedup = 0; }
     { const char* e = getenv("PAD_NINTENDO_SWAP"); if (e && *e && *e != '0') s_nswap = 1; }
     for (int s = 0; s < PADX_SLOTS; s++) { s_req_player[s] = -1; s_req_bar[s] = 1; }
+    { const char* e = getenv("PAD_ADAPTIVE_TRIGGERS");
+      if (e && *e && *e != '0') {
+          s_cfg_trig = 1;
+          s_trig_done = CreateEventA(NULL, TRUE, FALSE, NULL);
+          atexit(padx_trig_atexit);
+          printf("[pad-sdl3] DualSense adaptive triggers on (PAD_ADAPTIVE_TRIGGERS)\n");
+      } }
     s_ready = CreateEventA(NULL, TRUE, FALSE, NULL);
     s_thread = CreateThread(NULL, 256 * 1024, padx_thread, NULL, 0, NULL);
     if (!s_thread) { s_state = -1; return 0; }
