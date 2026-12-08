@@ -2227,7 +2227,7 @@ static void dualpistol_watch(uint32_t hero)
  * revealed Leaper never counts), then stayed within 1.5 m of one spot for more
  * than 20 s of play, is out of reach of every player (more than 25 m away, or
  * more than 4 m above the feet: rafters / ledges) and outside a 75-degree cone around each player's view direction (look angles
- * +0x360 / +0x364). Tracking is forgotten on a level change or a 1 s gap.
+ * +0x360 / +0x364). Tracking is kept per handle and forgotten on a level change.
  * RFOM_CATHEDRAL_ASSIST=2 also logs a view direction that cannot be read. The Leaper itself is not touched. */
 static uint32_t s_cath_pl[4];
 static ULONGLONG s_cath_pl_t[4];
@@ -2261,28 +2261,30 @@ extern "C" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32
     if ((h & 0xFFFFu) > vm_read32(table + 0x10)) return 0;
     const uint32_t ent = vm_read32(table) + (h & 0xFFFFu) * 0x180u;
     if (vm_read32(ent + 0x64) != h) return 0;
-    const uint32_t obj = vm_read32(ent + 0x40);
-    if (!obj || obj >= 0xF0000000u) return 0;
+    /* position = the 0x180-byte moby record's own +0x30 (Follow Path func_004FD9D0 and func_001F8898
+     * read it there; [record+0x40] is the creature object, speed at +0xA24) */
     float p[3];
-    if (!cath_vec(obj + 0x30, p)) return 0;
-    struct Mob { uint32_t obj; float first[3], anchor[3]; ULONGLONG still_ms, seen_ms; int moved, said; };
+    if (!cath_vec(ent + 0x30, p)) return 0;
+    struct Mob { uint32_t h; float first[3], anchor[3]; ULONGLONG still_ms, seen_ms; int moved, said; };
     static Mob s_mob[64]; static int s_nmob = 0;
-    /* Time only runs while the gates are being checked (not in the pause menu or a load). A gap of
-     * 1 s or more (death, checkpoint reload, load) or a level change forgets every Leaper, so a new
-     * Leaper at a freed address never inherits an old one's "moved" or stall time. */
+    /* Keyed by the handle, whose upper bits are the spawn generation, so a respawned Leaper in the
+     * same record never inherits an old one's state. The play clock only runs across checks less
+     * than 1 s apart (pause menu, alt-tab, loads and hitches freeze it; the state is kept). A level
+     * change forgets everything. */
     static ULONGLONG last = 0, play = 0; static int gen = -1;
     const int g = rfx_level_gen();
-    if (g != gen || !last || now - last >= 1000) { gen = g; s_nmob = 0; }
-    else play += now - last;
+    if (g != gen) { gen = g; s_nmob = 0; }
+    else if (last && now - last < 1000) play += now - last;
     last = now;
     Mob* m = nullptr;
-    for (int i = 0; i < s_nmob; i++) if (s_mob[i].obj == obj) { m = &s_mob[i]; break; }
-    /* an entry not refreshed for more than 1 s belongs to a Leaper that died (only living members are checked) */
-    if (m && now - m->seen_ms > 1000) m->obj = 0, m = nullptr;
+    for (int i = 0; i < s_nmob; i++) if (s_mob[i].h == h) { m = &s_mob[i]; break; }
     if (!m) {
-        for (int i = 0; i < s_nmob; i++) if (!s_mob[i].obj || now - s_mob[i].seen_ms > 1000) { m = &s_mob[i]; break; }
-        if (!m) { if (s_nmob == 64) s_nmob = 0; m = &s_mob[s_nmob++]; }
-        m->obj = obj; memcpy(m->first, p, sizeof p); memcpy(m->anchor, p, sizeof p); m->still_ms = play; m->moved = 0; m->said = 0;
+        if (s_nmob < 64) m = &s_mob[s_nmob++];
+        else {   /* full: reuse the entry not seen for longest (a dead Leaper: only living members are checked) */
+            m = &s_mob[0];
+            for (int i = 1; i < 64; i++) if (s_mob[i].seen_ms < m->seen_ms) m = &s_mob[i];
+        }
+        m->h = h; memcpy(m->first, p, sizeof p); memcpy(m->anchor, p, sizeof p); m->still_ms = play; m->moved = 0; m->said = 0;
     }
     m->seen_ms = now;
     auto d2 = [](const float* a, const float* b) { const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return x * x + y * y + z * z; };
@@ -2324,7 +2326,7 @@ extern "C" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32
         static int n = 0;
         if (n++ < 64)
             fprintf(stderr, "[cathedral-assist] Leaper %08X stuck at %.1f %.1f %.1f for %llu s, out of reach and view: counted as dead for the wave gate (RFOM_CATHEDRAL_ASSIST=0 = off)\n",
-                    obj, (double)p[0], (double)p[1], (double)p[2], (unsigned long long)((play - m->still_ms) / 1000));
+                    h, (double)p[0], (double)p[1], (double)p[2], (unsigned long long)((play - m->still_ms) / 1000));
     }
     return 1;
 }
