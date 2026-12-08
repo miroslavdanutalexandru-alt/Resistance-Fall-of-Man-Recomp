@@ -398,6 +398,14 @@ extern "C" void rfom_spin_relax(void)
  * the game itself slows down below 30 fps otherwise, as on the PS3).
  * Above 60 the PPU-side cellGcmSetWaitFlip would hold every frame for the
  * 60 Hz flip beat, so it stops blocking there.
+ * RFOM_WAITFLIP_FREE (default 1; 0 = off): it stops blocking at any frame cap,
+ * 60 included. On the PS3 SetWaitFlip makes the RSX wait for the flip, not
+ * the PPU; blocking the PPU here made it wait for the RSX to finish and flip
+ * the previous frame before it could start the next (frame = PPU + RSX
+ * instead of the larger of the two), and fixed-refresh pacing stepped down
+ * 72 -> 60 -> 51 -> 45 fps on a PC that the block engaged on at 60 (gh #41).
+ * The frame limiter paces the game instead, as above 60. RFOM_FPS=orig (the
+ * game paces itself) keeps the wait.
  * -----------------------------------------------------------------------*/
 extern "C" uint64_t ppu_timebase_now(void);
 extern "C" void ppu_gcm_pump(void);
@@ -408,6 +416,12 @@ static float s_rf_min = 1.0f / 60.0f;  /* min step (s) */
 static double s_rf_fps = 60.0;         /* the RFOM_FPS target (fractional), -1 original */
 static volatile double s_rf_pace = 0.0; /* fixed-refresh pacing's limit (rfom_fps_pacing_set), 0 = none */
 static float s_rf_max = 0.0f;          /* max step floor (s), 0 = the game's own */
+static int rfom_waitflip_free(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RFOM_WAITFLIP_FREE"); on = !(e && e[0] == '0'); }
+    return on;
+}
 static void rfom_fps_init(void)
 {
     if (s_rf_mode != -2) return;
@@ -442,7 +456,7 @@ static void rfom_fps_init(void)
     s_rf_fps = m > 0 ? fm : -1.0;
     s_rf_min = m > 0 ? (float)(1.0 / fm) : 0.0f;
     s_rf_max = mx;
-    if (m > 60) cellGcm_set_waitflip_block(0);
+    if (m > 60 || (m > 0 && rfom_waitflip_free())) cellGcm_set_waitflip_block(0);
     s_rf_mode = m;
     if (m < 0) fprintf(stderr, "[fps] RFOM_FPS=orig: the game's own pacing (33 fps, 1/30 steps)\n");
     else fprintf(stderr, "[fps] target %.4g fps: min step %.5f s, max step %s%s\n", fm, (double)s_rf_min,
@@ -485,7 +499,7 @@ extern "C" void rfom_fps_pacing_set(double fps)
     s_rf_pace = fps > 0.0 ? fps : 0.0;
     if (eff == was) return;
     s_rf_min = (float)(1.0 / eff);
-    if ((eff > 60.5) != (was > 60.5)) cellGcm_set_waitflip_block(eff > 60.5 ? 0 : 1);
+    if (!(s_rf_mode > 0 && rfom_waitflip_free()) && (eff > 60.5) != (was > 60.5)) cellGcm_set_waitflip_block(eff > 60.5 ? 0 : 1);
     fprintf(stderr, "[fps] frame limit %.4g fps (%s)\n", eff, fps > 0.0 ? "fixed-refresh pacing" : "RFOM_FPS again");
 }
 /* v170: scripted player sequences (a chapter's opening walk: input locked,
