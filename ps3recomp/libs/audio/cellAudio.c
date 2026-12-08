@@ -439,7 +439,6 @@ static const GUID ps3r_IID_ISpatialAudioClient =
 static const GUID ps3r_IID_ISpatialAudioObjectRenderStream =
     { 0xBAB5F473, 0xB423, 0x477B, { 0x85, 0xF5, 0xB5, 0xA3, 0x32, 0xA0, 0x41, 0x53 } };
 #define SP_CH 8
-extern volatile int g_port_audio_mute;
 static int s_sp_on = 0;
 static ISpatialAudioClient* s_sp_client = NULL;
 static ISpatialAudioObjectRenderStream* s_sp_stream = NULL;
@@ -471,7 +470,7 @@ static unsigned __stdcall sp_pump(void* arg)
         const UINT32 n = avail < (LONG64)fc ? (UINT32)avail : fc;
         static int mute = -1;
         if (mute < 0) mute = getenv("PS3_MUTE") ? 1 : 0;
-        const int silent = mute || g_port_audio_mute;
+        const int silent = mute || g_ps3_audio_mute_rt;   /* R1's runtime mute (focus lost, quit prompt) */
         for (int k = 0; k < SP_CH; k++) {
             if (!s_sp_obj[k] && FAILED(s_sp_stream->lpVtbl->ActivateSpatialAudioObject(s_sp_stream, types[k], &s_sp_obj[k])))
                 s_sp_obj[k] = NULL;
