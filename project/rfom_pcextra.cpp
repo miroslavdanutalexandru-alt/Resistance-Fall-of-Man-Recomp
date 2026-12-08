@@ -394,7 +394,7 @@ static DWORD WINAPI discord_thread(LPVOID)
  * for RFOM_BENCH_SECONDS, writes the report and closes. */
 struct BenchStep { double at; uint32_t btn; };
 static std::vector<BenchStep> s_bench_steps;
-static int s_bench = 0, s_bench_step = 0, s_bench_state = 0;   /* 0 script / settle, 1 measuring, 2 done */
+static int s_bench = 0, s_bench_step = 0, s_bench_state = 0;   /* 0 script / settle, 1 measuring, 2 done, 3 screenshots after the measurement */
 static double s_bench_t0 = 0, s_bench_m0 = 0, s_bench_secs = 60, s_bench_settle = 45;
 static double s_last_frame = 0, s_first_frame = 0;
 static double s_bench_dpf_sum = 0, s_bench_upd_sum = 0; static int s_bench_prof_n = 0;
@@ -443,11 +443,13 @@ static int cap_start(int kind)
 }
 /* logs\bench\<P>_bench_<date>.txt (summary, read by the launcher), .csv (every frame) and a row in bench_history.csv */
 /* Remaster (item 19): a scripted run also writes a run folder logs\bench\<P>_bench_<date>\ with frames.csv,
- * summary.txt and shot_<s>s.png taken BENCH_SHOTS seconds into the measurement (default 10,30,50; "off" = none),
+ * summary.txt and, only if BENCH_SHOTS lists times (off by default), shot_<s>s.png taken that many seconds after the
+ * measurement ends (outside the measured frames, so the capture never touches the lows),
  * which tools\bench_compare.ps1 compares between two builds. Only in a scripted benchmark (BENCH=1). */
 static std::string s_bench_dir;
 static std::vector<double> s_bench_shots;
 static size_t s_bench_shot_i = 0;
+static double s_bench_m1 = 0;          /* end of the measurement: the screenshots are timed from here */
 extern "C" void port_bench_shot(const wchar_t* path);   /* the screenshot code: this frame to that PNG */
 static void bench_run_begin(void)
 {
@@ -457,12 +459,12 @@ static void bench_run_begin(void)
     CreateDirectoryA("logs", NULL); CreateDirectoryA("logs\\bench", NULL);
     s_bench_dir = CreateDirectoryA(d, NULL) || GetLastError() == ERROR_ALREADY_EXISTS ? d : "";
     s_bench_shots.clear(); s_bench_shot_i = 0;
-    const std::string v = envs("BENCH_SHOTS", "10,30,50");
-    if (_stricmp(v.c_str(), "off") != 0)
+    const std::string v = envs("BENCH_SHOTS", "");
+    if (!v.empty() && _stricmp(v.c_str(), "off") != 0 && v != "0")
         for (size_t i = 0; i < v.size();) {
             size_t c = v.find(',', i); if (c == std::string::npos) c = v.size();
             const double at = atof(v.substr(i, c - i).c_str());
-            if (at > 0 && at < s_bench_secs) s_bench_shots.push_back(at);
+            if (at > 0 && at <= 120) s_bench_shots.push_back(at);
             i = c + 1;
         }
     std::sort(s_bench_shots.begin(), s_bench_shots.end());
@@ -470,7 +472,7 @@ static void bench_run_begin(void)
 }
 static void bench_shot_tick(void)
 {
-    if (s_bench_dir.empty() || s_bench_shot_i >= s_bench_shots.size() || now_s() - s_bench_m0 < s_bench_shots[s_bench_shot_i]) return;
+    if (s_bench_dir.empty() || s_bench_shot_i >= s_bench_shots.size() || now_s() - s_bench_m1 < s_bench_shots[s_bench_shot_i]) return;
     const double at = s_bench_shots[s_bench_shot_i++];
     wchar_t cwd[MAX_PATH], p[MAX_PATH];
     GetCurrentDirectoryW(MAX_PATH, cwd);
@@ -482,7 +484,7 @@ static std::string bench_report(const float* ft, unsigned n, double secs, int ki
     const double dpf = kind == 1 && s_bench_prof_n ? s_bench_dpf_sum / s_bench_prof_n : 0;
     const double us_draw = kind == 1 && s_bench_prof_n ? s_bench_upd_sum / s_bench_prof_n : 0;
     std::vector<float> scratch(n ? n : 1);
-    double warm = kind == 1 ? std::max(0.0, atof(envs("BENCH_WARMUP", "5").c_str())) : 0, warm_ms = 0;
+    double warm = kind == 1 ? std::max(0.0, atof(envs("BENCH_WARMUP", "0").c_str())) : 0, warm_ms = 0;
     unsigned skip = 0;
     while (warm > 0 && skip < n && warm_ms + ft[skip] <= warm * 1000.0) warm_ms += ft[skip++];
     if (n - skip < 10) { skip = 0; warm_ms = 0; warm = 0; }   /* too short: keep every frame */
@@ -548,7 +550,14 @@ static std::string cap_stop_report(void)
 static void bench_tick(HWND game)
 {
     if (!s_bench || s_bench_state == 2) return;
-    if (s_bench_state == 1) bench_shot_tick();
+    if (s_bench_state == 3) {                /* screenshots after the measurement, then done */
+        bench_shot_tick();
+        if (s_bench_shot_i >= s_bench_shots.size() || now_s() - s_bench_m1 > 125) {
+            s_bench_state = 2;
+            if (envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
+        }
+        return;
+    }
     if (!s_is_level_exe) {                   /* front end: the menu script only */
         const double t = now_s() - s_bench_t0;
         while (s_bench_step < (int)s_bench_steps.size() && t >= s_bench_steps[s_bench_step].at) {
@@ -571,10 +580,11 @@ static void bench_tick(HWND game)
       if (n >= next) { next = n + 0.5; double fps = 0, dpf = 0, upd = 0;
                        if (n - s_bench_m0 > 1.0 && rsx_prof_sample(&fps, &dpf, &upd)) { s_bench_dpf_sum += dpf; s_bench_upd_sum += upd; s_bench_prof_n++; } } }
     if (now_s() - s_bench_m0 >= s_bench_secs) {
-        s_bench_state = 2;
+        s_bench_state = s_bench_dir.empty() || s_bench_shots.empty() ? 2 : 3;
+        s_bench_m1 = now_s();
         cap_stop_report();
         if (!rfpf_overlay_get()) rsx_prof_enable(0);
-        if (envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
+        if (s_bench_state == 2 && envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
     }
 }
 /* the capture hotkey: press to start, press again to stop and save (also stops when the buffer is full) */
