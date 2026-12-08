@@ -105,6 +105,14 @@ static void lx_register()
            "with a recent driver. Auto picks Reflex on NVIDIA and Anti-Lag 2 on AMD. Default leaves it to the row above. "
            "Not used while frame generation is on (that has its own). Experimental.", "PORT_LATENCY",
            { {"Default  (Low latency row)", ""}, {"Off", "off"}, {"NVIDIA Reflex", "reflex"}, {"AMD Anti-Lag 2", "antilag"}, {"Auto", "auto"} });
+    // rsx_fsr.inc fsr_merge: remaster motion blur along the upscaler's motion vectors (before the HUD)
+    lx_add(0, "mblur", "Motion blur (remaster)",
+           "PC remaster option, Off = the PS3 look. Blurs moving parts of the picture along their motion, before the "
+           "HUD is drawn (the HUD stays sharp; the weapon can blur when it moves). Needs Anti-aliasing / upscaling set to FSR 3.1, DLSS or "
+           "XeSS (it uses their motion data); with anything else it does nothing. Strength is how much of one frame's "
+           "motion is blurred.",
+           "PORT_MBLUR", { {"Off  (PS3 original)", ""}, {"Low  (25%)", "25"}, {"Medium  (50%)", "50"},
+                           {"High  (75%)", "75"}, {"Full  (100%)", "100"} });
     lx_add(0, "hudfix", "Ultrawide HUD",
            "With an ultrawide Aspect ratio the picture is stretched from 16:9. Centred keeps the HUD and menus (ammo, "
            "health, text) undistorted in a centred 16:9 area, while full-screen fades, damage tints and the scope's "
@@ -248,6 +256,11 @@ static void lx_register()
            "the PS3. All shaders compile once more after the "
            "update. Off: the old check.",
            "RSX_FP_FINITE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_fsrexp", "FSR: fixed exposure (sky ghosting fix)",
+           "AMD FSR gets the picture's brightness as it is (exposure 1), like DLSS and the Resistance 2 / 3 ports. "
+           "Before, FSR's automatic exposure re-weighted its history as a bright sky changed from frame to frame, "
+           "which can leave ghosts on the sky. Only affects FSR. Off: the old automatic exposure.",
+           "RSX_FSR_AUTOEXP", { {"On", "0"}, {"Off", "1"} });
     lx_add(6, "t_rtvtxskip", "Water stray-triangle fix (experimental)",
            "Skips draws that would read geometry the PS3 GPU had rendered but the PC never copied back; these cause the "
            "stray triangles on far-off water. Experimental: if it is the cause, the triangles vanish, but a real object "
@@ -337,6 +350,12 @@ static void lx_register()
            "own camera; the port now uses that to recognise every gun and arm piece (before: a guess by distance "
            "from the eye, which missed parts). Off: as before (the distance guess only).",
            "RSX_DLSS_VIEWMODEL_NEAR", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_waitflipfree", "Smoother frame rate at 60 fps and below",
+           "With the frame rate set to 60 or lower, the game's processor waited for each picture to reach the "
+           "screen before it started the next frame, so the frame rate dropped in steps (72 to 60, 51, 45). On: it "
+           "queues the picture and goes on, as it already does above 60 fps; the frame-rate limit still paces the "
+           "game. Original pacing (the game's own) keeps the wait. Off: as before.",
+           "RFOM_WAITFLIP_FREE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_fghudlost", "Frame generation: pause when the HUD vanishes",
            "Ghosting fix for DLSS Frame Generation. When the HUD disappears during a level (scripted moments, death "
            "camera, overlays) and the camera stands completely still, generated frames are paused until the HUD comes "
@@ -389,6 +408,12 @@ static void lx_register()
            "remembers the functions it called recently instead of searching the whole function list every time. "
            "The same functions are called; only the search is skipped. Off: search every time (old).",
            "PPU_ICALL_CACHE", { {"On", "1"}, {"Off", "0"} });
+    // ppu_loader.cpp ppu_lookup_icall: 2-way per-thread indirect-call hit cache (PPU_ICALL_2WAY)
+    lx_add(6, "t_icall2way", "Game function call cache with two slots",
+           "Performance fix. Each game thread remembers the functions it called recently. On: every cache slot "
+           "holds two functions, so two often-used functions no longer push each other out and the long search "
+           "runs less often. The same functions are called. Off: one function per slot (old).",
+           "PPU_ICALL_2WAY", { {"On", "1"}, {"Off", "0"} });
     // Accuracy pass (ACCURACY_GFX_R1.md): RSX behaviour as RPCS3's most accurate settings
     lx_add(6, "t_fpprec", "Accurate shader precision",
            "Accuracy fix. The game's pixel shaders keep half their working values at the PS3 GPU's 16-bit "
@@ -416,6 +441,26 @@ static void lx_register()
            "stores them, as in RPCS3. Before, faces 2 to 6 of the larger compressed kind were read from the wrong "
            "place. Off: the old face positions.",
            "RSX_CUBE_FACE_EXACT", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_lodscene", "Sharper textures only in the upscaled scene",
+           "Accuracy fix for DLSS / FSR / XeSS below native. The upscaler's texture sharpening (negative LOD bias) "
+           "is only applied to the 3D scene drawn at the lower render resolution. The HUD, menus, post-processing "
+           "and shadows are drawn at full resolution and now use the game's own texture detail, as in Resistance 2 "
+           "and 3. A texture sharpness you set by hand still applies everywhere. Off: every texture gets the bias (old).",
+           "RSX_LOD_BIAS_SCENE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_shadowborder", "Exact shadow-map edges",
+           "Accuracy fix. Where a shadow lookup falls on or past the edge of a shadow map, the result follows the "
+           "map's border colour and edge mode as on the PS3 and in RPCS3, instead of always counting as lit. "
+           "Off: outside the map is always lit (old).",
+           "RSX_SHADOW_BORDER", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_alphafloat", "Exact alpha test on HDR targets",
+           "Accuracy fix. On high-precision (HDR) render targets the alpha test compares the full-precision "
+           "alpha with the game's reference value, as on the PS3 and in RPCS3, instead of rounding both to 8 bits. "
+           "Off: rounded to 8 bits on every target (old).",
+           "RSX_ALPHA_FLOAT_RT", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_clipmask", "Clip planes only when the shader writes them",
+           "Accuracy fix. A user clip plane cuts geometry only when the vertex shader actually outputs its "
+           "distance, as on the PS3 and in RPCS3. Off: every enabled clip plane is applied (old).",
+           "RSX_CLIP_OUTMASK", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_sampaddr", "Game's texture edge modes",
            "Accuracy fix. Textures repeat, mirror or stop at their edges the way the game asks, as on the PS3 "
            "and in RPCS3. Off: textures repeat unless the port's own edge fixes apply (old).",
@@ -459,6 +504,21 @@ static void lx_register()
            "still ordinary numbers there. The PC version clamped them to the largest PC float. Now those rare values are "
            "computed exactly as on a PS3 (RPCS3's Accurate xfloat); ordinary maths is unchanged. On: like a PS3. Off: clamp, as before.",
            "PS3_SPU_ACCURATE_XFLOAT", { {"On", "1"}, {"Off", "0"} });
+    // lv2_register.c lv2_spu_run_fb_sync / spu_fallback_thread_proc (ACCURACY_CPU.md)
+    lx_add(6, "t_spu_fpmode", "CPU maths: SPU float mode for SPU code on game threads (as on a PS3)",
+           "Accuracy fix. SPU co-processor maths rounds toward zero and turns extremely small numbers into zero. "
+           "Most SPU threads were set up that way, but SPU programs started through the port's fallback path, and "
+           "SPU code re-run on a game (PowerPC) thread after the game messages a worker that had already finished, "
+           "used the PC's rounding instead. On: SPU rounding there too. "
+           "Off: PC rounding, as before.",
+           "PS3_SPU_FP_MODE_SYNC", { {"On  (like a PS3)", "1"}, {"Off  (old)", "0"} });
+    // spu_helpers.h spu__dp_enter (ACCURACY_CPU.md)
+    lx_add(6, "t_spu_dpnear", "CPU maths: SPU double precision rounds to nearest (as on a PS3)",
+           "Accuracy fix. The SPU co-processors round their rare double-precision maths to nearest, like a PC. "
+           "The port runs SPU code with round-toward-zero (correct for their single-precision maths), which also "
+           "truncated the double-precision results by one last bit. On: round to nearest, as on a PS3 (RPCS3 truncates here). "
+           "Off: truncate, as before.",
+           "PS3_SPU_DP_NEAREST", { {"On  (like a PS3)", "1"}, {"Off  (old)", "0"} });
     lx_add(6, "t_hitchlog", "Hitch breakdown log",
            "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "

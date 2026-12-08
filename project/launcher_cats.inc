@@ -16,7 +16,7 @@ static const CatGroup g_cat[] = {
     { P_GRAPHICS, "QUALITY",                      "aniso lodbias shadowscale ssao aoquality", nullptr },
     { P_GRAPHICS, "VIEW",                         "@fov", nullptr },
     { P_GRAPHICS, "ACCESSIBILITY",                "colorblind", nullptr },
-    { P_GRAPHICS, "PC REMASTER (OFF = PS3 LOOK)", "lut lutmix benchclock benchwarm", nullptr },
+    { P_GRAPHICS, "PC REMASTER (OFF = PS3 LOOK)", "mblur lut lutmix benchclock benchwarm", nullptr },
     { P_UPSCALE,  "ANTI-ALIASING AND UPSCALING",  "fsr upscale dlsspreset sharpen fsr_sharp objmv", nullptr },
     { P_UPSCALE,  "FRAME GENERATION AND LATENCY", "dlss_fg fg_backend reflex latency", nullptr },
     { P_PERF,     "SHADER CACHE",                 "precompile shaderseed shaderthreads psolibkeep", nullptr },
@@ -41,8 +41,8 @@ static const CatGroup g_cat[] = {
     { P_UI,       "MOVIES",                       "cutscene_skip cutscene_skip_all skiphint", nullptr },
     { P_UI,       "OVERLAYS",                     "overlay overlay_pos ovgraph uiscale benchkey", nullptr },
     { P_UI,       "PHOTO MODE AND DISCORD",       "photo discord", nullptr },
-    { P_ADVANCED, "TESTING (NEW FIXES)",          "t_surfindex t_spinrelax t_wccopycb t_srvcache t_shadowtaps t_fpfinite hudfix t_hudedges t_scriptwalk t_scriptturn t_aimassistrestore t_kbmdrivefix t_dualpistolrmb t_dualpistolslot t_audiospu t_pmstub t_fghudlost t_fgcamskin t_fgvmcam "
-                                                  "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude t_blitwait t_statspause t_fsprefetch t_icallcache t_fpprec t_vtxexact t_texexact t_texwatch t_cubeface t_sampaddr t_fmadds_fused t_fmas_exact t_farith_exact t_vmx_nj t_vexplog t_spu_xfloat t_shaderrec cheat_unlock",
+    { P_ADVANCED, "TESTING (NEW FIXES)",          "t_surfindex t_spinrelax t_wccopycb t_srvcache t_shadowtaps t_fpfinite t_fsrexp hudfix t_hudedges t_scriptwalk t_scriptturn t_aimassistrestore t_kbmdrivefix t_dualpistolrmb t_dualpistolslot t_audiospu t_pmstub t_fghudlost t_fgcamskin t_fgvmcam t_waitflipfree "
+                                                  "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude t_blitwait t_statspause t_fsprefetch t_icallcache t_icall2way t_fpprec t_vtxexact t_texexact t_texwatch t_cubeface t_shadowborder t_alphafloat t_clipmask t_lodscene t_sampaddr t_fmadds_fused t_fmas_exact t_farith_exact t_vmx_nj t_vexplog t_spu_xfloat t_shaderrec cheat_unlock t_spu_fpmode t_spu_dpnear",
       "Untested fixes in this build, all On (Unlock all extras is a cheat and Record shaders is for building the shared "
       "shader list, both Off). If something breaks, set its row Off and report which." },
     { P_ADVANCED, "TESTING (DIAGNOSTIC LOGS)",    "t_frametime t_statslog t_hitchlog t_hitchimports t_fgdiag t_rtvtxdbg t_recprof t_mtreplayab t_spujobs t_pmstublog",

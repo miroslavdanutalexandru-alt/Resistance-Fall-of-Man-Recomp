@@ -136,10 +136,10 @@ static u32 s_fsr_rec_frame = 1;           /* FIFO thread: presented frames */
 
 /* ---- jitter: Halton(2,3), 8 phases at 1x (FSR's own sequence length) ---- */
 static float fsr_halton(u32 i, u32 b) { float f = 1.0f, r = 0.0f; while (i) { f /= (float)b; r += f * (float)(i % b); i /= b; } return r; }
-/* v184 diag: Home cycles 0 normal / 1 no auto-exposure / 2 no jitter /
- * 3 FSR bypassed (no jitter, no FSR) -- live A/B for the flicker. */
+/* v184 diag: Home cycles 0 normal / 1 auto-exposure toggled (vs RSX_FSR_AUTOEXP) /
+ * 2 no jitter / 3 FSR bypassed (no jitter, no FSR) -- live A/B for the flicker. */
 static volatile int s_fsr_ab;
-static int s_fsr_ab_ctx;   /* auto-exposure state the context was made with */
+static int s_fsr_ab_ctx;   /* Home mode 1 state the context was made with */
 /* UPSCALER_ARTIFACTS F4: the view camera's real near / far / vertical FOV,
  * published by the camera setter hook (stubs.cpp rfom_cam_capture). FSR uses
  * them for depth-based disocclusion and reprojection tolerance; the 0.1 / 1000
@@ -1545,6 +1545,29 @@ static ID3D12RootSignature* s_mv_rs; static ID3DBlob* s_mv_ps; static ID3DBlob* 
 static int s_fsr_slot = -1;          /* off_rt slot of the frame's jittered scene */
 static u32 s_fsr_frame_r;            /* record frame number of the scene being built */
 static int s_fsr_mv_started, s_fsr_done;
+/* RSX_LOD_BIAS_SCENE=1 (default): the upscaler's negative texture LOD bias only for the draws that
+ * render at the reduced scale (scene draws before this frame's FSR/DLSS/XeSS pass, the same test as the
+ * viewport reduction). HUD, post-processing, shadow and other targets, and the scene after the upscaler,
+ * render at the output resolution, so the bias only made their mipmapped textures one mip too sharp
+ * (R2/R3 scope the bias to the scene the same way). A bias set by hand (RSX_LOD_BIAS /
+ * PORT_UPSCALE_LOD_BIAS = a number) still applies everywhere. 0 = every guest sampler (old). */
+static float fsr_draw_lod_bias(const D3D12DrawRecord* dr, float bias)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("RSX_LOD_BIAS_SCENE");
+        on = (e && *e) ? (atoi(e) > 0) : 1;
+        if (on) {
+            const pdq_lod_cfg c = pdq_lod_parse(getenv("PORT_UPSCALE_LOD_BIAS"));
+            const char* b = getenv("RSX_LOD_BIAS");
+            if (c.mode == PDQ_LOD_FIXED || (c.mode == PDQ_LOD_UNSET && b && *b && _stricmp(b, "auto"))) on = 0;
+        }
+    }
+    if (!on || bias >= 0.0f) return bias;
+    const int reduced = dr && dr->fsr_up > 0.0f && dr->fsr_up < 1.0f && fsr_mode() &&
+                        !(s_fsr_done && dr->fsr_frame == s_fsr_frame_r);
+    return reduced ? bias : 0.0f;
+}
 static u32 s_fsr_last_frame;         /* last frame dispatched (reset on discontinuity) */
 static u32 s_fsr_cnt[MAX_OFF_RTS];   /* scene pick: display-sized draws per slot this frame */
 static LARGE_INTEGER s_fsr_t_last;
@@ -2110,14 +2133,15 @@ static int fsr_ensure(u32 w, u32 h, DXGI_FORMAT colour_fmt)
     cd.header.pNext = &be.header;
     cd.maxRenderSize.width = w; cd.maxRenderSize.height = h;
     cd.maxUpscaleSize.width = w; cd.maxUpscaleSize.height = h;
-    /* v165c: auto exposure (AMD's recommendation; without an exposure input the
-     * first build came out black). Debug checking only with RSX_FSR_DEBUG=1. */
-    /* UPSCALER_ARTIFACTS F10: on LDR sRGB input auto-exposure can pump on
-     * flashes. RSX_FSR_AUTOEXP=0 makes Home mode 1 (exposure 1) permanent;
-     * default stays on until mode 1 is confirmed not to come out black. */
-    { static int ae = -1; if (ae < 0) { const char* e = getenv("RSX_FSR_AUTOEXP"); ae = (e && e[0] == '0') ? 0 : 1;
-                                        if (!ae && s_fsr_ab == 0) s_fsr_ab = 1; } }
-    cd.flags = s_fsr_ab == 1 ? 0u : FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+    /* RSX_FSR_AUTOEXP (default 0): the colour is 8-bit LDR, so FSR gets exposure 1
+     * (preExposure 1, no exposure resource: FSR's default exposure texture reads 0,
+     * which its shaders treat as 1), as DLSS (InPreExposure 1) and the R2/R3 FSR
+     * paths do. Auto-exposure re-weighted the history as a bright sky changed
+     * frame to frame (FSR-only sky ghosting). 1 = the old auto-exposure.
+     * Home mode 1 flips it for an A/B. Debug checking only with RSX_FSR_DEBUG=1. */
+    { static int ae = -1;
+      if (ae < 0) { const char* e = getenv("RSX_FSR_AUTOEXP"); ae = (e && atoi(e) > 0) ? 1 : 0; }
+      cd.flags = (ae != (s_fsr_ab == 1)) ? FFX_UPSCALE_ENABLE_AUTO_EXPOSURE : 0u; }
     s_fsr_ab_ctx = s_fsr_ab == 1;
     { const char* e = getenv("RSX_FSR_LINEAR"); if (!(e && atoi(e))) cd.flags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE; }
     { const char* e = getenv("RSX_FSR_DEBUG"); if (e && atoi(e)) cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING; }
@@ -2859,11 +2883,31 @@ static const char s_mg_hlsl[] =
 "Texture2D src : register(t0);\n"
 "Texture2D<float2> mvt : register(t1);\n"
 "Texture2D<float> zt : register(t2);\n"
-"cbuffer K : register(b0) { float4 k; };\n"   /* x: RSX_DLSS_DEBUG view, y: render/output, z: motion scale */
+"cbuffer K : register(b0) { float4 k; };\n"   /* x: RSX_DLSS_DEBUG view, y: render/output, z: motion scale, w: PORT_MBLUR strength */
 "float4 vs(uint i : SV_VertexID) : SV_Position { float2 t = float2((i << 1) & 2, i & 2); return float4(t * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
 "float4 ps(float4 p : SV_Position) : SV_Target {\n"
 "    float4 c = src.Load(int3(p.xy, 0));\n"
-"    if (k.x < 0.5) return c;\n"
+"    if (k.x < 0.5) {\n"
+"        if (k.w <= 0.0) return c;\n"   /* PORT_MBLUR: blur along this pixel's own motion (UV, towards the previous frame) */
+"        float W, H; src.GetDimensions(W, H);\n"
+"        float rW, rH; mvt.GetDimensions(rW, rH);\n"
+"        int2 qm = int2(rW, rH) - 1;\n"
+"        float2 mc = mvt.Load(int3(min(int2(p.xy * k.y), qm), 0));\n"
+"        float2 d = mc * float2(W, H) * k.w;\n"
+"        float len = length(d), mx = W * 0.05;\n"
+"        if (len > mx) { d *= mx / len; len = mx; }\n"
+"        if (len < 0.75) return c;\n"
+"        float lc = length(mc);\n"
+"        float3 acc = c.rgb; float ws = 1.0;\n"
+"        [unroll] for (int i = 0; i < 8; i++) {\n"
+"            float t = ((float)i + 0.5) / 8.0 - 0.5;\n"
+"            float2 sp = clamp(p.xy + d * t, float2(0, 0), float2(W, H) - 1.0);\n"
+"            float2 mt = mvt.Load(int3(min(int2(sp * k.y), qm), 0));\n"   /* a tap that moves less (the weapon, a target tracked by the camera) is in front: keep it out */
+"            float w = saturate(length(mt) / max(lc, 1e-6));\n"
+"            acc += src.Load(int3(int2(sp), 0)).rgb * w; ws += w;\n"
+"        }\n"
+"        return float4(acc / ws, c.a);\n"
+"    }\n"
 "    int3 q = int3(int2(p.xy * k.y), 0);\n"
 "    float3 l = dot(c.rgb, float3(0.299, 0.587, 0.114)) * 0.35;\n"
 "    float z = zt.Load(q);\n"
@@ -2876,7 +2920,21 @@ static const char s_mg_hlsl[] =
 "               t == 6 ? float3(1, 0, 1) : t == 7 ? float3(1, 1, 1) : t == 8 ? float3(0.6, 0.3, 1) : float3(1, 0, 0);\n"
 "    return float4(l + mc * 0.6, c.a);\n"
 "}\n";
-static int fsr_merge(int slot)
+/* PORT_MBLUR=0..100 (default 0 = off, the PS3 look): remaster motion blur in the merge pass above, along the
+ * motion vectors the upscaler was given (needs FSR 3.1 / DLSS / XeSS on). Strength in percent of one frame's motion,
+ * capped at 5% of the screen width. Runs before the HUD (the scene surface, not the swap chain); off on frames the
+ * upscaler resets (camera cuts, frame gaps). No per-pixel weapon test (the merge has no view-attached tag and R1's
+ * weapon depth is not known): taps that move less than the pixel are only weighted down. port_mblur_set():
+ * live change (in-game menu). */
+static volatile int s_mblur = -1;
+static int fsr_mblur(void)
+{
+    if (s_mblur < 0) { const char* e = getenv("PORT_MBLUR"); int v = e && *e ? atoi(e) : 0; s_mblur = v < 0 ? 0 : v > 100 ? 100 : v; }
+    return s_mblur;
+}
+void port_mblur_set(int pct) { s_mblur = pct < 0 ? 0 : pct > 100 ? 100 : pct; }
+int port_mblur_get(void) { return fsr_mblur(); }
+static int fsr_merge(int slot, int reset)
 {
     OffRT* rt = &s_d3d.off_rt[slot];
     ID3D12Device* dv = s_d3d.device;
@@ -2937,7 +2995,8 @@ static int fsr_merge(int slot)
     }
     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
     fsr_barrier(s_fsr_out, &s_fsr_out_st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    if (fsr_dbg_view()) {
+    const int mbl = (fsr_dbg_view() || reset) ? 0 : fsr_mblur();   /* cuts / frame gaps: last frame's motion is not valid */
+    if (fsr_dbg_view() || mbl) {
         const D3D12_RESOURCE_STATES rd2 = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         fsr_barrier(s_fsr_mv, &s_fsr_mv_st, rd2);
         fsr_barrier(s_fsr_z, &s_fsr_z_st, rd2);
@@ -2955,7 +3014,7 @@ static int fsr_merge(int slot)
     D3D12_GPU_DESCRIPTOR_HANDLE gh; s_mg_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_mg_heap, &gh);
     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 0, gh);
     {   const float uf = (s_fsr_up_r > 0.0f && s_fsr_up_r < 1.0f) ? s_fsr_up_r : 1.0f;
-        const float k[4] = { (float)fsr_dbg_view(), uf, fsr_dbg_scale(), 0.0f };
+        const float k[4] = { (float)fsr_dbg_view(), uf, fsr_dbg_scale(), (float)mbl * 0.01f };
         cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 1, 4, k, 0); }
     cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
     vp_set_heaps(cl);   /* + the guest sampler heap (Phase 2) */
@@ -3369,7 +3428,7 @@ static void fsr_dispatch(void)
     { static int hw = 0; const int hd = rsx_debug_keys() && (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;   /* PORT_DEBUG_KEYS=1 */
       if (hd && !hw) {
           s_fsr_ab = (s_fsr_ab + 1) % 6;
-          static const char* nm[6] = { "normal", "no auto-exposure", "no jitter", "FSR off (bypass)", "no jitter + no motion data", "draw-id debug (F12)" };
+          static const char* nm[6] = { "normal", "auto-exposure toggled", "no jitter", "FSR off (bypass)", "no jitter + no motion data", "draw-id debug (F12)" };
           fprintf(stderr, "[FSR] Home: mode %d = %s%c", s_fsr_ab, nm[s_fsr_ab], 10);
       }
       hw = hd;
@@ -3690,7 +3749,7 @@ static void fsr_dispatch(void)
       } }
     s_fsr_last_frame = s_fsr_frame_r;
     s_fsr_disp_frame = s_fsr_frame_r; s_fsr_disp_ms = GetTickCount64();
-    if (!fsr_merge(slot)) {
+    if (!fsr_merge(slot, dd.reset ? 1 : 0)) {
         fsr_barrier(s_fsr_out, &s_fsr_out_st, D3D12_RESOURCE_STATE_COPY_SOURCE);
         off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_DEST);
         cl->lpVtbl->CopyResource(cl, rt->res, s_fsr_out);

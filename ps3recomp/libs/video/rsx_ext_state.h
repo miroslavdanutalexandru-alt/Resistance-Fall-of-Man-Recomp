@@ -45,6 +45,18 @@ static inline int rsx_clip_factors(uint32_t ctl, float f[6])
     return n;
 }
 
+/* Planes whose vertex-program output is off in
+ * VERTEX_ATTRIB_OUTPUT_MASK (UC0..UC5 = bits 6..11) are not clipped: RPCS3
+ * writes gl_ClipDistance only under that bit, and the decompiler leaves an
+ * unwritten o[5].w / o[6].w at 1, which an LT plane turned into "clip
+ * everything". Returns clip_ctl with those planes' nibbles cleared. */
+static inline uint32_t rsx_clip_ctl_outmask(uint32_t ctl, uint32_t out_mask)
+{
+    for (int i = 0; i < 6; i++)
+        if (!(out_mask & (1u << (6 + i)))) ctl &= ~(0xFu << (4 * i));
+    return ctl;
+}
+
 /* ---- point sprites ----------------------------------------------------------------------------------
  * Control: bit0 sprite enable, bits[2:1] R mode (0 zero, 1 keep r, 2 from s),
  * bits[17:8] = TEX0..TEX9 replaced by the sprite coordinate. */

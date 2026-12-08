@@ -150,6 +150,15 @@ int main(void)
         check("single_alpha_cmp", hlsl, "if (!(_rsx_out.a > _rsx_alpha_ref)) discard;");
         strcpy(hlsl, base);
         check_true("single_alpha_dynamic", rsx_fp_apply_alpha_test_dynamic(hlsl, sizeof(hlsl)) == 1);
+        check("single_alpha_dyn_quant", hlsl, "const float _aa = round(saturate(_rsx_out.a) * 255.0);");
+        strcpy(hlsl, base);
+        /* FP16/FP32 target: unquantised alpha against the decoded ref */
+        check_true("single_alpha_dyn_float", rsx_fp_apply_alpha_test_dynamic_ex(hlsl, sizeof(hlsl), 1) == 1);
+        check("single_alpha_dyn_float_a", hlsl, "const float _aa = _rsx_out.a;");
+        check("single_alpha_dyn_float_r", hlsl, "const float _ra = rsx_alphatest.y;");
+        check_true("alpha_ref_half_0xB", rsx_fp_alpha_ref(0x3C00u, 0x0Bu) == 1.0f);
+        check_true("alpha_ref_float_0xC", rsx_fp_alpha_ref(0x3F000000u, 0x0Cu) == 0.5f);
+        check_true("alpha_ref_8bit_0xE", rsx_fp_alpha_ref(0x80u, 0x0Eu) == 128.0f / 255.0f);
         strcpy(hlsl, base);
         check_true("single_alpha_buffered", rsx_fp_apply_alpha_test_buffered(hlsl, sizeof(hlsl), 0x204u) == 1);
         check("single_alpha_buffered_ref", hlsl, "fp_alpha.x");

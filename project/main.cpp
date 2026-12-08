@@ -63,6 +63,11 @@
 #include <dwmapi.h>     /* RFOM_MOVIE_VBLANK_LOCK: DwmGetCompositionTimingInfo */
 #pragma comment(lib, "dwmapi.lib")
 #include "rfom_movie_pace.h"   /* rfom_movie_lock_k: agrees with the movie present */
+/* Hybrid-GPU laptops: ask the NVIDIA/AMD driver for the discrete GPU. */
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
 
 /* ---------------------------------------------------------------------------

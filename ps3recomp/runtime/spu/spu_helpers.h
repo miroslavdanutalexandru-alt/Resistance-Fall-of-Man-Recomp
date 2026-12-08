@@ -1376,27 +1376,74 @@ static inline __attribute__((always_inline)) uint64_t spu__d_out(double d) {
     uint64_t u; memcpy(&u, &d, 8);
     return spu__d_isnan(u) ? 0x7FF8000000000000ull : u;
 }
-#define SPU__D_V2(name, op) static inline __attribute__((always_inline)) u128 name(u128 a, u128 b) { u128 r; for (int i = 0; i < 2; i++) { \
-    const uint64_t x = spu__dw_get(a, i), y = spu__dw_get(b, i); \
-    spu__dw_put(&r, i, (spu__d_isnan(x) || spu__d_isnan(y)) ? 0x7FF8000000000000ull \
-                       : spu__d_out(spu__d_in(x) op spu__d_in(y))); } return r; }
-SPU__D_V2(spu_dfa, +)
-SPU__D_V2(spu_dfs, -)
-SPU__D_V2(spu_dfm, *)
+/* Resistance port: PS3_SPU_DP_NEAREST (default 1). SPU host threads run with MXCSR
+ * round-toward-zero (spu_thread_fp_init, for the single-precision maths), which also
+ * truncated these double ops. The SPU rounds double precision to nearest (FPSCR default;
+ * fscrwr is not modelled). RPCS3 runs its SPU threads in FE_TOWARDZERO too
+ * (SPUThread.cpp cpu_task; its per-slice SetHostRoundingMode is #if 0), so here we follow
+ * the hardware, not RPCS3. Each double helper switches MXCSR to round-to-nearest with
+ * FTZ|DAZ (denormals as RPCS3's SPU threads: flushed) for its own lanes and restores the
+ * caller's MXCSR. The empty asm statements pin the FP ops between the two MXCSR writes.
+ * 0 = the thread's mode, as before. */
+SPU_GATE int g_spu_dp_nearest = -1;
+static __attribute__((noinline, cold, unused)) int spu__dp_nearest_init(void) {
+    const char* e = getenv("PS3_SPU_DP_NEAREST");
+    g_spu_dp_nearest = (e && e[0] == '0') ? 0 : 1;
+    return g_spu_dp_nearest;
+}
+#if defined(__x86_64__) || defined(_M_X64)
+#define SPU__DPIN(v) __asm__ volatile("" : "+x"(v))
+static inline __attribute__((always_inline)) unsigned spu__dp_enter(void) {
+    const unsigned csr = _mm_getcsr();
+    if (g_spu_dp_nearest > 0 || (g_spu_dp_nearest < 0 && spu__dp_nearest_init())) {
+        const unsigned want = (csr & ~0x6000u) | 0x8040u;
+        if (want != csr) { _mm_setcsr(want); return csr | 0x80000000u; }
+    }
+    return 0;
+}
+static inline __attribute__((always_inline)) void spu__dp_leave(unsigned saved) {
+    if (saved & 0x80000000u) _mm_setcsr(saved & 0xFFFFu);
+}
+#else
+/* other hosts: no MXCSR; the thread's own float mode applies, as before */
+#define SPU__DPIN(v) ((void)0)
+static inline __attribute__((always_inline)) unsigned spu__dp_enter(void) { return 0; }
+static inline __attribute__((always_inline)) void spu__dp_leave(unsigned saved) { (void)saved; }
+#endif
+static inline __attribute__((always_inline)) uint64_t spu__d_v2_lane(uint64_t x, uint64_t y, int op) {
+    if (spu__d_isnan(x) || spu__d_isnan(y)) return 0x7FF8000000000000ull;
+    double xa = spu__d_in(x), yb = spu__d_in(y);
+    SPU__DPIN(xa); SPU__DPIN(yb);
+    double v = op == 0 ? xa + yb : op == 1 ? xa - yb : xa * yb;
+    SPU__DPIN(v);
+    return spu__d_out(v);
+}
+#define SPU__D_V2(name, opi) static inline __attribute__((always_inline)) u128 name(u128 a, u128 b) { u128 r; \
+    const unsigned csr_ = spu__dp_enter(); \
+    for (int i = 0; i < 2; i++) spu__dw_put(&r, i, spu__d_v2_lane(spu__dw_get(a, i), spu__dw_get(b, i), opi)); \
+    spu__dp_leave(csr_); return r; }
+SPU__D_V2(spu_dfa, 0)
+SPU__D_V2(spu_dfs, 1)
+SPU__D_V2(spu_dfm, 2)
 #undef SPU__D_V2
 /* dfma = a*b + c, dfms = a*b - c, dfnms = -(a*b - c), dfnma = -(a*b + c); c is rt. Fused. */
 static inline __attribute__((always_inline)) u128 spu__dfmx(u128 a, u128 b, u128 c, int negate, int subtract) { u128 r;
+    const unsigned csr_ = spu__dp_enter();
     for (int i = 0; i < 2; i++) {
         const uint64_t x = spu__dw_get(a, i), y = spu__dw_get(b, i), z = spu__dw_get(c, i);
         if (spu__d_isnan(x) || spu__d_isnan(y) || spu__d_isnan(z)) { spu__dw_put(&r, i, 0x7FF8000000000000ull); continue; }
-        const double zz = subtract ? -spu__d_in(z) : spu__d_in(z);
-        const double v = fma(spu__d_in(x), spu__d_in(y), zz);
+        double zz = subtract ? -spu__d_in(z) : spu__d_in(z);
+        double xa = spu__d_in(x), yb = spu__d_in(y);
+        SPU__DPIN(xa); SPU__DPIN(yb); SPU__DPIN(zz);
+        double v = fma(xa, yb, zz);
+        SPU__DPIN(v);
         /* Negate the RESULT by its sign bit: written as -fma(..) the compiler may fold it into a
          * negated fused multiply-add, (-x*y) - z, which differs from -(x*y + z) in the sign of an
          * exact zero. */
         const uint64_t u = spu__d_out(v);
         spu__dw_put(&r, i, (negate && !spu__d_isnan(u)) ? u ^ 0x8000000000000000ull : u);
     }
+    spu__dp_leave(csr_);
     return r; }
 static inline __attribute__((always_inline)) u128 spu_dfma(u128 a, u128 b, u128 t)  { return spu__dfmx(a, b, t, 0, 0); }
 static inline __attribute__((always_inline)) u128 spu_dfms(u128 a, u128 b, u128 t)  { return spu__dfmx(a, b, t, 0, 1); }
@@ -1418,13 +1465,18 @@ static inline __attribute__((always_inline)) u128 spu_fesd(u128 a) { u128 r;
     }
     return r; }
 static inline __attribute__((always_inline)) u128 spu_frds(u128 a) { u128 r;
+    const unsigned csr_ = spu__dp_enter();
     for (int i = 0; i < 2; i++) {
         const uint64_t u = spu__dw_get(a, i);
         if (spu__d_isnan(u)) { r._u32[2*i] = 0x7FC00000u; r._u32[2*i+1] = 0; continue; }
-        const float f = (float)spu__d_in(u);
+        double d = spu__d_in(u);
+        SPU__DPIN(d);
+        float f = (float)d;
+        SPU__DPIN(f);
         uint32_t w; memcpy(&w, &f, 4);
         r._u32[2*i] = w; r._u32[2*i+1] = 0;
     }
+    spu__dp_leave(csr_);
     return r; }
 
 

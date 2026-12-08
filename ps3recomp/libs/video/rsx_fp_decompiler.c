@@ -547,23 +547,43 @@ static const char* fp_shadow_addr_body(u32 mode)
  * sampler path read neighbouring texels of whatever else that buffer held
  * (or wrapped to the buffer's opposite edge) -- edge taps that changed from
  * frame to frame: flickering shadow edges. */
+/* border_exact: a BORDER tap compares the reference against the border
+ * colour's R (TEXTURE_BORDER_COLOR, ARGB8), as the RSX and RPCS3's
+ * border-coloured compare samplers do; the old text took every border tap
+ * and everything outside [0,1] as lit. When that compare is 1 for every
+ * reference in [0,1] and both axes are plain BORDER the result equals the old
+ * text, so the old text is kept (no shader key change). */
+static int fp_shadow_border_const(const rsx_fp_shadow_desc* d, const char** expr)
+{
+    if (!d->border_exact) { *expr = "1.0"; return 1; }
+    const u32 f = d->func & 7u, b = d->border_r;
+    if (f == 7u || (f == 3u && b == 0u) || (f == 6u && b == 255u)) { *expr = "1.0"; return 1; }
+    if (f == 0u) { *expr = "0.0"; return 1; }
+    *expr = NULL;
+    return 0;
+}
+
 static void fp_shadow_exact(Out* p, u32 unit, const char* tex,
                             const rsx_fp_shadow_desc* d)
 {
-    char text[1024];
+    char text[1024], border[96];
+    const char* bconst = NULL;
+    const int lit = fp_shadow_border_const(d, &bconst) && bconst[0] == '1';
+    if (bconst) snprintf(border, sizeof border, "%s", bconst);
+    else snprintf(border, sizeof border, "_rsx_shadow_cmp%u(reference, %.9g)", unit, (double)d->border_r / 255.0);
     snprintf(text, sizeof text,
         "int _rsx_shadow_as%u(int t, int n) { %s }\n"
         "int _rsx_shadow_at%u(int t, int n) { %s }\n"
         "float _rsx_shadow_tap%u(int2 t, int2 n, float reference) {\n"
         "    int x = _rsx_shadow_as%u(t.x, n.x), y = _rsx_shadow_at%u(t.y, n.y);\n"
-        "    if (x < 0 || y < 0) return 1.0;\n"
+        "    if (x < 0 || y < 0) return %s;\n"
         "    return _rsx_shadow_cmp%u(reference, %s.Load(int3(x, y, 0)).r);\n}\n"
         "float4 _rsx_shadow%u(float3 coordinate) {\n"
         "    float reference = saturate(coordinate.z);\n"
         "    uint width, height; %s.GetDimensions(width, height);\n"
         "    float2 size = float2(width, height);\n",
         unit, fp_shadow_addr_body(d->wrap_s), unit, fp_shadow_addr_body(d->wrap_t),
-        unit, unit, unit, unit, tex, unit, tex);
+        unit, unit, unit, border, unit, tex, unit, tex);
     out_puts(p, text);
     if (d->unnormalized) {
         snprintf(text, sizeof text,
@@ -572,8 +592,12 @@ static void fp_shadow_exact(Out* p, u32 unit, const char* tex,
     } else {
         out_puts(p, "    float2 uv = coordinate.xy;\n");
     }
-    out_puts(p, "    if (any(uv < 0.0) || any(uv > 1.0)) return (float4)1.0;\n"
-                "    int2 n = max(int2(size * rsx_shscale.xy + 0.5), int2(1, 1));\n");
+    /* Outside the map the address mode decides (taps return the border
+     * compare, or clamp / wrap / mirror to a real texel); the early "lit" out
+     * equals that only for BORDER on both axes with a lit border. */
+    if (!d->border_exact || (lit && d->wrap_s == 4u && d->wrap_t == 4u))
+        out_puts(p, "    if (any(uv < 0.0) || any(uv > 1.0)) return (float4)1.0;\n");
+    out_puts(p, "    int2 n = max(int2(size * rsx_shscale.xy + 0.5), int2(1, 1));\n");
     if (!d->linear) {
         snprintf(text, sizeof text,
             "    return (float4)_rsx_shadow_tap%u(int2(floor(uv * float2(n))), n, reference);\n}\n", unit);
@@ -1788,11 +1812,13 @@ static float fp_half_to_float(u16 h)
 
 float rsx_fp_alpha_ref(u32 raw, u32 surface_color_format)
 {
-    /* NV4097 surface color formats: 14=W16Z16Y16X16,
-     * 15=W32Z32Y32X32, 16=X32. */
-    if (surface_color_format == 14u)
+    /* NV4097 surface color formats (CELL_GCM_SURFACE_*): 0xB = F_W16Z16Y16X16,
+     * 0xC = F_W32Z32Y32X32, 0xD = F_X32 (as RPCS3 rsx_methods.h alpha_ref).
+     * 14..16 are the 8-bit X8B8G8R8 / A8B8G8R8 formats. */
+    surface_color_format &= 0x1Fu;
+    if (surface_color_format == 0x0Bu)
         return fp_half_to_float((u16)(raw & 0xFFFFu));
-    if (surface_color_format == 15u || surface_color_format == 16u) {
+    if (surface_color_format == 0x0Cu || surface_color_format == 0x0Du) {
         float value;
         memcpy(&value, &raw, sizeof(value));
         return value;
@@ -1872,6 +1898,15 @@ int rsx_fp_apply_alpha_test(char* hlsl, u32 out_size, u32 func, float ref)
  * when the program has one. Returns 1 if applied. */
 int rsx_fp_apply_alpha_test_dynamic(char* hlsl, u32 out_size)
 {
+    return rsx_fp_apply_alpha_test_dynamic_ex(hlsl, out_size, 0);
+}
+
+/* float_target: the draw's colour surface is FP16 / FP32 (0xB..0xD). The RSX
+ * then tests the unquantised float alpha against the half / float ref (RPCS3
+ * quantises only with RSX_SHADER_CONTROL_8BIT_FRAMEBUFFER); rsx_alphatest.y
+ * carries the decoded ref. */
+int rsx_fp_apply_alpha_test_dynamic_ex(char* hlsl, u32 out_size, int float_target)
+{
     if (!hlsl || out_size == 0) return -1;
     char* marker = NULL;
     for (char* p = strstr(hlsl, "    return "); p; p = strstr(p + 1, "    return "))
@@ -1885,6 +1920,15 @@ int rsx_fp_apply_alpha_test_dynamic(char* hlsl, u32 out_size)
     memcpy(output, expression, (size_t)(terminator - expression));
     output[terminator - expression] = '\0';
     const int mrt = fp_returns_struct(hlsl);
+    char cmpv[256];
+    if (float_target)
+        snprintf(cmpv, sizeof cmpv,
+            "        const float _ra = rsx_alphatest.y; const uint _rf = (uint)(rsx_alphatest.z + 0.5);\n"
+            "        const float _aa = %s.a;\n", mrt ? "_rsx_out.t0" : "_rsx_out");
+    else
+        snprintf(cmpv, sizeof cmpv,
+            "        const float _ra = round(rsx_alphatest.y * 255.0); const uint _rf = (uint)(rsx_alphatest.z + 0.5);\n"
+            "        const float _aa = round(saturate(%s.a) * 255.0);\n", mrt ? "_rsx_out.t0" : "_rsx_out");
     char suffix[1024];
     const int n = snprintf(suffix, sizeof(suffix),
         "    %s _rsx_out = %s;\n"
@@ -1893,15 +1937,14 @@ int rsx_fp_apply_alpha_test_dynamic(char* hlsl, u32 out_size)
          * to [0,1] and quantised to 8 bits -- against the 8-bit ref. Fall of
          * Man's grass outputs 0.5 - coverage and tests EQUAL 0: every covered
          * pixel clamps to 0 and passes. Compared raw (negative) it all failed. */
-        "        const float _ra = round(rsx_alphatest.y * 255.0); const uint _rf = (uint)(rsx_alphatest.z + 0.5);\n"
-        "        const float _aa = round(saturate(%s.a) * 255.0);\n"
+        "%s"
         "        const bool _rp = (_rf == 1u) ? (_aa < _ra) : (_rf == 2u) ? (_aa == _ra) :\n"
         "                         (_rf == 3u) ? (_aa <= _ra) : (_rf == 4u) ? (_aa > _ra) :\n"
         "                         (_rf == 5u) ? (_aa != _ra) : (_rf == 6u) ? (_aa >= _ra) : (_rf == 7u);\n"
         "        if (!_rp) discard;\n"
         "    }\n"
         "    return _rsx_out;\n}\n",
-        mrt ? "PSOutput" : "float4", output, mrt ? "_rsx_out.t0" : "_rsx_out");
+        mrt ? "PSOutput" : "float4", output, cmpv);
     if (n < 0 || (u32)n >= sizeof(suffix)) return -1;
     /* the cbuffer: extend the shadow one, or declare our own before main */
     static const char shold[] = "cbuffer RsxShadowScale : register(b1) { float4 _rsx_b1pad[69]; float4 rsx_shscale; };\n";
