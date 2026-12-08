@@ -160,6 +160,12 @@ static void lx_register()
            "Pros of a larger buffer: no crackles or stretching when the CPU is busy. Cons: sound lags the picture a "
            "little more. Smaller: tighter sound, but may crackle on a busy CPU.", "PORT_AUDIO_BUFFER_MS",
            { {"Auto", ""}, {"80 ms", "80"}, {"100 ms", "100"}, {"150 ms", "150"}, {"200 ms", "200"} });
+    lx_add(5, "spatial", "Headphone 3D audio",
+           "Remaster option, off by default. Sends the game's 7.1 mix to Windows Spatial Sound (eight static bed "
+           "channels), so Windows Sonic for Headphones, Dolby Atmos or DTS Headphone:X turn it into 3D sound on "
+           "headphones. Turn a spatial format on first: Windows Sound settings > your headphones > Spatial "
+           "sound. Without one the port logs it and plays the normal output. Off = the normal stereo/surround "
+           "output.", "PORT_SPATIAL_AUDIO", { {"Off", ""}, {"On", "1"} });
     // "GAMEPLAY" options (stubs.cpp)
     lx_add(0, "gamma", "Brightness",
            "Picture gamma on the final image: lower is brighter, higher is darker (1.0 = as the game). SDR only; in HDR "
