@@ -78,6 +78,22 @@ static int lv2_spu_fp_sync_on(void)
     if (v < 0) { const char* e = getenv("PS3_SPU_FP_MODE_SYNC"); s_env_spu_fp_sync = v = !(e && e[0] == '0'); }
     return v;
 }
+/* save the caller's MXCSR and enter the SPU float mode (0 when the switch is off) */
+static unsigned lv2_spu_fp_enter(void)
+{
+#ifdef LV2_SPU_FP_SYNC
+    if (lv2_spu_fp_sync_on()) { const unsigned csr = _mm_getcsr(); spu_thread_fp_init_ext(); return csr | 0x80000000u; }
+#endif
+    return 0;
+}
+static void lv2_spu_fp_leave(unsigned saved)
+{
+#ifdef LV2_SPU_FP_SYNC
+    if (saved & 0x80000000u) _mm_setcsr(saved & 0xFFFFu);
+#else
+    (void)saved;
+#endif
+}
 static int32_t lv2_spu_run_fb_sync(spu_ppu_fallback_fn fb, uint32_t tid, uint32_t args_ea,
                                    uint32_t args_size, void* user)
 {
@@ -960,8 +976,10 @@ int spu_dispatch_frame_by_queue(uint32_t comp_queue, uint32_t work_ea)
          * worker's spu_printf helper treats a non-empty inbox as EBUSY. The
          * work descriptor reaches the SPU through that service instead. */
         LARGE_INTEGER _t0, _t1, _fq; QueryPerformanceCounter(&_t0);
+        const unsigned fp_saved = lv2_spu_fp_enter();   /* PS3_SPU_FP_MODE_SYNC */
         int32_t frc = spu_run_interp_job(ls, entry, t->args_ea, -1, t->tid, t->group_id,
                                          lv2_env_flag(&s_env_rd_mbox, "RD_SPU_FRAME_MBOX") ? work_ea : 0u);
+        lv2_spu_fp_leave(fp_saved);
         { static int _sp = -1; if (_sp < 0) _sp = getenv("SPU_SPEED") ? 1 : 0;
           if (_sp) { QueryPerformanceCounter(&_t1); QueryPerformanceFrequency(&_fq);
               extern uint64_t g_spu_interp_steps;

@@ -457,6 +457,13 @@ static void lx_register()
            "used the PC's rounding instead. On: SPU rounding there too. "
            "Off: PC rounding, as before.",
            "PS3_SPU_FP_MODE_SYNC", { {"On  (like a PS3)", "1"}, {"Off  (old)", "0"} });
+    // spu_helpers.h spu__dp_enter (ACCURACY_CPU.md)
+    lx_add(6, "t_spu_dpnear", "CPU maths: SPU double precision rounds to nearest (as on a PS3)",
+           "Accuracy fix. The SPU co-processors round their rare double-precision maths to nearest, like a PC. "
+           "The port runs SPU code with round-toward-zero (correct for their single-precision maths), which also "
+           "truncated the double-precision results by one last bit. On: round to nearest, as on a PS3 (RPCS3 truncates here). "
+           "Off: truncate, as before.",
+           "PS3_SPU_DP_NEAREST", { {"On  (like a PS3)", "1"}, {"Off  (old)", "0"} });
     lx_add(6, "t_hitchlog", "Hitch breakdown log",
            "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "
