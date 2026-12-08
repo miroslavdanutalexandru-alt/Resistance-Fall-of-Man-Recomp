@@ -108,7 +108,7 @@ static void lx_register()
     // rsx_fsr.inc fsr_merge: remaster motion blur along the upscaler's motion vectors (before the HUD)
     lx_add(0, "mblur", "Motion blur (remaster)",
            "PC remaster option, Off = the PS3 look. Blurs moving parts of the picture along their motion, before the "
-           "HUD is drawn (the HUD stays sharp; the weapon can blur when it moves). Needs Anti-aliasing / upscaling set to FSR 3.1, DLSS or "
+           "HUD is drawn (the HUD, weapon and arms stay sharp). Needs Anti-aliasing / upscaling set to FSR 3.1, DLSS or "
            "XeSS (it uses their motion data); with anything else it does nothing. Strength is how much of one frame's "
            "motion is blurred.",
            "PORT_MBLUR", { {"Off  (PS3 original)", ""}, {"Low  (25%)", "25"}, {"Medium  (50%)", "50"},
