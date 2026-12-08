@@ -166,6 +166,12 @@ static void lx_register()
            "headphones. Turn a spatial format on first: Windows Sound settings > your headphones > Spatial "
            "sound. Without one the port logs it and plays the normal output. Off = the normal stereo/surround "
            "output.", "PORT_SPATIAL_AUDIO", { {"Off", ""}, {"On", "1"} });
+    lx_add(5, "fullrange", "Full dynamic range",
+           "Remaster option, off by default. The games have no compressor of their own; the port's safety "
+           "limiter pulls the volume down whenever the mix would clip and lets it come back over about 0.3 s, so "
+           "big explosions pump. On gives the whole mix 6 dB of headroom first, so loud and quiet parts keep "
+           "their original distance and the limiter only catches rare peaks. Sound is quieter overall: turn "
+           "Windows or your amplifier up to match.", "PORT_AUDIO_FULL_RANGE", { {"Off", ""}, {"On", "1"} });
     // "GAMEPLAY" options (stubs.cpp)
     lx_add(0, "gamma", "Brightness",
            "Picture gamma on the final image: lower is brighter, higher is darker (1.0 = as the game). SDR only; in HDR "
