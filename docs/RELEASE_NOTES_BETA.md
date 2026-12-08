@@ -12,6 +12,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### New options
 
+- **Preset: Handheld 800p (remaster).** A second preset button next to *Preset: Steam Deck* (Recommended for your PC panel): 1280 x 800, FSR 3.1 Quality, the Deck's low tier / 150% UI / Xbox prompts, and 60 or 40 fps (asked on click). Existing settings only; nothing changes until you press it.
 - **Modern aiming for controllers (issue #36, off by default, *Not yet tested in game*).** Launcher > Controls > Controller > *Modern aiming* (also in F9, applies at once; `PORT_PAD_MODERN_AIM=1`). The game turns left/right and up/down separately with a squared response, so pushing the right stick diagonally turns slowly and drifts toward straight lines. With this on the right stick aims radially, like Halo MCC: the view turns in the direction you push, as fast diagonally as straight. *Modern aiming curve* (`PORT_PAD_MODERN_CURVE`: Classic = the game's feel, Linear, 1.5, 3) and *Modern aiming deadzone* (`PORT_PAD_MODERN_DZ`, default 24%) tune it; the outer and anti-deadzone settings still apply. The move stick is unchanged.
 
 ### Graphics accuracy
