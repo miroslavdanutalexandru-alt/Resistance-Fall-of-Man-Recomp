@@ -11,6 +11,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 ## Unreleased
 
 ### New options
+- **No Sticky Keys pop-up in game (on by default).** Launcher *No Sticky Keys pop-up* (`WIN_ACCESS_HOTKEYS_FIX=0` = old). Pressing Shift five times (sprint / crouch) or holding it for 8 seconds opened the Windows Sticky Keys or Filter Keys question, which took the focus away mid-fight. While the game window has the focus, the shortcuts of these features (and of Toggle Keys) are paused, only when the feature itself is off; they come back when the game loses the focus or closes, and the change is never saved in Windows. *Not yet tested in game.*
 - **Alt no longer opens the hidden window menu (on by default).** Launcher *Alt key does not open the window menu* (`WIN_ALT_MENU_FIX=0` = old). In windowed mode a lone Alt tap (Alt can be bound to a game action) or Alt+Space opened the game window's system menu: the window stopped taking input until the next key, and that key went to the menu. Alt+F4 and Alt+Enter still work. *Not yet tested in game.*
 - **Remaster options in the F10 extras menu.** In game, F10 (or F9) now lists the PC remaster options with an *Original PS3 look* quick switch that turns them all off. Full dynamic range, Sixaxis motion and DualSense adaptive triggers switch live; colour grading and 3D audio at the next start.
 

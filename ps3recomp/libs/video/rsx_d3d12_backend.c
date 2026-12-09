@@ -54,6 +54,7 @@ extern volatile int g_port_user_quit;   /* sysPrxForUser.c: the player closed th
 #pragma comment(lib, "dwmapi.lib")
 #include "../../../project/rfom_movie_pace.h"   /* movie vsync vs VRR, shared with the vblank lock */
 #include "../../../project/port_display_sync.h"   /* RFOM_DISPLAY_SYNC: is VRR working, fixed-refresh pacing */
+#include "../../../project/port_access_keys.h"   /* WIN_ACCESS_HOTKEYS_FIX: no Sticky / Filter Keys dialog while in game */
 
 /* We need these GUIDs — define them here to avoid uuid.lib dependency.
  * initguid.h only turns DEFINE_GUID into a definition for headers included
@@ -1869,6 +1870,7 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_ACTIVATEAPP:
         s_app_active = wp != 0;
+        port_access_keys_focus(wp != 0);   /* WIN_ACCESS_HOTKEYS_FIX: shortcuts off while focused */
         if (wp) InterlockedIncrement(&g_port_audio_focus_gen);
         if (!wp) ClipCursor(NULL);   /* give the mouse back right away */
         break;

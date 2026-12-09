@@ -8,7 +8,7 @@
 // under OTHER, so nothing can go missing.
 struct CatGroup { int page; const char* head; const char* keys; const char* note; };
 static const CatGroup g_cat[] = {
-    { P_DISPLAY,  "SCREEN",                       "display window monitor winremember resizable altenter altmenu aspect hudfix seamless", nullptr },
+    { P_DISPLAY,  "SCREEN",                       "display window monitor winremember resizable altenter altmenu accesskeys aspect hudfix seamless", nullptr },
     { P_DISPLAY,  "FRAME RATE",                   "fps menufps vsync present dsync", nullptr },
     { P_DISPLAY,  "HDR",                          "hdr*", nullptr },
     { P_DISPLAY,  "PICTURE",                      "gamma", nullptr },

@@ -200,6 +200,7 @@ Set in the launcher (the Display, Graphics, Upscaling & Frame Gen, Controls, Int
 | `RSX_RESIZABLE` | `1` | The window can be resized or maximised; the swap chain follows the new size. `0` = fixed size. |
 | `RSX_ALT_ENTER` | `1` | Alt+Enter switches between a window and borderless fullscreen. |
 | `WIN_ALT_MENU_FIX` | `1` | A lone Alt tap or Alt+Space no longer opens the window's system menu (its modal loop froze the window and ate the next key). Alt+F4 and Alt+Enter still work. `0` = old. |
+| `WIN_ACCESS_HOTKEYS_FIX` | `1` | While the game window has the focus, the Windows Sticky Keys (Shift ×5), Filter Keys (hold Shift 8 s) and Toggle Keys (hold Num Lock 5 s) shortcuts are paused, so their question no longer steals the focus mid-fight. Only features that are off are touched (SPI_SET… with no profile write); the values are put back on focus loss, at exit and before a crash or hang report. A kill from Task Manager skips that, and the shortcuts then stay off until the next sign-in. |
 | `RFOM_SKIP_INTRO` | `1` | Skips the intro movie in the front end. (The game has no logo or legal videos; the intro skip is not yet verified.) |
 | `RFOM_CUTSCENE_SKIP` | `1` | Hold Space / Enter or (A) / Start for 1 s to skip a playing movie. Only full-screen movies are skipped, not in-engine scenes. |
 | `RFOM_CUTSCENE_SKIP_ALL` | `1` | The hold also skips a story movie you have not watched yet (the game itself only skips movies already seen). `0` = the game's rule. Needs `RFOM_CUTSCENE_SKIP`. Launcher: Interface & Notifications › *Skip unwatched movies*. |
@@ -332,6 +333,7 @@ Options that are empty by default write nothing to `settings.bat` until changed 
 | Remember window position | **On**, Off | `RSX_WINDOW_REMEMBER` (`0` = always centred) | Windowed: reopens where you last left the window, at that size (`window_pos.txt`, saved when a move / resize ends and on close, never while borderless). Ignored when the window size or monitor setting changed or the spot is off every screen. Borderless starts ignore it. Also in F9. |
 | Resizable window / Alt+Enter | **On**, Off | `RSX_RESIZABLE=0`, `RSX_ALT_ENTER=0` | See *PC features*. |
 | Alt key does not open the window menu | **On**, Off | `WIN_ALT_MENU_FIX=0` | See *PC features*. |
+| No Sticky Keys pop-up | **On**, Off | `WIN_ACCESS_HOTKEYS_FIX=0` | See *PC features*. |
 | Aspect ratio | **Auto** (window shape), 16:9 (PS3), 16:10, 21:9, 32:9 | `RFOM_ASPECT=auto\|off\|16:10\|21:9\|32:9\|<a:b>\|<decimal>` | Ultrawide / Hor+; see *Ultrawide* below. |
 | Seamless level loads | **On**, Off | `RFOM_SEAMLESS=0` | |
 | Frame rate | 30, 40, 45, 55, **60**, 72, 82, 90, 120, 144, 165, Just under refresh (G-Sync / FreeSync), Unlimited (240) | `CHILD_RFOM_FPS` (→ `RFOM_FPS`, `vrr` = just under refresh; `0` still caps at 240) | Game speed is the same at every limit (see *Frame rate* below). 40 suits a 40 Hz handheld mode (Steam Deck) or a 120 Hz screen, 45 a 90 Hz one. |

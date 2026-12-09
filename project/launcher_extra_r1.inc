@@ -53,6 +53,12 @@ static void lx_register()
            "On: tapping Alt (it can be bound to a game action) or Alt+Space no longer opens the hidden window menu, "
            "which froze the window until the next key and swallowed that key. Alt+F4 and Alt+Enter still work. "
            "Off: Windows default (old).", "WIN_ALT_MENU_FIX", on_def);
+    // port_access_keys.h (rsx_d3d12_backend.c WM_ACTIVATEAPP): Windows accessibility shortcuts paused while focused
+    lx_add(0, "accesskeys", "No Sticky Keys pop-up",
+           "On: while the game has the focus, pressing Shift five times or holding Shift for 8 seconds no longer opens the Windows "
+           "Sticky Keys / Filter Keys question that takes the focus away (the same for holding Num Lock: Toggle Keys). Only the "
+           "shortcuts of features that are off are paused; a feature you use is left alone, and everything is put back when the "
+           "game loses the focus or closes. Off: Windows default (old).", "WIN_ACCESS_HOTKEYS_FIX", on_def);
     lx_add(0, "skipintro", "Skip intro movies",
            "Skips the opening intro movie if the game plays one when it starts (the same as pressing Start through it). "
            "The game has no logo videos to skip.", "RFOM_SKIP_INTRO", on_def);

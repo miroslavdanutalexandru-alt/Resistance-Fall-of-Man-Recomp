@@ -116,6 +116,12 @@ struct PortCrashConfig {
     void (*after_report)(int kind);
 };
 
+/* WIN_ACCESS_HOTKEYS_FIX (port_access_keys.h): give the Sticky / Toggle / Filter Keys shortcuts back
+ * before a crash or hang report. A no-op in programs that do not link that header (tests). */
+extern "C" void port_access_keys_restore(void);
+extern "C" void port_access_keys_restore_none(void) {}
+#pragma comment(linker, "/alternatename:port_access_keys_restore=port_access_keys_restore_none")
+
 namespace port_crash {
 
 enum { KIND_CRASH = 0, KIND_HANG = 1, KIND_EXIT = 2 };
@@ -800,6 +806,7 @@ static int write_dump(const char* path, const Request& r)
 
 static void do_report(Request& r)
 {
+    port_access_keys_restore();
     if (r.kind == KIND_CRASH && s_cfg.before_report) s_cfg.before_report();
     load_mods();
     s_teelen = 0; s_tee_on = 0;
