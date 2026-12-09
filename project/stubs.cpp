@@ -508,6 +508,26 @@ extern "C" void rfom_fps_pacing_set(double fps)
  * +0x3F07 == 1, set by rfom_mouselook_pre) the game keeps its own 1/30 step,
  * i.e. the original 30 fps; full rate returns with control. RFOM_SCRIPT30=0 off. */
 static volatile int g_rfom_scripted;
+static int rfom_script30_on(void)
+{
+    static int en = -1; if (en < 0) { const char* e = getenv("RFOM_SCRIPT30"); en = e ? atoi(e) : 1; }
+    return en;
+}
+/* The look hook sets g_rfom_scripted only after the player update has already
+ * played recording frame 0 (func_002AC0CC: replay copy 0x291F9C, then look
+ * vtable +0x20), so that frame's clock tick missed the pin. The pin itself is
+ * already there: player spawn func_002AC784 @0x2AD108 sets clock min = max
+ * (1/30, or 0.04) and the recording manager *0x1034F804 has frames left
+ * (+0xD4 < +0xD8, base +0xC0); func_002AC0CC @0x2AC650 restores the clock in
+ * the update that plays the last frame. */
+static int rfom_replay_pinned(uint32_t bits)
+{
+    if (!rfom_script30_on()) return 0;
+    if (vm_read32(0x10330B44u) != bits || vm_read32(0x10330B48u) != bits) return 0;
+    const uint32_t r = vm_read32(0x1034F804u);
+    if (!r || r >= 0xF0000000u || !vm_read32(r + 0xC0)) return 0;
+    return (int32_t)vm_read32(r + 0xD4) < (int32_t)vm_read32(r + 0xD8);
+}
 /* rsx_d3d12_backend.c pacing_apply: the fixed-refresh step-down ignores these 30 fps frames */
 extern "C" int rfom_pacing_hold(void) { return g_rfom_scripted; }
 extern "C" volatile unsigned long long g_rfom_play_ms;
@@ -516,7 +536,7 @@ extern "C" double rfom_dt_min(uint32_t bits)
     rfom_fps_init();
     float v; memcpy(&v, &bits, 4);
     if (s_rf_mode < 0 || !(v > 0.0f)) return (double)v;
-    if (g_rfom_scripted) return (double)v;
+    if (g_rfom_scripted || rfom_replay_pinned(bits)) return (double)v;
     /* v174: menus over the game (pause, options) at 60 fps. At 165 the pause
      * menu's full-screen dimming layer was left out of some frames (the game's
      * menu code skips it now and then at high rates): a visible flicker every
@@ -2340,7 +2360,7 @@ extern "C" void rfom_mouselook_pre(uint32_t player)
     rfom_cheats_player(player);   /* local hero for the cheats; God mode top-up */
     dualpistol_watch(player);
     aim_assist_apply(player);
-    { static int en = -1; if (en < 0) { const char* e = getenv("RFOM_SCRIPT30"); en = e ? atoi(e) : 1; }
+    { const int en = rfom_script30_on();
       const int sc = en && player && vm_read8(player + 0x3F07) == 1;
       if (sc != g_rfom_scripted) { g_rfom_scripted = sc; static int n = 0;
           /* the game clock's step min / max (0x10330B44 / 48) and the turn-curve byte, as evidence */

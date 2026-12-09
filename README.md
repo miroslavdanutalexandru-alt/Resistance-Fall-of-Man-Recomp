@@ -464,7 +464,7 @@ The scene is drawn at 1920x1080, DLSS (Performance) rebuilds it at 3840x2160, an
 The game advances its simulation by the real time each frame took, so the frame rate limit (30 / 60 / 120 / 144 / Unlimited …) does **not** change game speed. Details:
 
 - `RFOM_FPS=<n>` (the launcher writes `CHILD_RFOM_FPS`): target frame rate. `0` = uncapped (240), `orig` = the game's own pacing (as on PS3). Values below 30 are raised to 30.
-- Scripted sequences that are timed in frames (a chapter's opening walk, for example) run at the original 30 fps steps automatically, then the full rate returns with control (`RFOM_SCRIPT30=0` disables this).
+- Scripted sequences that are timed in frames (a chapter's opening walk, for example) run at the original 30 fps steps automatically, from their very first frame, then the full rate returns with control (`RFOM_SCRIPT30=0` disables this).
 - `RFOM_DT_MAX=<seconds>` raises the largest time step (e.g. `0.05` keeps real speed down to 20 fps; otherwise the game slows down below 30 fps, as on the PS3).
 - `RFOM_FPS=vrr` (launcher: *Just under refresh*): caps just below the refresh rate of the monitor the game window is on (refresh − refresh²/3600: 138 fps on 144 Hz, 157 on 165 Hz, 58 on 60 Hz), so a G-Sync / FreeSync screen stays in its variable-refresh range without VSync's latency. Use it with VSync Off. Log: `[fps] RFOM_FPS=vrr: 144 Hz monitor -> 138 fps cap`.
 - `RFOM_MENU_FPS` caps menus over the game (default 90; `0` = off).
