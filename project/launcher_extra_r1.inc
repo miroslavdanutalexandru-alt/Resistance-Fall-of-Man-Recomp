@@ -271,6 +271,12 @@ static void lx_register()
            "one [cream-probe] report is written to logs\\run.log to find the cause. Nothing is logged otherwise. "
            "Off: no check.",
            "R1_CREAM_PROBE", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_airate30", "Enemy AI thinks at the PS3 pace",
+           "PS3 accuracy: enemies take turns to re-plan (paths, targets, what they can see) on a 16-frame rota counted at "
+           "30 fps on the PS3, so each one re-plans about twice a second. At 60 fps the rota ran twice as fast. Now it counts "
+           "the game clock's 30 fps steps, so every enemy keeps the PS3 pace at any frame rate. At 30 fps nothing changes. "
+           "Off: the old frame count.",
+           "RFOM_AI_RATE30", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_rtvtxskip", "Water stray-triangle fix (experimental)",
            "Skips draws that would read geometry the PS3 GPU had rendered but the PC never copied back; these cause the "
            "stray triangles on far-off water. Experimental: if it is the cause, the triangles vanish, but a real object "

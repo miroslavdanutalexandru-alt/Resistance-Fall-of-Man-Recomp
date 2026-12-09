@@ -1107,6 +1107,212 @@
 "        if (R_3 == 0 && rfom_cath_dead((uint32_t)R_29, vm_read32_fast(R_1 + 0x70), (uint32_t)R_31, (uint32_t)R_27)) ctx->gpr[3] = R_3 = 1;   /* #47 RFOM_CATHEDRAL_ASSIST: a stuck level41 Leaper counts as dead (project/stubs.cpp) */"
 ]
 }
+],
+"func_003A2880": [
+{
+"at": 124,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_8);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_8, R_9 - R_0);"
+]
+}
+],
+"func_004A29CC": [
+{
+"at": 33,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+}
+],
+"func_004AEF10": [
+{
+"at": 395,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+}
+],
+"func_004AF72C": [
+{
+"at": 138,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+}
+],
+"func_004B1AFC": [
+{
+"at": 162,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+},
+{
+"at": 470,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+},
+{
+"at": 733,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+}
+],
+"func_004B314C": [
+{
+"at": 170,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+}
+],
+"func_004B7284": [
+{
+"at": 83,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_8);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_8, R_9 - R_0);"
+]
+}
+],
+"func_004D19F8": [
+{
+"at": 410,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+}
+],
+"func_004E5178": [
+{
+"at": 250,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+}
+],
+"func_004E6690": [
+{
+"at": 253,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_8);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_8, R_9 - R_0);"
+]
+}
+],
+"func_004E98D4": [
+{
+"at": 221,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_7);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_7, R_9 - R_0);"
+]
+}
+],
+"func_004EBAFC": [
+{
+"at": 705,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+},
+{
+"at": 879,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+},
+{
+"at": 973,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+},
+{
+"at": 1165,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_8);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_8, R_9 - R_0);"
+]
+}
+],
+"func_004EEEE4": [
+{
+"at": 398,
+"ctx": "        ctx->gpr[0] = R_0 = (uint64_t)((int64_t)(int32_t)R_0 * (int64_t)(int32_t)R_11);",
+"rm": [
+"        ctx->gpr[9] = R_9 = R_9 - R_0;"
+],
+"add": [
+"        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
+]
+}
 ]
 },
 "preamble": [
@@ -1164,7 +1370,8 @@
 "extern \"C\" int rfom_cheat_ammo(uint32_t weapon);",
 "extern \"C\" int rfom_cheat_item(uint32_t player, uint32_t type, int32_t delta);",
 "extern \"C\" int rfom_unlock_skill(void);   /* PORT_CHEAT_UNLOCK (project/rfom_cheats.cpp) */",
-"extern \"C\" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32_t table);   /* #47 RFOM_CATHEDRAL_ASSIST (project/stubs.cpp) */"
+"extern \"C\" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32_t table);   /* #47 RFOM_CATHEDRAL_ASSIST (project/stubs.cpp) */",
+"extern \"C\" uint64_t rfom_ai_rr(uint32_t frame, uint32_t p, uint64_t orig);   /* RFOM_AI_RATE30 (project/stubs.cpp) */"
 ],
 "header": [
 {
