@@ -1386,9 +1386,10 @@ static inline __attribute__((always_inline)) uint64_t spu__d_out(double d) {
  * FP ops between the two MXCSR writes. 0 = the thread's mode, as before.
  * PS3_SPU_DP_DENORM (default 1): the SPU forces denormal double OPERANDS to zero (DENORM
  * flag; spu__d_in does that here) but delivers denormal RESULTS ("implementations might
- * support denorms only as results", SPU ISA 1.2 section 9.2; frds and fesd likewise), and
- * RPCS3's precise DFASM/DFMA/FRDS keep them too. The thread's FTZ used to flush them, so
- * the helpers now clear FTZ as well. 0 = flushed, as before. */
+ * support denorms only as results", SPU ISA 1.2 section 9.2; frds and fesd likewise).
+ * This follows the SPU ISA (hardware); RPCS3 flushes to zero (spu_thread::cpu_task sets
+ * gv_set_zeroing_denormals; its precise interpreter is #if 0). The thread's FTZ used to
+ * flush them, so the helpers now clear FTZ as well. 0 = flushed, as before. */
 SPU_GATE int g_spu_dp_nearest = -1;
 SPU_GATE int g_spu_dp_denorm = -1;
 static __attribute__((noinline, cold, unused)) int spu__dp_nearest_init(void) {
