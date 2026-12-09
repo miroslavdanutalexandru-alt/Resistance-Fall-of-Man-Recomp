@@ -103,6 +103,10 @@ const NT_TIB* s_tib;
 DWORD s_target_tid;
 unsigned s_period_us = 1000, s_win_sec = 30;
 volatile LONG s_stop, s_reported, s_in_report;
+/* Held while a report is built (s_names / DbgHelp state). The exit paths only try it:
+ * a sampler that is still reporting (or died holding it) means no final report;
+ * the periodic file already has the data. */
+SRWLOCK s_report_lock = SRWLOCK_INIT;
 ULONGLONG s_t0_ms;
 wchar_t s_file[MAX_PATH];
 
@@ -459,10 +463,12 @@ DWORD WINAPI pps_thread(LPVOID)
         pps_sample();
         if (GetTickCount64() >= next_win) {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            AcquireSRWLockExclusive(&s_report_lock);
             InterlockedExchange(&s_in_report, 1);
             pps_window_line();
             pps_write_file(pps_build_report(50, true));
             InterlockedExchange(&s_in_report, 0);
+            ReleaseSRWLockExclusive(&s_report_lock);
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             next_win = GetTickCount64() + (ULONGLONG)s_win_sec * 1000;
         }
@@ -473,9 +479,12 @@ DWORD WINAPI pps_thread(LPVOID)
 
 void pps_final(bool dbghelp)
 {
-    if (g_port_ppu_sample_state != 1 || InterlockedExchange(&s_reported, 1)) return;
+    if (g_port_ppu_sample_state != 1 || s_reported) return;
+    if (!TryAcquireSRWLockExclusive(&s_report_lock)) return;
+    if (InterlockedExchange(&s_reported, 1)) { ReleaseSRWLockExclusive(&s_report_lock); return; }
     const std::string r = pps_build_report(50, dbghelp);
     pps_write_file(r);
+    ReleaseSRWLockExclusive(&s_report_lock);
     HANDLE e = GetStdHandle(STD_ERROR_HANDLE);
     if (e && e != INVALID_HANDLE_VALUE) { DWORD wr; WriteFile(e, r.data(), (DWORD)r.size(), &wr, NULL); }
 }
@@ -484,7 +493,10 @@ void __cdecl pps_atexit()
 {
     if (g_port_ppu_sample_state != 1) return;
     InterlockedExchange(&s_stop, 1);
-    if (s_thread) WaitForSingleObject(s_thread, 2000);
+    /* Timed out = the sampler is still running (most likely in a periodic report,
+     * which can take seconds on the first PDB load): no final report then, since it
+     * would share the name cache and DbgHelp with it. */
+    if (s_thread && WaitForSingleObject(s_thread, 2000) != WAIT_OBJECT_0) return;
     fflush(stderr);
     pps_final(true);
 }
@@ -512,7 +524,9 @@ extern "C" const PIMAGE_TLS_CALLBACK port_ppu_sample_tls_cb = pps_tls;
 extern "C" void port_ppu_sample_report(void* file, int top)
 {
     if (g_port_ppu_sample_state != 1) return;
+    AcquireSRWLockExclusive(&s_report_lock);
     const std::string r = pps_build_report(top, true);
+    ReleaseSRWLockExclusive(&s_report_lock);
     fputs(r.c_str(), file ? (FILE*)file : stderr);
 }
 
