@@ -1269,6 +1269,12 @@ static int s_wm_depth;
 static u8 s_wm_stk[32];
 static u64 s_wm_t, s_wm_acc[WM_N], s_wm_cnt[WM_N], s_wm_frames;
 static volatile u64 s_wm_rt_mm, s_wm_rt_mm_n;   /* render thread: deferred motion matching */
+/* Render thread (RSX_ASYNC), rdtsc ticks: whole batches, of it Present calls
+ * and GPU fence waits. Says whether a walker "render-thread wait" is the
+ * render thread recording, presenting (swap chain backpressure) or waiting
+ * for the GPU. */
+static volatile u64 s_wm_rt_busy, s_wm_rt_present, s_wm_rt_gpu;
+static __declspec(thread) int t_wm_rt;
 static int wm_init(void)
 {
     const char* e = getenv("R1_WALKER_METER");
@@ -1293,7 +1299,7 @@ static __forceinline void wm_pop(int pushed)
 }
 static void wm_report(void)
 {
-    static double q0 = 0.0; static u64 c0 = 0, f0 = 0, mm0 = 0, mmn0 = 0;
+    static double q0 = 0.0; static u64 c0 = 0, f0 = 0, mm0 = 0, mmn0 = 0, rb0 = 0, rp0 = 0, rg0 = 0;
     static ULONGLONG ms0 = 0;
     const ULONGLONG ms = GetTickCount64();
     if (ms0 && ms - ms0 < 5000) return;
@@ -1309,15 +1315,19 @@ static void wm_report(void)
             fprintf(stderr, "[walker] %.1f s, %llu frames (%.1f fps), %.0f guest draws/frame | ms/frame: busy %.3f = decode %.3f + texture binds %.3f"
                             " + draw record %.3f + constants %.3f + motion match %.3f + vertex copy %.3f (%.0f records) + label flush %.3f"
                             " + present %.3f + frame end %.3f + vertex-convert wait %.3f + render-thread wait %.3f + GPU wait %.3f"
-                            " | outside walker %.3f | render-thread motion match %.3f (%.0f draws)%c",
+                            " | outside walker %.3f | render-thread motion match %.3f (%.0f draws)"
+                            " | render thread busy %.3f (of it present %.3f, GPU wait %.3f)%c",
                     el, (unsigned long long)fr, d / el, (double)s_wm_cnt[WM_REC] / d, busy, m[WM_DECODE], m[WM_TEX],
                     m[WM_REC], m[WM_CB], m[WM_MM], m[WM_GF], (double)s_wm_cnt[WM_GF] / d, m[WM_LABEL],
                     m[WM_PRESENT], m[WM_FEND], m[WM_VPDRAIN], m[WM_RTWAIT], m[WM_GPUWAIT],
-                    el * 1e3 / d - busy, (double)(rmm - mm0) / tms / d, (double)(rmmn - mmn0) / d, 10);
+                    el * 1e3 / d - busy, (double)(rmm - mm0) / tms / d, (double)(rmmn - mmn0) / d,
+                    (double)(s_wm_rt_busy - rb0) / tms / d, (double)(s_wm_rt_present - rp0) / tms / d,
+                    (double)(s_wm_rt_gpu - rg0) / tms / d, 10);
         }
     }
     memset(s_wm_acc, 0, sizeof s_wm_acc); memset(s_wm_cnt, 0, sizeof s_wm_cnt);
     q0 = qn; c0 = cn; f0 = s_wm_frames; mm0 = rmm; mmn0 = rmmn; ms0 = ms;
+    rb0 = s_wm_rt_busy; rp0 = s_wm_rt_present; rg0 = s_wm_rt_gpu;
 }
 /* A top-level walker region (a FIFO drain pass, a present): opens the phase
  * stack on the walker thread (the first thread to drain). */
@@ -3099,8 +3109,10 @@ static int movie_lfc_present(LONGLONG* tp)
     s_blit_fv[bi] = v;
     LARGE_INTEGER t; QueryPerformanceCounter(&t);
     *tp = t.QuadPart;
+    const u64 _wp0 = t_wm_rt ? __rdtsc() : 0;
     s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, (UINT)s_lfc_vs,
                                       (s_lfc_vs == 0 && s_tearing && !present_notear()) ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    if (_wp0) s_wm_rt_present += __rdtsc() - _wp0;
     pds_note_presents(1);
     return 1;
 }
@@ -3500,8 +3512,10 @@ static void present_blit(int vs)
       const double _gp0 = gpt_on() ? gpt_now_ms() : 0.0;
       LARGE_INTEGER tq; QueryPerformanceCounter(&tq);
       if (vs > 4) vs = 4;   /* DXGI: 0-4, anything above fails the present */
+      const u64 _wp0 = t_wm_rt ? __rdtsc() : 0;
       s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, (UINT)vs,
                                         (vs == 0 && s_tearing && !nt) ? DXGI_PRESENT_ALLOW_TEARING : 0);
+      if (_wp0) s_wm_rt_present += __rdtsc() - _wp0;
       if (s_fgd_on) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); fg_diag_frame(tq.QuadPart, t1.QuadPart); }   /* RFOM_FG_DIAG */
       if (_gp0 > 0.0) s_gpt_cpu_sc += gpt_now_ms() - _gp0;
       port_ft_present();   /* frame-time recorder (project/port_frametime.h) */
@@ -4636,7 +4650,9 @@ static int fence_wait(u64 v, const char* who)
     if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) >= v) return 1;
     double _t = perf_on() ? perf_now() : 0.0; const u64 _dpw = DP_T0();
     const double _gf0 = gpt_enabled() ? gpt_now_ms() : 0.0;
+    const u64 _wr0 = t_wm_rt ? __rdtsc() : 0;
     int r = fence_wait_(v, who);
+    if (_wr0) s_wm_rt_gpu += __rdtsc() - _wr0;
     if (_gf0 > 0.0) s_gpt_cpu_fence += gpt_now_ms() - _gf0;
     DP_ADD(DP_WAIT, _dpw); if (perf_on()) s_perf_wait += perf_now() - _t;
     return r;
@@ -16145,8 +16161,11 @@ static DWORD WINAPI rt_main(LPVOID p)
         T_DRAWS = s_rt_job.draws; T_DRAWCNT = s_rt_job.count; T_PARITY = s_rt_job.parity;
         s_present_this_frame = s_rt_job.present; s_in_midflush = s_rt_job.midflush;
         s_batch_cont = s_rt_job.cont;
+        if (s_wm_on > 0) t_wm_rt = 1;   /* R1_WALKER_METER: render-thread split */
+        const u64 _wb0 = t_wm_rt ? __rdtsc() : 0;
         fsr_mmd_run(T_DRAWS);   /* R1_MM_RENDER_THREAD: the batch's deferred motion matching */
         render_frame_impl();
+        if (_wb0) s_wm_rt_busy += __rdtsc() - _wb0;
         InterlockedExchange(&s_rt_busy, 0);
         SetEvent(s_rt_done);
     }
