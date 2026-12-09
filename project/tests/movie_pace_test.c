@@ -1,6 +1,7 @@
 /* rfom_movie_pace.h: 30 fps movies keep vsync (and the vblank lock) on 60/120/240 Hz
  * and on displays without tearing presents; other rates with tearing go to VRR. */
 #include <stdio.h>
+#include <math.h>
 #include "rfom_movie_pace.h"
 
 static int fails = 0;
@@ -61,6 +62,48 @@ int main(void)
             CHECK(phase <= rfom_movie_phase_lead_us(p) + rfom_movie_phase_band_us(p));
             CHECK(next_tick >= now + t - p / 2 && next_tick <= now + t + p / 2);   /* never whole periods */
         }
+    }
+
+    /* RFOM_VBLANK_LOCK decision */
+    CHECK(rfom_vblank_lock_on(NULL, NULL, NULL) == 1);
+    CHECK(rfom_vblank_lock_on("", "60", "") == 1);
+    CHECK(rfom_vblank_lock_on(NULL, "120", NULL) == 1);
+    CHECK(rfom_vblank_lock_on(NULL, "vrr", NULL) == 0);
+    CHECK(rfom_vblank_lock_on(NULL, "VRR", NULL) == 0);
+    CHECK(rfom_vblank_lock_on(NULL, "orig", NULL) == 0);
+    CHECK(rfom_vblank_lock_on(NULL, "Original", NULL) == 0);
+    CHECK(rfom_vblank_lock_on(NULL, "off", NULL) == 0);
+    CHECK(rfom_vblank_lock_on(NULL, NULL, "16683") == 0);   /* explicit period */
+    CHECK(rfom_vblank_lock_on("0", NULL, NULL) == 0);
+    CHECK(rfom_vblank_lock_on("1", "orig", "16683") == 1);  /* explicit switch wins */
+
+    /* 10 minutes at 60.00 Hz, the clock thread's loop: the locked tick (period k * p rounded
+     * to 1 us, phase corrected every 30 ticks = 500 ms) never crosses a real vblank, so
+     * every 2-tick frame is exactly 2 refreshes; the free-running 16683 us clock slips. */
+    {
+        const double p = hz(60.0);
+        const int k = rfom_movie_lock_k(p);
+        CHECK(k == 1);
+        const long long vb_lock = (long long)(k * p + 0.5), vb_free = 16683;
+        long long slips_lock = 0, slips_free = 0;
+        for (int mode = 0; mode < 2; mode++) {
+            const long long vb = mode ? vb_free : vb_lock;
+            long long tick = 5000, prev_ref = -1;
+            for (int i = 0; i < 36000; i++, tick += vb) {
+                if (!mode && i % 30 == 0) {
+                    const long long now = tick - 200;
+                    const long long since = (long long)fmod((double)now, p);
+                    tick -= rfom_movie_phase_shift(tick, now, since, (long long)p);
+                }
+                const long long ref = (long long)((double)tick / p);   /* refreshes started by the tick */
+                if (i % 2 == 0) {
+                    if (prev_ref >= 0 && ref - prev_ref != 2) { if (mode) slips_free++; else slips_lock++; }
+                    prev_ref = ref;
+                }
+            }
+        }
+        CHECK(slips_lock == 0);
+        CHECK(slips_free > 0);
     }
 
     /* movie LFC: 30 fps -> 2 presents per frame (60/s) wherever the screen can show them */

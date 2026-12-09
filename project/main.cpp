@@ -338,18 +338,31 @@ static DWORD WINAPI frame_clock(LPVOID)
          * video decoder fed in the last 500 ms) phase/period-lock the synthetic
          * vblank to the display's real one (DWM timing), so each 30 fps movie
          * frame (2 ticks) spans an exact integer number of refreshes on 60/120/
-         * 240/300/360/480 Hz panels. Other refresh rates, and gameplay, keep the 59.94 clock
+         * 240/300/360/480 Hz panels. Other refresh rates keep the 59.94 clock
          * (rfom_movie_pace.h; the movie present then leaves pacing to VRR when
-         * tearing presents work). */
+         * tearing presents work).
+         * RFOM_VBLANK_LOCK (default 1; 0 = the 59.94 Hz clock outside movies, as
+         * before; off by default with RFOM_FPS=vrr / orig or an explicit
+         * RSX_VBLANK_US): the same lock all the time, so frames that wait for the
+         * flip (blocking cellGcmSetWaitFlip: front end above 30 fps,
+         * RFOM_WAITFLIP_FREE=0) stop slipping a refresh every 16.7 s on 60.00 Hz.
+         * Game time does not read the vblank count
+         * (game.elf clock func_001EAA40 runs on the timebase; neither exe imports
+         * GetVBlankCount / GetLastFlipTime / a flip handler); the guest vblank
+         * handler only releases the flip label the RSX acquire does not block on. */
         {
-            static int lock = -1; static long long base_vb = 0; static ULONGLONG last_q = 0;
+            static int lock = -1, glock = -1; static long long base_vb = 0; static ULONGLONG last_q = 0;
             if (lock < 0) { char b[8]; DWORD n = GetEnvironmentVariableA("RFOM_MOVIE_VBLANK_LOCK", b, sizeof b);
                             char f[8]; DWORD fn = GetEnvironmentVariableA("RFOM_FPS", f, sizeof f);
-                            const int vrr = fn > 0 && fn < sizeof f && !_stricmp(f, "vrr");
+                            const int fok = fn > 0 && fn < sizeof f;
+                            const int vrr = fok && !_stricmp(f, "vrr");
                             lock = (n > 0 && n < sizeof b) ? atoi(b) : (vrr ? 0 : 1); base_vb = vb_us;
-                            fprintf(stderr, "[rsx] movie vblank lock %s (RFOM_MOVIE_VBLANK_LOCK)\n", lock ? "on" : "off"); }
-            if (lock) {
-                if (cellGcm_get_flip_mode() == 2 && cellVdec_movie_active(500)) {
+                            char g[8]; DWORD gn = GetEnvironmentVariableA("RFOM_VBLANK_LOCK", g, sizeof g);
+                            glock = rfom_vblank_lock_on(gn > 0 && gn < sizeof g ? g : NULL, fok ? f : NULL, getenv("RSX_VBLANK_US"));
+                            fprintf(stderr, "[rsx] vblank lock: movies %s (RFOM_MOVIE_VBLANK_LOCK), rest %s (RFOM_VBLANK_LOCK)\n",
+                                    lock ? "on" : "off", glock ? "on" : "off"); }
+            if (lock || glock) {
+                if (glock || (cellGcm_get_flip_mode() == 2 && cellVdec_movie_active(500))) {
                     const ULONGLONG t = GetTickCount64();
                     if (t - last_q >= 500) {
                         last_q = t;
@@ -360,8 +373,9 @@ static DWORD WINAPI frame_clock(LPVOID)
                             const int k = rfom_movie_lock_k(per_us);   /* refreshes per 60 Hz tick, 0 = none */
                             { static int said_k = -1;
                               if (k != said_k) { said_k = k;
-                                  fprintf(stderr, "[rsx] movie vblank lock: display %.2f Hz, %s\n", 1e6 / per_us,
+                                  fprintf(stderr, "[rsx] %svblank lock: display %.2f Hz, %s\n", glock ? "" : "movie ", 1e6 / per_us,
                                           k ? "locked" : "not a 60 Hz multiple, frame clock free-runs"); } }
+                            if (!k && vb_us != base_vb) vb_us = base_vb;
                             if (k) {
                                 vb_us = (long long)(k * per_us + 0.5);
                                 /* next tick shortly after a real vblank (rfom_movie_phase_shift) */

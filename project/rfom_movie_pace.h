@@ -11,6 +11,8 @@
 #ifndef RFOM_MOVIE_PACE_H
 #define RFOM_MOVIE_PACE_H
 
+#include <stdlib.h>
+
 #define RFOM_MOVIE_TICK_US 16683.0   /* one 59.94 Hz vblank tick */
 #define RFOM_MOVIE_LOCK_TOL_US 400.0
 
@@ -23,6 +25,27 @@ static inline int rfom_movie_lock_k(double per_us)
     const int k = (int)(RFOM_MOVIE_TICK_US / per_us + 0.5);
     const double d = k * per_us - RFOM_MOVIE_TICK_US;
     return (k >= 1 && k <= 8 && d > -RFOM_MOVIE_LOCK_TOL_US && d < RFOM_MOVIE_LOCK_TOL_US) ? k : 0;
+}
+
+/* RFOM_VBLANK_LOCK (main.cpp): the vblank lock outside movies too. lock = RFOM_VBLANK_LOCK,
+ * fps = RFOM_FPS, vb_us = RSX_VBLANK_US (NULL = unset). Set: nonzero = on. Unset: on, except
+ * with RFOM_FPS=vrr (VRR follows the frames), RFOM_FPS=orig/original/off (the PS3's own
+ * flip-paced 59.94 Hz timing) or an explicit RSX_VBLANK_US. */
+static inline int rfom_pace_ieq(const char* a, const char* b)
+{
+    for (; *a && *b; a++, b++) {
+        const char x = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        if (x != *b) return 0;
+    }
+    return *a == *b;
+}
+static inline int rfom_vblank_lock_on(const char* lock, const char* fps, const char* vb_us)
+{
+    if (lock && *lock) return atoi(lock) != 0;
+    if (vb_us && *vb_us) return 0;
+    if (fps && (rfom_pace_ieq(fps, "vrr") || rfom_pace_ieq(fps, "orig") ||
+                rfom_pace_ieq(fps, "original") || rfom_pace_ieq(fps, "off"))) return 0;
+    return 1;
 }
 
 /* Default movie sync interval (RFOM_MOVIE_VSYNC unset, RFOM_FPS not vrr): 0 when the
