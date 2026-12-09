@@ -34,6 +34,7 @@ static volatile LONG s_pak_lock;
 static int s_pak_mode = -1;            /* -1 not read yet, 0 off (WIN_ACCESS_HOTKEYS_FIX=0), 1 on */
 static int s_pak_in;                   /* the last focus state handed in was "focused" */
 static volatile LONG s_pak_applied;    /* bits: 1 sticky, 2 toggle, 4 filter keys changed */
+static volatile LONG s_pak_abort;      /* a restore ran without the lock (timeout): apply must undo itself */
 static STICKYKEYS s_pak_sk;
 static TOGGLEKEYS s_pak_tk;
 static FILTERKEYS s_pak_fk;
@@ -72,10 +73,21 @@ static void pak_apply_now(void)
     if (SystemParametersInfoW(SPI_GETFILTERKEYS, sizeof fk, &fk, 0) && !(fk.dwFlags & FKF_FILTERKEYSON) && (fk.dwFlags & fkm)) {
         s_pak_fk = fk; m |= 4; }
     if (!m) return;
-    InterlockedExchange(&s_pak_applied, m);   /* before the change: a restore racing with it puts these values back */
+    /* Published before the change so a restore that comes after it sees what to put back. A restore that
+     * timed out on the lock can still run anywhere in this window (before, between or after the SPI_SET
+     * calls below) and the SET calls would then win; it raises s_pak_abort first, so the check after the
+     * SET calls writes the saved values again. */
+    InterlockedExchange(&s_pak_applied, m);
     if (m & 1) { sk.dwFlags &= ~skm; SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof sk, &sk, 0); }
     if (m & 2) { tk.dwFlags &= ~tkm; SystemParametersInfoW(SPI_SETTOGGLEKEYS, sizeof tk, &tk, 0); }
     if (m & 4) { fk.dwFlags &= ~fkm; SystemParametersInfoW(SPI_SETFILTERKEYS, sizeof fk, &fk, 0); }
+    if (InterlockedExchange(&s_pak_abort, 0)) {
+        InterlockedExchange(&s_pak_applied, 0);
+        if (m & 1) SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof s_pak_sk, &s_pak_sk, 0);
+        if (m & 2) SystemParametersInfoW(SPI_SETTOGGLEKEYS, sizeof s_pak_tk, &s_pak_tk, 0);
+        if (m & 4) SystemParametersInfoW(SPI_SETFILTERKEYS, sizeof s_pak_fk, &s_pak_fk, 0);
+        return;
+    }
     { static int logged = 0;
       if (!logged) { logged = 1;
           fprintf(stderr, "[window] Windows accessibility shortcuts off while the game has the focus:%s%s%s (WIN_ACCESS_HOTKEYS_FIX=0: old)%c",
@@ -84,10 +96,13 @@ static void pak_apply_now(void)
 
 /* Exit, crash and hang reports. Never blocks for long: a thread that died while
  * holding the lock must not stop the report, and putting the saved values back
- * twice is harmless. */
+ * twice is harmless. On a lock timeout an apply may be in flight: s_pak_abort is
+ * raised BEFORE the restore so that apply puts the values back after its own
+ * SPI_SET calls (see pak_apply_now). */
 PORT_AK_C void port_access_keys_restore(void)
 {
     const int got = pak_lock(1L << 20);
+    if (!got) InterlockedExchange(&s_pak_abort, 1);
     pak_restore_now();
     if (got) InterlockedExchange(&s_pak_lock, 0);
 }
