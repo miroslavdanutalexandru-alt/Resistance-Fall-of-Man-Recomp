@@ -6707,9 +6707,39 @@ static int at_float_target(const D3D12DrawRecord* dr)
     const u32 f = dr->rt_fmt & 0x1Fu;
     return f >= 0x0Bu && f <= 0x0Du;
 }
+/* RSX_MIRROR_HW: a unit whose guest sampler already has the game's MIRROR (2)
+ * or MIRROR_ONCE (6, 8) mode on the mirrored axes samples through it alone, as
+ * RPCS3 does. Folding the coordinate in the shader as well (rsx_sampm) took the
+ * LOD from the folded coordinate, so a 2x2 quad across a fold line picked too
+ * sharp a mip. Mode 7 (border), clamped and rescaled units keep the shader
+ * fold. RSX_MIRROR_HW=0 = old (always folded in the shader). */
+static int mirror_hw_on(void)
+{
+    static int e = -1;
+    if (e < 0) { const char* v = getenv("RSX_MIRROR_HW"); e = v ? atoi(v) : 1; }
+    return e;
+}
+static int mirror_hw_axis(u32 m, u32 flip, u32 once)
+{
+    const u32 a = rsx_gsamp_addr(m);
+    return (!flip || a == 2u) && (!once || a == 5u);
+}
 static void fp_set_unnorm(const D3D12DrawRecord* dr)
 {
     fp_set_unnorm_base(dr);
+    if (s_fp_mirror_mask && dr && mirror_hw_on() && s_gsamp_heap && s_gsamp_addr) {
+        u32 h = s_fp_unnorm_key ? s_fp_unnorm_key : 2166136261u; int any = 0;
+        for (int u = 0; u < RSX_UNITS && u < 16; u++) {
+            if (!(s_fp_mirror_mask & (1u << u))) continue;
+            if (!(dr->tex[u].ctrl0 & 0x80000000u) || (u == 0 && s_gsamp_s0pt)) continue;   /* gsamp_block_for's condition */
+            if ((s_fp_clamp_mask | s_fp_unnorm_mask) & (1u << u)) continue;
+            const u32 f = s_fp_mirror[u], a = dr->tex[u].address;
+            if (!mirror_hw_axis(a & 0xFu, f & 1u, f & 4u) || !mirror_hw_axis((a >> 8) & 0xFu, f & 2u, f & 8u)) continue;
+            s_fp_mirror_mask &= ~(1u << u); s_fp_mirror[u] = 0;
+            h ^= 0x3C000000u | ((u32)u << 8); h *= 16777619u; any = 1;
+        }
+        if (any) s_fp_unnorm_key = h | 1u;
+    }
     s_fp_at_float = at_float_target(dr);
     if (s_fp_at_float) {
         u32 h = s_fp_unnorm_key ? s_fp_unnorm_key : 2166136261u;
