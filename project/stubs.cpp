@@ -774,7 +774,7 @@ static void hitch_frame(double t_end, double wait_ms)
         if (is_hitch && lines < 10) {
             lines++;
             char lv[32]; rfx_level_name(lv, (int)sizeof lv);
-            char sp[64] = "";
+            char sp[128] = "";
             if (spin >= 0.05 || phys >= 0.05)
                 snprintf(sp, sizeof sp, " (of it %.1f waiting for SPU jobs, %.1f for the physics job list)", spin, phys);
             fprintf(stderr, "[hitch] frame %.1f ms at %.1f s%s%s%s: game busy %.1f%s, blocked in imports/syscalls %.1f%s%s%s, limiter wait %.1f ms%s%s%s%s%s%s%c",
