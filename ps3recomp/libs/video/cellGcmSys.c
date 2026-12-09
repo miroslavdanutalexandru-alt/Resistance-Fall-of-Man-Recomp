@@ -1943,11 +1943,16 @@ static void gcm_hle_fifo_sync(void)
     cellGcm_wait_fifo_caught_up((unsigned)ms);
 }
 
+void rsx_walker_meter_drain_begin(int* tok);   /* rsx_d3d12_backend.c: R1_WALKER_METER */
+void rsx_walker_meter_drain_end(int tok);
 void cellGcm_rsx_process_fifo(void)
 {
     const uint64_t ft_t0 = PS3_FT_ON() ? ps3_ft_now() : 0;
     AcquireSRWLockExclusive(&s_gcm_fifo_lock);
+    int wm_tok = 0;   /* R1_WALKER_METER: the D3D12 backend's walker phase meter */
+    rsx_walker_meter_drain_begin(&wm_tok);
     gcm_rsx_process_fifo_unlocked();
+    rsx_walker_meter_drain_end(wm_tok);
     ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
     if (ft_t0) {
         const uint64_t t1 = ps3_ft_now();

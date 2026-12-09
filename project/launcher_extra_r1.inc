@@ -297,6 +297,16 @@ static void lx_register()
            "the game clock's 30 fps steps, so every enemy keeps the PS3 pace at any frame rate. At 30 fps nothing changes. "
            "Off: the old frame count.",
            "RFOM_AI_RATE30", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_mmrender", "Motion matching on the render thread",
+           "Speed test: the per-draw motion matching for DLSS / FSR / frame generation (about 1.4 ms a frame) runs on the "
+           "render thread instead of the command walker the game waits on. Motion vectors can differ very slightly. "
+           "Only matters with an upscaler or frame generation on. Off: as before.",
+           "R1_MM_RENDER_THREAD", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_vtxreuse", "Reuse unchanged vertex data",
+           "Speed test: large vertex ranges the game has not rewritten (checked exactly with the memory write watch) "
+           "are copied to the GPU once and reused in later frames instead of being copied every frame. Uses 64 MB "
+           "more GPU-visible memory. Off: copied every frame as before.",
+           "R1_VTX_REUSE", { {"Off", "0"}, {"On", "1"} });
     lx_add(6, "t_rtblit2", "Auger see-through shimmer (GPU screen copy)",
            "The Auger's through-wall shimmer bends a copy of the screen. That copy is now made on the GPU from the "
            "picture just drawn, as on the PS3, so the shimmer draws instead of being left out. Only plain 32-bit "
@@ -641,6 +651,11 @@ static void lx_register()
            "busiest (game code and port code, with the share spent waiting) to logs\\run.log, plus a short line every "
            "30 s and logs\\ppu_sample_*.txt. For 60 fps reports; costs the game thread about 3%. Off: nothing written.",
            "PORT_PPU_SAMPLE", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_walkermeter", "Renderer walker time log",
+           "Log. Every 5 s writes where the renderer's command walker spends each frame (command decode, texture binds, "
+           "draw recording, constants, motion matching, vertex copies, end-of-frame waits for the render thread and the GPU) "
+           "to logs\\run.log as [walker] lines. Also on with the hitch log. Off: nothing written.",
+           "R1_WALKER_METER", { {"Off", ""}, {"On", "1"} });
     lx_add(6, "t_recprof", "Renderer draw-cost log",
            "Log. Every 5 s writes how long the renderer thread spends recording each draw, step by step, to "
            "logs\\run.log. For performance reports. Off: nothing written.",
