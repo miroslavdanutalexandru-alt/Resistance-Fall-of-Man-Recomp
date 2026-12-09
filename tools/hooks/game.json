@@ -408,6 +408,38 @@
 ],
 "func_001C9088": [
 {
+"at": 52,
+"ctx": "        vm_write64_stk(R_1 + 0xE0, R_0);",
+"rm": [],
+"add": [
+"        rfom_physwait_begin(); /* Resistance port: PORT_HITCH_LOG physics job-list wait meter */"
+]
+},
+{
+"at": 115,
+"ctx": "        ctx->gpr[3] = R_3 = ppc_rldicl(R_3, 0, 32);",
+"rm": [],
+"add": [
+"        rfom_physwait_work(1);"
+]
+},
+{
+"at": 116,
+"ctx": "        ctx->lr = R_lr = 0x001C91B4; func_001C8440(ctx); DRAIN_TRAMPOLINE(ctx); _RCX_RL;",
+"rm": [],
+"add": [
+"        rfom_physwait_work(0);"
+]
+},
+{
+"at": 150,
+"ctx": "        ctx->gpr[1] = R_1 = R_1 + (int64_t)(0xD0);",
+"rm": [],
+"add": [
+"        rfom_physwait_end();"
+]
+},
+{
 "at": 155,
 "ctx": "        /* nop */;",
 "rm": [],
@@ -1334,6 +1366,9 @@
 "extern \"C\" void rfom_ld_vcall(uint32_t fn, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t obj);",
 "#define _RCX_RL do { R_0 = ctx->gpr[0]; R_1 = ctx->gpr[1]; R_3 = ctx->gpr[3]; R_4 = ctx->gpr[4]; R_5 = ctx->gpr[5]; R_6 = ctx->gpr[6]; R_7 = ctx->gpr[7]; R_8 = ctx->gpr[8]; R_9 = ctx->gpr[9]; R_10 = ctx->gpr[10]; R_11 = ctx->gpr[11]; R_16 = ctx->gpr[16]; R_17 = ctx->gpr[17]; R_18 = ctx->gpr[18]; R_19 = ctx->gpr[19]; R_20 = ctx->gpr[20]; R_21 = ctx->gpr[21]; R_22 = ctx->gpr[22]; R_23 = ctx->gpr[23]; R_24 = ctx->gpr[24]; R_25 = ctx->gpr[25]; R_26 = ctx->gpr[26]; R_27 = ctx->gpr[27]; R_28 = ctx->gpr[28]; R_29 = ctx->gpr[29]; } while (0)",
 "extern \"C\" int rfom_phys_abandon(const char* where);",
+"extern \"C\" void rfom_physwait_end(void);",
+"extern \"C\" void rfom_physwait_work(int start);",
+"extern \"C\" void rfom_physwait_begin(void);",
 "extern \"C\" void rfom_jobwait_begin(void);",
 "extern \"C\" int rfom_jobwait_spin(uint32_t obj);",
 "extern \"C\" double rfom_dt_min(uint32_t bits);      /* v126: frame rate (project/stubs.cpp) */",

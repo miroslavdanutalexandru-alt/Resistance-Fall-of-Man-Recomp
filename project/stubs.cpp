@@ -270,11 +270,50 @@ extern "C" void rfom_joblist_reset(uint32_t list)
  * poll a command job's status word). Recorded as SYSCALL spans with
  * a = 0x20000 | (tag & 0xFFFF), b = tag. */
 #include "ps3emu/ps3_ftrace.h"
-extern "C" unsigned long long rfom_ftw_now(void) { return PS3_FT_ON() ? ps3_ft_now() : 0ull; }
+/* PORT_HITCH_LOG: SPU-job wait meters for the main thread (t_spin_meter is set
+ * there only). s_spin_wait_ms: turns of the func_00050DA8 spin loops (below).
+ * s_jw_ms: whole spans of the tagged synchronous job waits (also used for the
+ * ftrace spans; a span can contain spin turns, so the two may overlap).
+ * s_phys_wait_ms: func_001C9088, the physics job-list wait -- it polls with
+ * mftb only (no spin delay), so neither meter above saw it; the time it spends
+ * in func_001C8440 handling the results of a finished job is left out. */
+static thread_local int t_spin_meter = 0;
+static double s_spin_wait_ms = 0, s_phys_wait_ms = 0;
+static const unsigned s_jw_tag[] = { 0xB7B8Cu, 0x70408u, 0x10A530u, 0x91CA0u, 0x1C05Cu };
+static double s_jw_ms[sizeof s_jw_tag / sizeof s_jw_tag[0]];
+extern "C" unsigned long long rfom_ftw_now(void) { return PS3_FT_ON() || t_spin_meter ? ps3_ft_now() : 0ull; }
 extern "C" void rfom_ftw_span(unsigned tag, unsigned long long t0, ppu_context* ctx)
 {
-    if (!t0 || !PS3_FT_ON()) return;
-    ps3_ft_span(PS3_FT_SYSCALL, (uint32_t)ctx->thread_id, 0x20000u | (tag & 0xFFFFu), tag, t0, ps3_ft_now());
+    if (!t0) return;
+    const unsigned long long t1 = ps3_ft_now();
+    if (t_spin_meter && t1 > t0)
+        for (unsigned i = 0; i < sizeof s_jw_tag / sizeof s_jw_tag[0]; i++)
+            if (s_jw_tag[i] == tag) { s_jw_ms[i] += (t1 - t0) / 1e6; break; }
+    if (!PS3_FT_ON()) return;
+    ps3_ft_span(PS3_FT_SYSCALL, (uint32_t)ctx->thread_id, 0x20000u | (tag & 0xFFFFu), tag, t0, t1);
+}
+/* func_001C9088 hooks (tools/hooks/game.json): begin at entry, work(1)/work(0)
+ * around each func_001C8440 call, end at the return. */
+static thread_local unsigned long long t_pw_t0 = 0, t_pw_x0 = 0;
+static thread_local double t_pw_work = 0;
+extern "C" void rfom_physwait_begin(void)
+{
+    if (!t_spin_meter) return;
+    t_pw_t0 = ps3_ft_now(); t_pw_work = 0;
+}
+extern "C" void rfom_physwait_work(int start)
+{
+    if (!t_spin_meter || !t_pw_t0) return;
+    const unsigned long long t = ps3_ft_now();
+    if (start) t_pw_x0 = t;
+    else if (t_pw_x0) { t_pw_work += (double)(t - t_pw_x0); t_pw_x0 = 0; }
+}
+extern "C" void rfom_physwait_end(void)
+{
+    if (!t_spin_meter || !t_pw_t0) return;
+    const double w = (double)(ps3_ft_now() - t_pw_t0) - t_pw_work;
+    if (w > 0) s_phys_wait_ms += w / 1e6;
+    t_pw_t0 = t_pw_x0 = 0;
 }
 
 /* Resistance port: func_001C821C starts an SPU job list and polls it for
@@ -360,9 +399,7 @@ extern "C" int rfom_flagwait_timeout(const char* where)
  * loops. Lifted guest code, so the hitch split counts it as "game busy"; this
  * pulls the SPU-job wait back out of it. Consecutive turns less than 0.5 ms
  * apart are one wait. Set and read on the main thread only. */
-static thread_local int t_spin_meter = 0;
 static thread_local long long t_spin_last = 0;
-static double s_spin_wait_ms = 0;
 extern "C" void rfom_spin_relax(void)
 {
     static int n = -1;
@@ -673,6 +710,7 @@ static void hitch_frame(double t_end, double wait_ms)
     static double prev = 0, t_first = 0, t_win = 0, hitch_ms = 50.0, mw_prev = 0;
     static float iv[8192]; static unsigned n = 0, o25 = 0, o50 = 0, o1s = 0, paused = 0, lines = 0;
     static double s_busy = 0, s_blk = 0, s_wait = 0, s_sum = 0, s_spin = 0, spin_prev = 0;
+    static double s_phys = 0, phys_prev = 0, jw_prev[sizeof s_jw_tag / sizeof s_jw_tag[0]] = {}, s_jw[sizeof s_jw_tag / sizeof s_jw_tag[0]] = {};
     static long pgen = 0, spu0 = 0, blit0 = 0, spu_f = 0, blit_f = 0, mgen = 0;
     static unsigned movies = 0;
     static int imp = -1;   /* PORT_HITCH_IMPORTS=1: the window's top imports on the 5 s line */
@@ -699,6 +737,9 @@ static void hitch_frame(double t_end, double wait_ms)
     const int has_lng = rfom_mw_take_longest(lng, (int)sizeof lng, is_hitch ? 20.0 : 1e30);
     const int has_frd = ppu_fs_take_slow_read(frd, (int)sizeof frd, is_hitch ? 10.0 : 1e30);
     double spin = s_spin_wait_ms - spin_prev; spin_prev = s_spin_wait_ms;
+    double phys = s_phys_wait_ms - phys_prev; phys_prev = s_phys_wait_ms;
+    double jw[sizeof s_jw_tag / sizeof s_jw_tag[0]];
+    for (unsigned i = 0; i < sizeof jw / sizeof jw[0]; i++) { jw[i] = s_jw_ms[i] - jw_prev[i]; jw_prev[i] = s_jw_ms[i]; }
     int mplay = 0; const long mg = rfx_movie_state(&mplay);
     const int movie = mg != mgen || mplay; mgen = mg;   /* a cutscene movie was opened or played in this frame */
     const long g = g_ps3_host_pause_gen;
@@ -722,7 +763,9 @@ static void hitch_frame(double t_end, double wait_ms)
         double w = wait_ms; if (w > d - blk) w = d - blk; if (w < 0) w = 0;
         const double busy = d - blk - w;
         if (spin > busy) spin = busy;
-        s_spin += spin;
+        if (phys > busy) phys = busy;
+        s_spin += spin; s_phys += phys;
+        for (unsigned i = 0; i < sizeof jw / sizeof jw[0]; i++) s_jw[i] += jw[i] > busy ? busy : jw[i];
         if (n < sizeof iv / sizeof iv[0]) iv[n] = (float)d;
         n++; s_sum += d; s_busy += busy; s_blk += blk; s_wait += w;
         if (d > 25.0) o25++;
@@ -732,7 +775,8 @@ static void hitch_frame(double t_end, double wait_ms)
             lines++;
             char lv[32]; rfx_level_name(lv, (int)sizeof lv);
             char sp[64] = "";
-            if (spin >= 0.05) snprintf(sp, sizeof sp, " (of it %.1f waiting for SPU jobs)", spin);
+            if (spin >= 0.05 || phys >= 0.05)
+                snprintf(sp, sizeof sp, " (of it %.1f waiting for SPU jobs, %.1f for the physics job list)", spin, phys);
             fprintf(stderr, "[hitch] frame %.1f ms at %.1f s%s%s%s: game busy %.1f%s, blocked in imports/syscalls %.1f%s%s%s, limiter wait %.1f ms%s%s%s%s%s%s%c",
                     d, (t_end - t_first) / 1000.0, lv[0] ? " (" : "", lv, lv[0] ? ")" : "",
                     busy, sp, blk, top[0] ? " (" : "", top, top[0] ? ")" : "", w,
@@ -744,20 +788,27 @@ static void hitch_frame(double t_end, double wait_ms)
     if (t_end - t_win < 5000.0) return;
     char wtop[640]; wtop[0] = 0;
     if (imp > 0) rfom_mw_win_take(wtop, (int)sizeof wtop, 6, n ? (double)n : 1.0);
+    char jws[200]; int jn = 0; jws[0] = 0;
+    for (unsigned i = 0; i < sizeof s_jw / sizeof s_jw[0] && n; i++)
+        if (s_jw[i] / n >= 0.005)
+            jn += snprintf(jws + jn, sizeof jws - jn, "%sfunc_%08X %.2f", jn ? ", " : "", s_jw_tag[i], s_jw[i] / n);
     if (n) {
         const unsigned m = n < sizeof iv / sizeof iv[0] ? n : (unsigned)(sizeof iv / sizeof iv[0]);
         std::sort(iv, iv + m);
         const double p50 = iv[m / 2], p99 = iv[(m * 99u) / 100u < m ? (m * 99u) / 100u : m - 1], mx = iv[m - 1];
         char lv[32]; rfx_level_name(lv, (int)sizeof lv);
         fprintf(stderr, "[hitch] 5 s: %u frames%s%s%s, %.1f fps | frame p50 %.1f, p99 %.1f, max %.1f ms | over 25 ms: %u, over 50 ms: %u, 1 s+: %u"
-                        " | per frame: game busy %.2f (of it waiting for SPU jobs %.2f), blocked in imports/syscalls %.2f, limiter wait %.2f ms"
-                        " | raw SPU restarts %ld, slow present blits %ld, paused frames left out %u, movie frames left out %u%s%s%s%c",
+                        " | per frame: game busy %.2f (of it waiting for SPU jobs %.2f, physics job list %.2f), blocked in imports/syscalls %.2f, limiter wait %.2f ms"
+                        "%s%s | raw SPU restarts %ld, slow present blits %ld, paused frames left out %u, movie frames left out %u%s%s%s%c",
                 n, lv[0] ? " (" : "", lv, lv[0] ? ")" : "", s_sum > 0 ? n * 1000.0 / s_sum : 0.0, p50, p99, mx, o25, o50, o1s,
-                s_busy / n, s_spin / n, s_blk / n, s_wait / n, spu - spu0, blit - blit0, paused, movies,
+                s_busy / n, s_spin / n, s_phys / n, s_blk / n, s_wait / n,
+                jws[0] ? " | sync job waits ms/frame (whole spans, may include the spin above): " : "", jws,
+                spu - spu0, blit - blit0, paused, movies,
                 lines >= 10 ? " (more hitch frames not listed)" : "",
                 wtop[0] ? " | imports ms/frame: " : "", wtop, 10);
     }
-    t_win = t_end; n = o25 = o50 = o1s = paused = lines = movies = 0; s_busy = s_blk = s_wait = s_sum = s_spin = 0;
+    t_win = t_end; n = o25 = o50 = o1s = paused = lines = movies = 0; s_busy = s_blk = s_wait = s_sum = s_spin = s_phys = 0;
+    for (unsigned i = 0; i < sizeof s_jw / sizeof s_jw[0]; i++) s_jw[i] = 0;
     spu0 = spu; blit0 = blit;
 }
 /* NVIDIA Reflex (RFOM_REFLEX): SIMULATION_END on entry; after the limiter's
