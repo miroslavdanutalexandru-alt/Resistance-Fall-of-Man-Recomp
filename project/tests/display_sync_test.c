@@ -68,6 +68,9 @@ static void test_adapt(void)
           && NEAR(p.shown, 72.0) && p.limiter == p.real);
     CHECK(pds_plan_max_extra(144.0, 2, m60, 30.0) == 1);
     CHECK(pds_plan_max_extra(60.0, 1, m60, 30.0) == 1);    /* 60 -> 30 */
+    /* a measured 60 Hz screen (59.89 .. 59.98, NTSC 59.94) still steps to 30 (R2 #34: the 30 plan was refused) */
+    CHECK(pds_plan_max_extra(59.91, 1, m60, 30.0) == 1);
+    CHECK(pds_make_plan_step(59.94, 1, m60, 30.0, 1, &p) == 1 && p.k == 2 && NEAR(p.real, 29.97));
     CHECK(pds_make_plan_step(60.0, 3, m60, 30.0, 1, &p) == 0 && p.k == 0);   /* no plan stays no plan */
     CHECK(pds_plan_max_extra(60.0, 2, m60, 30.0) == 0);
 
