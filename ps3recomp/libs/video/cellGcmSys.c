@@ -1251,7 +1251,8 @@ static void nv3089_blit(void)
      * GPU-resident (as RPCS3's upload_scaled_image leaves it); the CPU copy
      * would only write the bytes the RSX never put in guest memory, and its
      * write would read as "superseded" to the copy texture's write watch. */
-    if (gpu_copied == 2 && !rsx_draw_engine_enabled() && !rsx_live_draw_enabled()) return;   /* 2 = R1_RT_BLIT took it; RSX_GPU_BLIT alone keeps the old CPU copy */
+    { extern int rsx_d3d12_rt_blit_keep_cpu(void);   /* R1_RT_BLIT_SAFE=1 keeps it */
+      if (gpu_copied == 2 && !rsx_d3d12_rt_blit_keep_cpu() && !rsx_draw_engine_enabled() && !rsx_live_draw_enabled()) return; }   /* 2 = R1_RT_BLIT took it; RSX_GPU_BLIT alone keeps the old CPU copy */
 #endif
     /* Only the 32-bit colour formats are handled; anything else would need a
      * per-format converter and is better skipped loudly than written wrong. */
