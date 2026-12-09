@@ -307,6 +307,11 @@ static void lx_register()
            "are copied to the GPU once and reused in later frames instead of being copied every frame. Uses 64 MB "
            "more GPU-visible memory. Off: copied every frame as before.",
            "R1_VTX_REUSE", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_dispscanrev", "Faster end-of-frame display check",
+           "Speed: on every flip the renderer asks whether the frame drew to the screen yet. It looked through the "
+           "~3000 scene draws first; it now starts from the last draw, where the HUD and composite are. Same answer. "
+           "Off: the old forward search.",
+           "RSX_DISP_SCAN_REV", { {"On", ""}, {"Off", "0"} });
     lx_add(6, "t_rtblit2", "Auger see-through shimmer (GPU screen copy)",
            "The Auger's through-wall shimmer bends a copy of the screen. That copy is now made on the GPU from the "
            "picture just drawn, as on the PS3, so the shimmer draws instead of being left out. Only plain 32-bit "
