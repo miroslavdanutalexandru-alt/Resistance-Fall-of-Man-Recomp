@@ -3277,7 +3277,8 @@ static void fsr_mvd_present(u32 fi)
 /* ---- RFOM_DLSS_CAM: camera solve (render thread) and the camera fill ---- */
 static ID3D12RootSignature* s_cf_rs; static ID3D12PipelineState* s_cf_pso; static ID3D12DescriptorHeap* s_cf_heap;
 static UINT s_cf_inc; static u32 s_cf_ring; static int s_cf_fail;
-static u32 s_cf_st[4], s_cf_cut, s_cf_dep[2], s_cf_plur, s_cf_med, s_cf_held, s_cf_loose, s_cf_run[4];   /* per frame: exact / fallback (no agreement) / none (no candidates) / no record data; cuts; fill with / without scene depth */
+static rfom_fgcam_decay_t s_cf_decay = { { 0 }, -1 };   /* RFOM_CAM_FILL_DECAY */
+static u32 s_cf_st[4], s_cf_cut, s_cf_dep[2], s_cf_plur, s_cf_med, s_cf_held, s_cf_loose, s_cf_run[4], s_cf_faded;   /* per frame: exact / fallback (no agreement) / none (no candidates) / no record data; cuts; fill with / without scene depth */
 static u32 s_cf_cand, s_cf_elig, s_cf_tried, s_cf_bad, s_cf_mt[5];
 static u32 s_cf_fgr[2];   /* RFOM_DLSS_FG_CAM_RESET: frame generation resets on held / unsolved (or plurality) frames */
 static const char s_cf_hlsl[] =
@@ -3588,7 +3589,7 @@ static void fsr_dispatch(void)
     static rfom_fgcam_hold_t hold;       /* RFOM_DLSS_FG_CAM_HOLD */
     static rfom_fgcam_latch_t fgc_latch; /* RFOM_DLSS_FG_CAM_RESET: the last solved camera's motion */
     int fg_cam = PFG_CAM_TRUSTED; double fg_cam_px = 0.0;
-    if (!s_cf_armed) { hold.has = 0; s_fg_cam_still = 0; }
+    if (!s_cf_armed) { hold.has = 0; s_fg_cam_still = 0; s_cf_decay.k = -1; }
     if (s_cf_armed) {
         double M[16]; float j[2] = { 0.0f, 0.0f };
         const u32 plur0 = s_cf_plur;
@@ -3624,7 +3625,12 @@ static void fsr_dispatch(void)
             s_fgdf.sp = s_cf_dsp; s_fgdf.mo = s_cf_dmo;
             if (fg_has_M) { const double d = vpcpu_mdist(fg_M, I); s_fgdf.mo = d > 1e8 ? -1.0f : (float)d; }
         }
-        cam_fill(rw, rh, (float)w * uf, (float)h * uf, fg_has_M ? fg_M : NULL, j[0], j[1]);
+        { static int dec_on = -1;   /* RFOM_CAM_FILL_DECAY (rfom_fg_cam.h): the fill only, never fg_M */
+          if (dec_on < 0) dec_on = rfom_fgcam_env(getenv("RFOM_CAM_FILL_DECAY"));
+          double fM[16];
+          const double* cf = rfom_fgcam_decay(&s_cf_decay, cam_cut ? NULL : hM, cs == 2 && !hgap && !cam_cut, dec_on, fM);
+          if (cf) s_cf_faded++;
+          cam_fill(rw, rh, (float)w * uf, (float)h * uf, fg_has_M ? fg_M : cf, j[0], j[1]); }
         fg_j[0] = j[0]; fg_j[1] = j[1];
     }
     const D3D12_RESOURCE_STATES rd = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -3831,12 +3837,12 @@ static void fsr_dispatch(void)
           /* one line for the next play session: where the camera motion came from */
           { const u32 cf = s_cf_st[0] + s_cf_st[1] + s_cf_st[2] + s_cf_st[3];
             const u32 md = s_cf_mt[0] + s_cf_mt[1] + s_cf_mt[2] + s_cf_mt[3] + s_cf_mt[4];
-            if (port_stats_log()) fprintf(stderr, "[DLSS] camera/600: %s | exact %u (plurality %u, loose vote %u, medoid %u), fallback %u (candidates disagree; last camera held %u; streaks 1-3/4-10/11-30/31+ %u/%u/%u/%u), none %u (no candidates), no record %u, cuts->reset %u"
+            if (port_stats_log()) fprintf(stderr, "[DLSS] camera/600: %s | exact %u (plurality %u, loose vote %u, medoid %u), fallback %u (candidates disagree; last camera held %u, fill faded %u; streaks 1-3/4-10/11-30/31+ %u/%u/%u/%u), none %u (no candidates), no record %u, cuts->reset %u"
                             " | candidates %.1f/frame (exact-instance draws %.1f, evaluated %.1f, refused %.1f, left out %.1f; programs left out %u) | fill depth scene %u / none %u"
                             " | draws exact %.1f%% instance %.1f%% nearest %.1f%% camera-split %.1f%% unmatched %.1f%%"
                             " | render %ux%u of %ux%u (%.4f) | SSAO: %s%c",
                     !dlss_cam_exact() ? "RFOM_DLSS_CAM=fallback" : s_cf_armed ? "exact" : "exact (idle: debug / Home mode)",
-                    s_cf_st[1], s_cf_plur, s_cf_loose, s_cf_med, s_cf_st[2], s_cf_held, s_cf_run[0], s_cf_run[1], s_cf_run[2], s_cf_run[3], s_cf_st[0], s_cf_st[3], s_cf_cut,
+                    s_cf_st[1], s_cf_plur, s_cf_loose, s_cf_med, s_cf_st[2], s_cf_held, s_cf_faded, s_cf_run[0], s_cf_run[1], s_cf_run[2], s_cf_run[3], s_cf_st[0], s_cf_st[3], s_cf_cut,
                     cf ? (double)s_cf_cand / cf : 0.0, cf ? (double)s_cf_elig / cf : 0.0, cf ? (double)s_cf_tried / cf : 0.0, cf ? (double)s_cf_bad / cf : 0.0, cf ? (double)s_cf_rskip / cf : 0.0, s_cf_rout,
                     s_cf_dep[0], s_cf_dep[1],
                     md ? 100.0 * s_cf_mt[1] / md : 0.0, md ? 100.0 * s_cf_mt[2] / md : 0.0, md ? 100.0 * s_cf_mt[3] / md : 0.0,
@@ -3846,7 +3852,7 @@ static void fsr_dispatch(void)
                         s_cf_fgr[0] + s_cf_fgr[1], s_cf_fgr[0], s_cf_fgr[1], 10);
             s_cf_fgr[0] = s_cf_fgr[1] = 0;
             memset(s_cf_st, 0, sizeof s_cf_st); memset(s_cf_mt, 0, sizeof s_cf_mt); memset(s_cf_dep, 0, sizeof s_cf_dep); memset(s_cf_run, 0, sizeof s_cf_run);
-            s_cf_cut = s_cf_cand = s_cf_elig = s_cf_tried = s_cf_bad = s_cf_plur = s_cf_med = s_cf_held = s_cf_loose = s_cf_rskip = s_cf_rout = 0; }
+            s_cf_cut = s_cf_cand = s_cf_elig = s_cf_tried = s_cf_bad = s_cf_plur = s_cf_med = s_cf_held = s_cf_faded = s_cf_loose = s_cf_rskip = s_cf_rout = 0; }
           if (port_stats_log()) {   /* per-object motion: what was rescued, what still has only the camera's */
               volatile u32* m = s_mvr_st; const u32* s = s_mvs_st;
               fprintf(stderr, "[DLSS] object motion/600: re-matched %u (view-locked %u), loose identity %u (RSX_DLSS_MV_REMATCH/_VIEWLOCK/_LOOSE)"

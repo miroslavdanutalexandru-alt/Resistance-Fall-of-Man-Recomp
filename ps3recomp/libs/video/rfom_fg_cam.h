@@ -169,6 +169,27 @@ static inline const double* rfom_fgcam_hold(rfom_fgcam_hold_t* h, const double* 
     return 0;
 }
 
+/* RFOM_CAM_FILL_DECAY (default 1, 0 = old): the camera-fill pixels (sky, unmatched) of the upscaler only. Once the
+ * hold above runs out in an unsolved streak, the fill used to drop from the full camera motion straight to none,
+ * so a turning camera's sky got zero motion for the rest of the streak (FSR sky smear). Instead the last camera
+ * the fill used fades to identity, its motion halving per unsolved frame (I + 2^-k (M - I), k = 1..4; then none).
+ * A solve, a frame gap, a cut, a still or no-data frame ends it. DLSS-G and the rematch never see it.
+ * Start with k = -1 (nothing to fade). Returns out (filled) while fading, else NULL. */
+typedef struct { double M[16]; int k; } rfom_fgcam_decay_t;
+
+static inline const double* rfom_fgcam_decay(rfom_fgcam_decay_t* d, const double* used, int unsolved, int on, double* out)
+{
+    int i;
+    if (used) { for (i = 0; i < 16; ++i) d->M[i] = used[i]; d->k = 0; return 0; }
+    if (!on || !unsolved || d->k < 0 || d->k >= 4) { d->k = -1; return 0; }
+    {
+        const double a = 1.0 / (double)(2 << d->k);
+        d->k++;
+        for (i = 0; i < 16; ++i) out[i] = (i % 5 == 0 ? 1.0 : 0.0) + a * (d->M[i] - (i % 5 == 0 ? 1.0 : 0.0));
+    }
+    return out;
+}
+
 /* RFOM_DLSS_FG_CAM_RESET (rsx_fsr.inc fsr_dispatch; R2's R2_DLSS_FG_CAM_RESET): is this frame's camera a measurement?
  * cs: cam_solve's result (1 solved, 2 unsolved: candidates disagree, 0 no candidates: no program's camera rows
  * changed, i.e. a still camera, 3 no record data); gap: a frame gap (the history resets anyway); cut: a camera cut;
