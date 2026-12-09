@@ -12356,7 +12356,7 @@ static D3D12_PRIMITIVE_TOPOLOGY topo_to_d3d(u32 t)
  * refracts it (fp 0x16764C1): black blobs. Recorded in draw order instead; the
  * replay renders the window into a render target at the destination address,
  * which is what a texture at that address then samples. RSX_GPU_BLIT=0 off. */
-/* R1_RT_BLIT (default 1, 0 = off): the RPCS3 upload_scaled_image decision
+/* R1_RT_BLIT (default 0 until the flicker is fixed, 1 = on): the RPCS3 upload_scaled_image decision
  * (texture_cache.h) for an NV3089 copy whose source is a live colour surface:
  * copy GPU to GPU, only for a 32-bit A8R8G8B8 -> A8R8G8B8 transfer out of a
  * 32-bit surface (is_blit_source_format_compatible), and keep the destination
@@ -12378,7 +12378,7 @@ static D3D12_PRIMITIVE_TOPOLOGY topo_to_d3d(u32 t)
 static int rt_blit_on(void)
 {
     static int e = -1;
-    if (e < 0) { const char* v = getenv("R1_RT_BLIT"); e = v ? atoi(v) : 1; }
+    if (e < 0) { const char* v = getenv("R1_RT_BLIT"); e = v ? atoi(v) : 0;   /* off until fixed: glitches at RSX_RES_SCALE=3 + DLAA (aadefbf) */ }
     return e;
 }
 static int rt_blit_dbg(void)

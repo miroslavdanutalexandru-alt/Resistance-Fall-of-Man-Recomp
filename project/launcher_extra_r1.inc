@@ -297,12 +297,12 @@ static void lx_register()
            "the game clock's 30 fps steps, so every enemy keeps the PS3 pace at any frame rate. At 30 fps nothing changes. "
            "Off: the old frame count.",
            "RFOM_AI_RATE30", { {"On", "1"}, {"Off", "0"} });
-    lx_add(6, "t_rtblit", "Auger see-through shimmer (GPU screen copy)",
+    lx_add(6, "t_rtblit2", "Auger see-through shimmer (GPU screen copy)",
            "The Auger's through-wall shimmer bends a copy of the screen. That copy is now made on the GPU from the "
            "picture just drawn, as on the PS3, so the shimmer draws instead of being left out. Only plain 32-bit "
            "colour copies are handled, and the copy is dropped as soon as something is drawn over that memory again. "
            "Off: the shimmer is left out, as before.",
-           "R1_RT_BLIT", { {"On", "1"}, {"Off", "0"} });
+           "R1_RT_BLIT", { {"Off", "0"}, {"On", "1"} });
     lx_add(6, "t_rtvtxskip", "Water stray-triangle fix (experimental)",
            "Skips draws that would read geometry the PS3 GPU had rendered but the PC never copied back; these cause the "
            "stray triangles on far-off water. Experimental: if it is the cause, the triangles vanish, but a real object "
