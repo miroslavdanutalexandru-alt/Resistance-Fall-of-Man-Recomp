@@ -586,6 +586,11 @@ static void lx_register()
            "truncated the double-precision results by one last bit. On: round to nearest, as on a PS3 (RPCS3 truncates here). "
            "Off: truncate, as before.",
            "PS3_SPU_DP_NEAREST", { {"On  (like a PS3)", "1"}, {"Off  (old)", "0"} });
+    lx_add(6, "t_spu_dpdenorm", "CPU maths: SPU double precision keeps tiny results (as on a PS3)",
+           "Accuracy fix. The SPU co-processors produce very small (denormal) double-precision results, and only treat such "
+           "tiny numbers as zero when they are inputs. The port flushed the results to zero as well. "
+           "On: keep tiny results, as on a PS3 (RPCS3 flushes them to zero). Off: flush them to zero, as before.",
+           "PS3_SPU_DP_DENORM", { {"On  (like a PS3)", "1"}, {"Off  (old)", "0"} });
     lx_add(6, "t_hitchlog", "Hitch breakdown log",
            "Log. Every 5 s during a level writes where the frame time went (game, waiting for the SPUs / graphics, "
            "frame limiter) and one line for each frame of 50 ms or more, with the time since the start, to "
