@@ -27,6 +27,7 @@
 #include "audio_elastic.h"
 #include "audio_decomb.h"
 #include "audio_chmap.h"
+#include "audio_limit.h"
 
 /* PORT_AUDIO_LOG (or R2_RSX_PROF) set and not 0: the periodic audio statistics
  * lines. Off by default. */
@@ -1347,29 +1348,21 @@ static void audio_mix_one_block(void)
      * above adds centre, LFE and four surrounds into each side (gains summing
      * to ~3), so loud passages -- explosions, a movie's bass line -- went far
      * past full scale and the hard clip below turned them into crackle. A
-     * block whose peak would clip has its gain pulled down to fit (ramped over
-     * the first 64 samples, the block is known in full before output), then
-     * recovers over ~0.3 s. AUDIO_LIMIT=0 = hard clip only. Peak reductions
-     * are counted in the 5 s [audio] line. */
-    { static int lim = -1; static float g = 1.0f;
-      if (lim < 0) { const char* e = getenv("AUDIO_LIMIT"); lim = e ? atoi(e) : 1; }
-      if (lim) {
-          float pk = 0.0f;
-          for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * oc; i++) {
-              const float a2 = s_mix_buffer[i] < 0 ? -s_mix_buffer[i] : s_mix_buffer[i];
-              if (a2 > pk) pk = a2;
-          }
-          float target = (pk * g > 0.97f) ? 0.97f / pk : g;
-          if (target >= g) target = g + (1.0f - g) * 0.02f;     /* release */
-          else g_audio_limited++;
-          if (target > 1.0f) target = 1.0f;
-          for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES; i++) {
-              const float t = i < 64 ? (float)i / 64.0f : 1.0f;
-              const float gg = target < g ? target : g + (target - g) * t;   /* down: at once */
-              for (u32 o = 0; o < oc; o++) s_mix_buffer[i * oc + o] *= gg;
-          }
-          g = target;
-      } }
+     * block whose peak would clip has its gain pulled down to fit (the block
+     * is known in full before output), then recovers over ~0.3 s
+     * (audio_limit.h). AUDIO_LIMIT=0 = hard clip only. Peak reductions are
+     * counted in the 5 s [audio] line.
+     * AUDIO_LIMIT_SMOOTH (default on; 0 = old): the gain stays continuous --
+     * the old limiter dropped it at sample 0 of each block it turned down, a
+     * step of up to several dB at every 256-sample boundary while it held:
+     * a click train in loud passages (GitHub R2 #12 crackle). */
+    { static int lim = -1, smooth = -1; static float g = 1.0f;
+      if (lim < 0) { const char* e = getenv("AUDIO_LIMIT"); lim = e ? atoi(e) : 1;
+                     e = getenv("AUDIO_LIMIT_SMOOTH"); smooth = !(e && e[0] == '0' && !e[1]);
+                     if (lim && !smooth) fprintf(stderr, "[audio] limiter: per-block gain steps (AUDIO_LIMIT_SMOOTH=0)%c", 10); }
+      if (lim && (smooth ? audio_limit_block_smooth(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES, oc, &g)
+                         : audio_limit_block_step(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES, oc, &g)))
+          g_audio_limited++; }
     /* PC port: master volume (PORT_VOLUME=0..100, default 100) and mono downmix (PORT_AUDIO_MONO=1),
      * ps3emu/port_pc_extras.h; the F9 menu changes them live (cellaudio_set_pc_mix). */
     if (g_port_volume_pct < 0) {

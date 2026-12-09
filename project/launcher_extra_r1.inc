@@ -339,6 +339,14 @@ static void lx_register()
            "pipeline settings are written, no game code. Play the start of each chapter, then merge the file with "
            "tools\\shader_seed.py. Off: nothing recorded.",
            "PORT_SHADER_RECORD", { {"Off", "0"}, {"On", "1"} });
+    // port_display_sync.h pds_below_min_real: refresh / k within 2% of the 30 fps minimum (PORT_PACING_REFRESH_TOL)
+    lx_add(6, "t_pacingtol", "Steady 30 fps step-down on 60 Hz screens",
+           "On a screen without working G-Sync / FreeSync, a PC that can't hold 60 fps is stepped down to a steady "
+           "30 (each frame two refreshes). The screen's measured refresh rate wanders a little (59.9 instead of 60), "
+           "so 30 came out a hair under 30 and was refused: the game flipped back to 60 after each step-down, "
+           "switching between 60 and 30 every few seconds (uneven movement). On: a refresh within 2% counts. "
+           "Off: the old check.",
+           "PORT_PACING_REFRESH_TOL", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_audiospu", "Sound cut-outs at low fps fix",
            "Fixes the sound breaking up when the frame rate is low (around 30 fps), mostly on 4-core CPUs. The game's "
            "sound is made partly on an SPU; that SPU's thread now gets a higher Windows priority while it makes sound, "
@@ -371,6 +379,13 @@ static void lx_register()
            "from the eye, checked again on every draw, and left out of the blur. Off: the whole picture is blurred, "
            "gun included (the first motion-blur version). No effect while Motion blur is Off.",
            "PORT_MBLUR_WEAPON_MASK", { {"On", "1"}, {"Off", "0"} });
+    // cellAudio.c / audio_limit.h: the output limiter's gain stays continuous (AUDIO_LIMIT_SMOOTH)
+    lx_add(6, "t_audiolimit", "Audio crackle fix: smooth loudness limiter",
+           "In loud scenes (explosions, a movie's bass, surround sound folded into stereo) the volume limiter "
+           "turned the sound down in a jump at the start of each 5 ms block, again and again while it was "
+           "working: a train of clicks that sounds like crackle. On: the volume glides down and up smoothly "
+           "(one short step only where a loud sound starts suddenly) and nothing clips. Off: the old jumps.",
+           "AUDIO_LIMIT_SMOOTH", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_fghudlost", "Frame generation: pause when the HUD vanishes",
            "Ghosting fix for DLSS Frame Generation. When the HUD disappears during a level (scripted moments, death "
            "camera, overlays) and the camera stands completely still, generated frames are paused until the HUD comes "
