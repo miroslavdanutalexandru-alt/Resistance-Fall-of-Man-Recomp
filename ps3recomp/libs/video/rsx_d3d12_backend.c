@@ -16265,6 +16265,20 @@ static int blink_dbg(void)
     return v;
 }
 
+/* Does the batch hold a non-clear draw to a display buffer (rt_off 0)? Asked on every flip / display clear.
+ * R1 records ~3k scene draws into an offscreen surface before its composite and HUD reach the display, so a
+ * forward scan touched every record; any-match is order-free, so scanning from the end gives the same answer
+ * after a few records. RSX_DISP_SCAN_REV=0 = the forward scan. */
+static int batch_has_display(void)
+{
+    static int rev = -1;
+    if (rev < 0) { const char* e = getenv("RSX_DISP_SCAN_REV"); rev = e ? atoi(e) : 1; }
+    const u32 n = T_DRAWCNT < MAX_DRAWS ? T_DRAWCNT : MAX_DRAWS;
+    if (rev) { for (u32 i = n; i-- > 0;) if (!T_DRAWS[i].is_clear && T_DRAWS[i].rt_off == 0) return 1; }
+    else     { for (u32 i = 0; i < n; i++) if (!T_DRAWS[i].is_clear && T_DRAWS[i].rt_off == 0) return 1; }
+    return 0;
+}
+
 static void d3d12_present(void* ud, u32 buffer_id)
 {
     (void)ud;
@@ -16282,12 +16296,7 @@ static void d3d12_present(void* ud, u32 buffer_id)
      * it would strobe the bare backbuffer clear. Keep accumulating -- the
      * composite draw that targets the display presents the whole chain, in
      * order, in one command list. Empty batches still present (boot/idle). */
-    int flip_has_display = (T_DRAWCNT == 0);
-    for (u32 _i = 0; _i < T_DRAWCNT && _i < MAX_DRAWS; _i++)
-        if (!T_DRAWS[_i].is_clear && T_DRAWS[_i].rt_off == 0) {
-            flip_has_display = 1;
-            break;
-        }
+    int flip_has_display = (T_DRAWCNT == 0) || batch_has_display();
 
     if (s_d3d.initialized && flip_has_display) {
         InterlockedIncrement(&s_rfr[RFR_PRESENT]);
@@ -16371,12 +16380,7 @@ static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
      * batch that actually contains DISPLAY draws is a completed frame: a
      * batch of offscreen pass work (render-to-texture) must keep accumulating
      * until its composite draw arrives, or the screen strobes intermediates. */
-    int have_display_draws = 0;
-    for (u32 i = 0; i < T_DRAWCNT && i < MAX_DRAWS; i++)
-        if (!T_DRAWS[i].is_clear && T_DRAWS[i].rt_off == 0) {
-            have_display_draws = 1;
-            break;
-        }
+    const int have_display_draws = batch_has_display();
     if (!have_display_draws)
         return;   /* keep accumulating the in-progress frame */
 
@@ -18781,9 +18785,7 @@ void rsx_d3d12_backend_present(void)
     if (s_clear_presents > 0) {
         static int nc = -1;
         if (nc < 0) { const char* e = getenv("PRESENT_NOCLEAR"); nc = e ? atoi(e) : 1; }
-        int display = 0;
-        for (u32 _i = 0; _i < T_DRAWCNT && _i < MAX_DRAWS; _i++)
-            if (!T_DRAWS[_i].is_clear && T_DRAWS[_i].rt_off == 0) { display = 1; break; }
+        const int display = batch_has_display();
         if (!(nc && clears_this_flip == 0 && display))
             return;
         { static int _n = 0;
@@ -18798,12 +18800,7 @@ void rsx_d3d12_backend_present(void)
      * empty present is a flip/drain race and wipes the screen for a frame
      * (wave: black flashes and layout flicker between frames). */
     static int s_seen_content = 0;
-    int has_display = (T_DRAWCNT == 0 && !s_seen_content);
-    for (u32 _i = 0; _i < T_DRAWCNT && _i < MAX_DRAWS; _i++)
-        if (!T_DRAWS[_i].is_clear && T_DRAWS[_i].rt_off == 0) {
-            has_display = 1;
-            break;
-        }
+    int has_display = (T_DRAWCNT == 0 && !s_seen_content) || batch_has_display();
     /* The guest-framebuffer present needs the pass to run at all. */
     { static int gfb = -1;
       if (gfb < 0) { const char* e = getenv("GCM_GUEST_FB"); gfb = e ? 1 : 0; }
