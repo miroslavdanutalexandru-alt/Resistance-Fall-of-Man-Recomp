@@ -315,6 +315,29 @@ static void test_cam_hold()
     CHECK(rfom_fgcam_hold(&h, nullptr, 0, 0, 3) == nullptr);            // ... but never held (nor the camera before it)
 }
 
+static void test_cam_fill_decay()
+{
+    rfom_fgcam_decay_t d; d.k = -1;
+    double M[16], o[16];
+    for (int i = 0; i < 16; ++i) M[i] = (i % 5 == 0 ? 1.0 : 0.0);
+    M[12] = 0.4; M[0] = 1.2;                                            // a turning camera: 0.4 ndc/frame
+    CHECK(rfom_fgcam_decay(&d, nullptr, 1, 1, o) == nullptr);          // nothing used yet: identity
+    CHECK(rfom_fgcam_decay(&d, M, 0, 1, o) == nullptr);                // solved / held: the fill uses that camera
+    const double want[4] = { 0.2, 0.1, 0.05, 0.025 };
+    for (int k = 0; k < 4; ++k) {                                       // hold ran out: the motion halves per frame
+        const double* p = rfom_fgcam_decay(&d, nullptr, 1, 1, o);
+        CHECK(p == o && std::fabs(o[12] - want[k]) < 1e-12 && std::fabs(o[0] - (1.0 + want[k] / 2.0)) < 1e-12 && o[15] == 1.0 && o[1] == 0.0);
+    }
+    CHECK(rfom_fgcam_decay(&d, nullptr, 1, 1, o) == nullptr);          // below 1/16: none
+    CHECK(rfom_fgcam_decay(&d, nullptr, 1, 1, o) == nullptr);
+    CHECK(rfom_fgcam_decay(&d, M, 0, 1, o) == nullptr);
+    CHECK(rfom_fgcam_decay(&d, nullptr, 1, 1, o) == o);
+    CHECK(rfom_fgcam_decay(&d, nullptr, 0, 1, o) == nullptr);          // a still / gap / cut frame ends it ...
+    CHECK(rfom_fgcam_decay(&d, nullptr, 1, 1, o) == nullptr);          // ... for good
+    CHECK(rfom_fgcam_decay(&d, M, 0, 0, o) == nullptr);
+    CHECK(rfom_fgcam_decay(&d, nullptr, 1, 0, o) == nullptr);          // RFOM_CAM_FILL_DECAY=0: old (no motion)
+}
+
 static void test_real_camera()
 {
 	double cur[16], prev[16], ci[16], M[16];
@@ -763,6 +786,7 @@ int main()
 	test_real_camera();
 	test_pose();
 	test_cam_hold();
+	test_cam_fill_decay();
 	test_medoid();
 	test_medoid_rel();
 	test_unsure_pause();

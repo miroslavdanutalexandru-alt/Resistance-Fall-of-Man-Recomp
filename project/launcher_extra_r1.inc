@@ -261,6 +261,12 @@ static void lx_register()
            "Before, FSR's automatic exposure re-weighted its history as a bright sky changed from frame to frame, "
            "which can leave ghosts on the sky. Only affects FSR. Off: the old automatic exposure.",
            "RSX_FSR_AUTOEXP", { {"On", "0"}, {"Off", "1"} });
+    lx_add(6, "t_camfilldecay", "DLSS/FSR: sky keeps turning when the camera is lost",
+           "When the port cannot work out the camera for a few frames in a row, the sky and other uncovered pixels "
+           "used to get no motion at all after 3 frames, so a turning camera could smear the sky in the upscaler. "
+           "Now they keep the last camera motion and let it fade out over 4 frames. Upscaler only; frame generation is unchanged. "
+           "Off: no motion after the 3 held frames.",
+           "RFOM_CAM_FILL_DECAY", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_cathassist", "Cathedral wave safety net (softlock)",
            "Softlock safety net, not a PS3 fix: in Grimsby Cathedral the Steelheads only break through the boards "
            "once nearly all Leapers are dead. A Leaper stuck for over 20 s out of reach (over 25 m away, or up in the rafters) and out of view "
