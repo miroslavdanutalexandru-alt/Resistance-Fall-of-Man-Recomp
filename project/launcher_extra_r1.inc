@@ -375,8 +375,8 @@ static void lx_register()
     lx_add(6, "t_audiolimit", "Audio crackle fix: smooth loudness limiter",
            "In loud scenes (explosions, a movie's bass, surround sound folded into stereo) the volume limiter "
            "turned the sound down in a jump at the start of each 5 ms block, again and again while it was "
-           "working: a train of clicks that sounds like crackle. On: the volume glides down and up smoothly, "
-           "still without clipping. Off: the old jumps.",
+           "working: a train of clicks that sounds like crackle. On: the volume glides down and up smoothly "
+           "(one short step only where a loud sound starts suddenly) and nothing clips. Off: the old jumps.",
            "AUDIO_LIMIT_SMOOTH", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_fghudlost", "Frame generation: pause when the HUD vanishes",
            "Ghosting fix for DLSS Frame Generation. When the HUD disappears during a level (scripted moments, death "

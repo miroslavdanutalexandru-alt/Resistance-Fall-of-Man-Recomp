@@ -84,9 +84,9 @@ int main(void)
     printf("smooth (default)             : limited %d blocks, gain jumps > 0.05: %d (max %.3f), over ceiling %d, clipped %d, click energy %.3f\n",
            s.limited, s.jumps, s.max_jump, s.overs, s.clips, s.click);
     CHECK(a.jumps > 100, "the mix should make the old limiter step (%d)", a.jumps);
-    CHECK(s.jumps == 0 && s.max_jump < 0.05, "smooth gain jumped (%d, max %.4f)", s.jumps, s.max_jump);
-    CHECK(s.click < a.click * 0.05, "click energy not down 20x (%.3f vs %.3f)", s.click, a.click);
-    CHECK(s.clips * 1000 < N * OC, "smooth clipped too much (%d)", s.clips);
+    CHECK(s.jumps * 10 < a.jumps, "smooth gain jumped too often (%d vs %d)", s.jumps, a.jumps);   /* only at loud block starts */
+    CHECK(s.click < a.click * 0.25, "click energy not down 4x (%.3f vs %.3f)", s.click, a.click);
+    CHECK(s.clips == 0 && s.overs == 0, "smooth clipped (%d) / over the ceiling (%d)", s.clips, s.overs);
     CHECK(s.limited > 0, "smooth never limited");
 
     /* a steady over-loud tone: both settle at the ceiling, smooth never over it after the first block */
@@ -98,6 +98,21 @@ int main(void)
             if (blk) for (int i = 0; i < NS * OC; i++) if (fabsf(b[i]) > AUDIO_LIM_CEIL + 1e-4f) over++;
         }
         CHECK(over == 0 && fabsf(g - AUDIO_LIM_CEIL / 2.0f) < 0.01f, "steady tone: %d over, g %.4f", over, g);
+    }
+    /* a loud onset after quiet (3x tone): the old limiter clips nothing in the onset block, the smooth one must not either */
+    {
+        int clip_old = 0, clip_new = 0;
+        for (int smooth = 0; smooth < 2; smooth++) {
+            float b[NS * OC], g = 1.0f;
+            for (int blk = 0; blk < 8; blk++) {
+                const float amp = blk < 4 ? 0.3f : 3.0f;
+                for (int i = 0; i < NS; i++) b[i * OC] = b[i * OC + 1] = amp * (float)sin(0.3 * (blk * NS + i) + 1.0);
+                if (smooth) audio_limit_block_smooth(b, NS, OC, &g); else audio_limit_block_step(b, NS, OC, &g);
+                if (blk == 4) for (int i = 0; i < NS * OC; i++) if (fabsf(b[i]) > 1.0f) { if (smooth) clip_new++; else clip_old++; }
+            }
+        }
+        printf("3x onset: clipped old %d, smooth %d\n", clip_old, clip_new);
+        CHECK(clip_old == 0 && clip_new == 0, "3x onset clipped (old %d, smooth %d)", clip_old, clip_new);
     }
     /* quiet input: unity gain, untouched */
     {

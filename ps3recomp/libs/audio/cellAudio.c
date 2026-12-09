@@ -1359,7 +1359,7 @@ static void audio_mix_one_block(void)
     { static int lim = -1, smooth = -1; static float g = 1.0f;
       if (lim < 0) { const char* e = getenv("AUDIO_LIMIT"); lim = e ? atoi(e) : 1;
                      e = getenv("AUDIO_LIMIT_SMOOTH"); smooth = !(e && e[0] == '0' && !e[1]);
-                     if (lim) fprintf(stderr, "[audio] limiter: %s (AUDIO_LIMIT_SMOOTH=%d)%c", smooth ? "smooth gain" : "per-block gain steps", smooth, 10); }
+                     if (lim && !smooth) fprintf(stderr, "[audio] limiter: per-block gain steps (AUDIO_LIMIT_SMOOTH=0)%c", 10); }
       if (lim && (smooth ? audio_limit_block_smooth(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES, oc, &g)
                          : audio_limit_block_step(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES, oc, &g)))
           g_audio_limited++; }

@@ -12,9 +12,10 @@
  *   Each point is the released gain, lowered to what the sub-blocks on both sides of it allow, so the gain is
  *   already down when a loud sub-block starts (the block is known in full before output). The block's last
  *   point doesn't release (the next block is likely as loud). A block louder from its first samples than the
- *   previous one allowed comes down over AUDIO_LIM_ATTACK samples; only those can go over the ceiling (the
- *   hard clip after it catches the rest). Test (tests/test_audio_limit.c, 120 s loud synthetic mix): gain
- *   steps > 0.05 per sample 388 -> 0 (largest 0.70 -> 0.03), click energy 13.8 -> 0.09, clipped samples 52 -> 16.
+ *   previous one allowed comes down over AUDIO_LIM_ATTACK samples, never above what its first sub-block
+ *   allows (a single gain step at that block start, like the old limiter there, so nothing clips). Test (tests/test_audio_limit.c, 120 s loud synthetic mix): gain
+ *   steps > 0.05 per sample 388 -> 24 (only at those loud block starts), click energy 13.8 -> 2.2, samples over
+ *   the ceiling 2646 -> 0, clipped 52 -> 0.
  * Both return 1 when the limiter turned the gain down in this block (the 5 s [audio] "limited" count).
  */
 #ifndef AUDIO_LIMIT_H
@@ -86,11 +87,13 @@ static inline int audio_limit_block_smooth(float* buf, unsigned ns, unsigned oc,
         const unsigned a = j * S, n = (j + 1 == nsub ? ns : a + S) - a;
         const float d = (e[j + 1] - e[j]) / (float)n;
         /* a block louder from its start than the last one allowed: the gain comes down over the first
-         * AUDIO_LIM_ATTACK samples instead of the whole sub-block (less over the ceiling, still a ramp) */
-        const unsigned na = (j == 0 && e[0] > req[0] && n > AUDIO_LIM_ATTACK) ? AUDIO_LIM_ATTACK : n;
+         * AUDIO_LIM_ATTACK samples, capped at what sub-block 0 allows (one step at the block start, no clip) */
+        const int cap0 = j == 0 && e[0] > req[0];
+        const unsigned na = (cap0 && n > AUDIO_LIM_ATTACK) ? AUDIO_LIM_ATTACK : n;
         const float da = (e[j + 1] - e[j]) / (float)na;
         for (unsigned k = 0; k < n; k++) {
-            const float gg = na < n ? (k < na ? e[j] + da * (float)k : e[j + 1]) : e[j] + d * (float)k;
+            float gg = na < n ? (k < na ? e[j] + da * (float)k : e[j + 1]) : e[j] + d * (float)k;
+            if (cap0 && gg > req[0]) gg = req[0];
             for (unsigned o = 0; o < oc; o++) buf[(a + k) * oc + o] *= gg;
         }
     }
