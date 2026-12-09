@@ -170,6 +170,18 @@ typedef struct {
                        * go over the setting */
 } pds_plan;
 
+/* PORT_PACING_REFRESH_TOL (default on; 0 = the old 0.01 fps): a rate of refresh / k counts as reaching
+ * min_real within 2 %, the same window pds_hz accepts a measured refresh in. The measured refresh of a 60 Hz
+ * screen wanders 59.89 .. 60.05 (59.94 on NTSC timings), so 60 / 2 often came out 29.95-29.99 < 29.99: the
+ * 30 fps plan was refused (max_extra 0) and every step-down to 30 snapped back to 60 at the next measurement
+ * -- 60 / 30 flipping, game frame time (and so the game's per-frame steps) alternating (R2 #34, same code). */
+static inline int pds_below_min_real(double rate, double min_real)
+{
+    static int tol = -1;
+    if (tol < 0) { const char* e = getenv("PORT_PACING_REFRESH_TOL"); tol = !(e && e[0] == '0' && !e[1]); }
+    return tol ? rate < min_real * 0.98 : rate < min_real - 0.01;
+}
+
 /* plan for exactly k refreshes per shown frame */
 static inline void pds_plan_fill(double hz, int mult, int k, pds_plan* p)
 {
@@ -197,7 +209,7 @@ static inline void pds_make_plan(double hz, int mult, double max_real, double mi
     if (!(hz > 1.0)) return;
     int k = 1;
     while (k < 16 && hz / k / mult > max_real + 0.01) k++;
-    if (k > 1 && hz / k / mult < min_real - 0.01) {
+    if (k > 1 && pds_below_min_real(hz / k / mult, min_real)) {
         if (max_real >= min_real - 0.01) {
             pds_plan_fill(hz, mult, k, p);
             p->uneven = 1; p->sync = 1;
@@ -207,7 +219,7 @@ static inline void pds_make_plan(double hz, int mult, double max_real, double mi
         k--;
     }
     p->mult = mult; p->hz = hz;
-    if (hz / k / mult < min_real - 0.01) return;
+    if (pds_below_min_real(hz / k / mult, min_real)) return;
     pds_plan_fill(hz, mult, k, p);
 }
 
@@ -290,7 +302,7 @@ static inline int pds_make_plan_step(double hz, int mult, double max_real, doubl
     pds_make_plan(hz, mult, max_real, min_real, p);
     if (p->k < 1 || p->uneven || extra <= 0) return 0;   /* uneven: anything slower is below min_real */
     int k = p->k + (extra > PDS_AD_MAX_EXTRA ? PDS_AD_MAX_EXTRA : extra);
-    while (k > p->k && hz / k / p->mult < min_real - 0.01) k--;
+    while (k > p->k && pds_below_min_real(hz / k / p->mult, min_real)) k--;
     const int got = k - p->k;
     if (got) pds_plan_fill(hz, p->mult, k, p);
     return got;

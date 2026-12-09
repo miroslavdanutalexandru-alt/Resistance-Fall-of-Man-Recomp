@@ -339,6 +339,14 @@ static void lx_register()
            "pipeline settings are written, no game code. Play the start of each chapter, then merge the file with "
            "tools\\shader_seed.py. Off: nothing recorded.",
            "PORT_SHADER_RECORD", { {"Off", "0"}, {"On", "1"} });
+    // port_display_sync.h pds_below_min_real: refresh / k within 2% of the 30 fps minimum (PORT_PACING_REFRESH_TOL)
+    lx_add(6, "t_pacingtol", "Steady 30 fps step-down on 60 Hz screens",
+           "On a screen without working G-Sync / FreeSync, a PC that can't hold 60 fps is stepped down to a steady "
+           "30 (each frame two refreshes). The screen's measured refresh rate wanders a little (59.9 instead of 60), "
+           "so 30 came out a hair under 30 and was refused: the game flipped back to 60 after each step-down, "
+           "switching between 60 and 30 every few seconds (uneven movement). On: a refresh within 2% counts. "
+           "Off: the old check.",
+           "PORT_PACING_REFRESH_TOL", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_audiospu", "Sound cut-outs at low fps fix",
            "Fixes the sound breaking up when the frame rate is low (around 30 fps), mostly on 4-core CPUs. The game's "
            "sound is made partly on an SPU; that SPU's thread now gets a higher Windows priority while it makes sound, "
