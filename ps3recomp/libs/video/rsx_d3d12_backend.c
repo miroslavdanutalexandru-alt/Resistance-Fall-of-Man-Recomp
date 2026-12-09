@@ -1851,6 +1851,15 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SYSCHAR:
         if (wp == VK_RETURN) return 0;   /* no "ding" on Alt+Enter */
         break;
+    case WM_SYSCOMMAND: {
+        /* WIN_ALT_MENU_FIX (default 1; 0 = old): a lone Alt / Alt+key tap reaches DefWindowProc as
+         * SC_KEYMENU (keyboard only; the mouse uses SC_MOUSEMENU) and, in windowed mode (WS_SYSMENU),
+         * enters the modal system-menu loop: the pump stalls and the next key goes to the menu.
+         * Alt+F4 (SC_CLOSE) and Alt+Enter (WM_SYSKEYDOWN above) are not affected. */
+        static int fix = -1;
+        if (fix < 0) { const char* e = getenv("WIN_ALT_MENU_FIX"); fix = !(e && *e == '0'); }
+        if (fix && (wp & 0xFFF0) == SC_KEYMENU) return 0;
+        break; }
     case WM_SYSKEYUP:
         if (wp == VK_SNAPSHOT) { InterlockedExchange(&s_shot_req, 1); return 0; }   /* Alt+PrtScn */
         if (wp == VK_F10) return 0;   /* F10 is a "system" key: don't open the (absent) menu bar */

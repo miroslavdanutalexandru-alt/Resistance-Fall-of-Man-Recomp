@@ -199,6 +199,7 @@ Set in the launcher (the Display, Graphics, Upscaling & Frame Gen, Controls, Int
 | `RFOM_PAD_GLYPHS=nintendo` | auto | Nintendo (Switch) button prompts: A / B / X / Y letters in the Nintendo positions. Auto picks them for a Switch Pro controller or Joy-Cons. |
 | `RSX_RESIZABLE` | `1` | The window can be resized or maximised; the swap chain follows the new size. `0` = fixed size. |
 | `RSX_ALT_ENTER` | `1` | Alt+Enter switches between a window and borderless fullscreen. |
+| `WIN_ALT_MENU_FIX` | `1` | A lone Alt tap or Alt+Space no longer opens the window's system menu (its modal loop froze the window and ate the next key). Alt+F4 and Alt+Enter still work. `0` = old. |
 | `RFOM_SKIP_INTRO` | `1` | Skips the intro movie in the front end. (The game has no logo or legal videos; the intro skip is not yet verified.) |
 | `RFOM_CUTSCENE_SKIP` | `1` | Hold Space / Enter or (A) / Start for 1 s to skip a playing movie. Only full-screen movies are skipped, not in-engine scenes. |
 | `RFOM_CUTSCENE_SKIP_ALL` | `1` | The hold also skips a story movie you have not watched yet (the game itself only skips movies already seen). `0` = the game's rule. Needs `RFOM_CUTSCENE_SKIP`. Launcher: Interface & Notifications › *Skip unwatched movies*. |
@@ -330,6 +331,7 @@ Options that are empty by default write nothing to `settings.bat` until changed 
 | Monitor | **Main display**, Monitor 2-4 | `RSX_MONITOR=0\|2\|3\|4` | Numbered in Windows' order, main display first. The log shows `[display] monitor n of m`. |
 | Remember window position | **On**, Off | `RSX_WINDOW_REMEMBER` (`0` = always centred) | Windowed: reopens where you last left the window, at that size (`window_pos.txt`, saved when a move / resize ends and on close, never while borderless). Ignored when the window size or monitor setting changed or the spot is off every screen. Borderless starts ignore it. Also in F9. |
 | Resizable window / Alt+Enter | **On**, Off | `RSX_RESIZABLE=0`, `RSX_ALT_ENTER=0` | See *PC features*. |
+| Alt key does not open the window menu | **On**, Off | `WIN_ALT_MENU_FIX=0` | See *PC features*. |
 | Aspect ratio | **Auto** (window shape), 16:9 (PS3), 16:10, 21:9, 32:9 | `RFOM_ASPECT=auto\|off\|16:10\|21:9\|32:9\|<a:b>\|<decimal>` | Ultrawide / Hor+; see *Ultrawide* below. |
 | Seamless level loads | **On**, Off | `RFOM_SEAMLESS=0` | |
 | Frame rate | 30, 40, 45, 55, **60**, 72, 82, 90, 120, 144, 165, Just under refresh (G-Sync / FreeSync), Unlimited (240) | `CHILD_RFOM_FPS` (→ `RFOM_FPS`, `vrr` = just under refresh; `0` still caps at 240) | Game speed is the same at every limit (see *Frame rate* below). 40 suits a 40 Hz handheld mode (Steam Deck) or a 120 Hz screen, 45 a 90 Hz one. |

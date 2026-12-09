@@ -48,6 +48,11 @@ static void lx_register()
            "RSX_RESIZABLE", on_def);
     lx_add(0, "altenter", "Alt+Enter",
            "Alt+Enter switches between windowed and borderless fullscreen in game.", "RSX_ALT_ENTER", on_def);
+    // rsx_d3d12_backend.c wndproc: WM_SYSCOMMAND SC_KEYMENU swallowed in the game window (WIN_ALT_MENU_FIX)
+    lx_add(0, "altmenu", "Alt key does not open the window menu",
+           "On: tapping Alt (it can be bound to a game action) or Alt+Space no longer opens the hidden window menu, "
+           "which froze the window until the next key and swallowed that key. Alt+F4 and Alt+Enter still work. "
+           "Off: Windows default (old).", "WIN_ALT_MENU_FIX", on_def);
     lx_add(0, "skipintro", "Skip intro movies",
            "Skips the opening intro movie if the game plays one when it starts (the same as pressing Start through it). "
            "The game has no logo videos to skip.", "RFOM_SKIP_INTRO", on_def);

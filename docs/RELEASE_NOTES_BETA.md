@@ -11,6 +11,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 ## Unreleased
 
 ### New options
+- **Alt no longer opens the hidden window menu (on by default).** Launcher *Alt key does not open the window menu* (`WIN_ALT_MENU_FIX=0` = old). In windowed mode a lone Alt tap (Alt can be bound to a game action) or Alt+Space opened the game window's system menu: the window stopped taking input until the next key, and that key went to the menu. Alt+F4 and Alt+Enter still work. *Not yet tested in game.*
 - **Remaster options in the F10 extras menu.** In game, F10 (or F9) now lists the PC remaster options with an *Original PS3 look* quick switch that turns them all off. Full dynamic range, Sixaxis motion and DualSense adaptive triggers switch live; colour grading and 3D audio at the next start.
 
 - **Colour grading (LUT)** (remaster, Off by default). Graphics › PC remaster: grade the picture with a `.cube` LUT from the new `luts` folder (`original.cube` = identity template, `custom.cube` = yours), with a strength setting.
