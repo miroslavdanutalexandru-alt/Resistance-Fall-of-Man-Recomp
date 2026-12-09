@@ -491,6 +491,8 @@ typedef struct {
     u32   gw_zp, gw_ch; /* R1_RT_BLIT: zeta pitch, raw surface clip height */
     u32   gw_zw;        /* R1_RT_BLIT: the draw may write depth or stencil */
     u8    bl_lin;       /* R1_RT_BLIT: IMAGE_IN_FORMAT interpolator FOH (bilinear); 0 = ZOH (point) */
+    u8    bl_hit;       /* R1_RT_BLIT_SAFE: a transfer wrote its destination before the batch's hand-off */
+    u32   bl_wgen, bl_hsum; /* R1_RT_BLIT_SAFE: destination write-watch generation / hash at the hand-off */
     u16   gbc_mask;     /* v189c: units bound to a copy texture */
     float bl_u0, bl_v0, bl_du, bl_dv;
     /* Pipeline the pre-pass resolved for this draw (valid for render frame
@@ -12387,6 +12389,24 @@ static int rt_blit_dbg(void)
     if (e < 0) { const char* v = getenv("R1_RT_BLIT_DBG"); e = v ? atoi(v) : 0; }
     return e;
 }
+/* R1_RT_BLIT_SAFE (default 1): whole-screen flicker with R1_RT_BLIT=1 at 3x
+ * scale + DLAA. The copy texture's freshness was judged on the render thread
+ * against guest writes made "now" -- with RSX_ASYNC that includes the NEXT
+ * batch, recorded concurrently -- so a reader got the GPU copy on one frame
+ * and the guest bytes on the next; and those bytes were stale garbage, since
+ * the CPU copy had been skipped. 1 = keep the CPU copy (a reader the GPU copy
+ * does not serve reads exactly what it read before R1_RT_BLIT), and judge
+ * every guest write on the FIFO thread at the batch hand-off (gbc_handoff).
+ * 0 = the aadefbf behaviour. */
+static int rt_blit_safe(void)
+{
+    static int e = -1;
+    if (e < 0) { const char* v = getenv("R1_RT_BLIT_SAFE"); e = v ? atoi(v) : 1; }
+    return e;
+}
+int rsx_d3d12_rt_blit_keep_cpu(void) { return rt_blit_safe(); }
+#define BLIT_IDX_N 64u
+static u32 s_blit_idx[BLIT_IDX_N], s_blit_n;   /* R1_RT_BLIT_SAFE: this batch's copy records (FIFO thread) */
 /* R1_RT_BLIT: the surface footprint a record's writes cover in guest memory
  * (pitches, clip height, depth/stencil writes), taken at record time */
 static void rec_gw_state(D3D12DrawRecord* dr)
@@ -12532,6 +12552,9 @@ int rsx_d3d12_blit_from_surface(u32 src_off, u32 in_w, u32 in_h, u32 in_pitch, u
      * (colours flashing, the gun vanishing when the Auger fired). */
     dr->rt_off = 0; dr->bl_dst = dst_off; dr->rt_w = out_w; dr->rt_h = out_h;
     dr->bl_pitch = dst_pitch; dr->bl_seq = fx ? gw_now() : 0u; dr->bl_lin = fx ? (u8)(flags & 1u) : 1u;
+    if (fx && rt_blit_safe()) {   /* judged at the hand-off; past the list's end it is dropped */
+        if (s_blit_n < BLIT_IDX_N) s_blit_idx[s_blit_n++] = T_DRAWCNT - 1u; else dr->bl_hit = 1;
+    }
     dr->bl_src = sbase;
     dr->bl_in_w = gw; dr->bl_in_h = srt_h;
     dr->bl_u0 = (float)rx + (float)(in_uv & 0xFFFFu) / 16.0f; dr->bl_v0 = (float)ry + (float)(in_uv >> 16) / 16.0f;
@@ -12707,6 +12730,11 @@ static void gbc_note_op(const D3D12DrawRecord* dr)
         if (off_rt_find_col(dr->bl_src) < 0 && off_rt_find(dr->bl_src) < 0) { s_gbc[gi].live = 0; return; }
         s_gbc[gi].live = 1; s_gbc[gi].wbatch = s_gbc_batch;
         s_gbc[gi].gnb = nb; s_gbc[gi].gseq = dr->bl_seq;
+        if (rt_blit_safe()) {   /* guest writes up to the hand-off were judged there (gbc_handoff) */
+            if (dr->bl_hit) s_gbc[gi].live = 0;
+            s_gbc[gi].wgen = dr->bl_wgen; s_gbc[gi].hsum = dr->bl_hsum;
+            return;
+        }
         /* the destination's guest bytes as of the copy: the GPU path leaves
          * them alone (cellGcmSys skips its CPU copy), so any change later
          * is another writer's and supersedes the copy */
@@ -12736,6 +12764,7 @@ static int gbc_fresh(int gi)
     if (!rt_blit_on()) return s_gbc_clock - s_gbc[gi].last < 256u;
     GbcTex* g = &s_gbc[gi];
     if (!g->live) return 0;
+    if (rt_blit_safe()) return 1;   /* judged at each hand-off, the same for every reader of a batch */
     /* superseded by a later CPU-side transfer into its destination, or by any
      * other guest write there (write watch; a hash where it cannot watch) */
     int stale = gw_hit(g->gseq, g->off, g->gnb);
@@ -12744,6 +12773,38 @@ static int gbc_fresh(int gi)
         stale = vm_base && tex_csum_all(vm_base + 0xC0000000u + g->off, g->gnb) != g->hsum; }
     if (stale) g->live = 0;
     return !stale;
+}
+/* R1_RT_BLIT_SAFE: every guest-write check, on the FIFO thread when it hands
+ * a batch off and the render thread is idle, so the answer depends only on
+ * what the FIFO thread recorded up to that point -- never on how far it has
+ * run into the next batch. Copies of earlier batches: superseded by any
+ * transfer or page write since their last check. This batch's copies: their
+ * transfer writes since the copy, and the destination's write-watch
+ * generation (or hash) now, after their own CPU copy, as the baseline. */
+static void gbc_handoff(D3D12DrawRecord* draws, u32 cnt)
+{
+    const u32 nbl = s_blit_n; s_blit_n = 0;
+    if (!rt_blit_on() || !rt_blit_safe()) return;
+    extern uint8_t* vm_base;
+    const u32 q = gw_now();
+    for (int i = 0; i < GBC_N; i++) {
+        GbcTex* g = &s_gbc[i];
+        if (!g->res || !g->live || !g->gnb) continue;
+        if (gw_hit(g->gseq, g->off, g->gnb)) { g->live = 0; continue; }
+        g->gseq = q;
+        const u32 w = tw_poll(0xC0000000u + g->off, g->gnb);
+        if (w ? w != g->wgen : (vm_base && tex_csum_all(vm_base + 0xC0000000u + g->off, g->gnb) != g->hsum)) g->live = 0;
+    }
+    for (u32 k = 0; k < nbl; k++) {
+        if (s_blit_idx[k] >= cnt || s_blit_idx[k] >= MAX_DRAWS) continue;
+        D3D12DrawRecord* dr = &draws[s_blit_idx[k]];
+        if (!dr->is_blit) continue;
+        const u32 nb = (dr->bl_pitch ? dr->bl_pitch : dr->rt_w * 4u) * dr->rt_h;
+        if (gw_hit(dr->bl_seq, dr->bl_dst, nb)) dr->bl_hit = 1;
+        dr->bl_seq = q;
+        dr->bl_wgen = tw_poll(0xC0000000u + dr->bl_dst, nb);
+        dr->bl_hsum = (!dr->bl_wgen && vm_base) ? tex_csum_all(vm_base + 0xC0000000u + dr->bl_dst, nb) : 0u;
+    }
 }
 /* Replay side: render dr's window of its source surface into its copy texture. */
 static u32 s_cp_bl_drop[3];   /* R1_CREAM_PROBE */
@@ -15861,7 +15922,7 @@ static void render_frame(void)
                              * the batch is handed on and submitted */
                             if (rsx_nh_wccopy_on()) rsx_nh_wc_fence();
                             if (!s_rsx_fifo_tid) s_rsx_fifo_tid = GetCurrentThreadId(); }
-    if (!rsx_async() || t_render_thread) { render_frame_impl(); return; }
+    if (!rsx_async() || t_render_thread) { if (!t_render_thread) gbc_handoff(T_DRAWS, T_DRAWCNT); render_frame_impl(); return; }
     if (!s_rt_go) {
         s_rt_go = CreateEventA(NULL, FALSE, FALSE, NULL);
         s_rt_done = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -15870,6 +15931,7 @@ static void render_frame(void)
     }
     vp_async_drain();          /* this batch's vertex conversions are all in */
     rt_wait_idle();            /* previous batch recorded and submitted */
+    gbc_handoff(T_DRAWS, T_DRAWCNT);   /* R1_RT_BLIT_SAFE: render thread idle */
     s_rt_job.draws = T_DRAWS; s_rt_job.count = T_DRAWCNT; s_rt_job.parity = T_PARITY;
     s_rt_job.present = s_present_this_frame; s_rt_job.midflush = s_in_midflush;
     s_rt_job.cont = s_batch_cont;
