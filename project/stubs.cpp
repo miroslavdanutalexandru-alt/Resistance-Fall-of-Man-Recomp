@@ -547,6 +547,24 @@ extern "C" double rfom_dt_min(uint32_t bits)
           const float m = 1.0f / (float)en; return (double)(s_rf_min > m ? s_rf_min : (m < v ? m : v)); } }
     return (double)(s_rf_min < v ? s_rf_min : v);
 }
+/* RFOM_AI_RATE30 (default 1; 0 = the game's frame count): the AI round-robin
+ * (frame % P == phase in 13 game.elf AI functions, hooks in tools/hooks/game.json)
+ * counts 30 Hz ticks of the game clock, so each agent thinks every 16/30 s as
+ * on the PS3, not twice as often at 60 fps. Logic: rfom_ai_rate.h. */
+#include "rfom_ai_rate.h"
+extern "C" uint64_t rfom_ai_rr(uint32_t frame, uint32_t p, uint64_t orig)
+{
+    static int en = -1;
+    if (en < 0) { const char* e = getenv("RFOM_AI_RATE30"); en = !(e && e[0] == '0'); }
+    if (!en || frame != vm_read32(0x10330BD0u)) return orig;
+    static SRWLOCK lk = SRWLOCK_INIT;
+    static rfom_ai_rr_state st;
+    const uint64_t ticks = ((uint64_t)vm_read32(0x10330BA8u) << 32) | vm_read32(0x10330BACu);
+    AcquireSRWLockExclusive(&lk);
+    const uint64_t r = rfom_ai_rr_eval(&st, frame, ticks, p, orig);
+    ReleaseSRWLockExclusive(&lk);
+    return r;
+}
 extern "C" double rfom_dt_max(uint32_t bits)
 {
     rfom_fps_init();
