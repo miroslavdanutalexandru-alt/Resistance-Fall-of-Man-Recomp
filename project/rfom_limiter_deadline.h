@@ -38,4 +38,20 @@ static inline uint64_t rfom_dl_wait_end(rfom_dl_state* s, uint64_t now, uint64_t
 
 static inline void rfom_dl_reset(rfom_dl_state* s) { s->deadline = 0; s->period = 0; }
 
+/* Glue (stubs.cpp rfom_dt_min / rfom_frame_wait_impl). The grid -- and with it the lowered min
+ * step -- is used only when nothing else paces the frame: not with Reflex's frame limit
+ * (reflex_us != 0) or fixed-refresh pacing (pace > 0), which keep the old wait and the game's
+ * min step bit for bit. */
+static inline int rfom_dl_use(int on, double pace, unsigned reflex_us)
+{
+    return on && !(pace > 0.0) && reflex_us == 0;
+}
+/* The min step both hook sites read (limiter period, game clock). */
+static inline double rfom_dl_min_step(double v, int use) { return use ? v * RFOM_DL_FLOOR : v; }
+/* The limiter's period from its target (ticks; target = (int64)(min step x ticks/s), truncated). */
+static inline uint64_t rfom_dl_period(uint64_t target, int scaled)
+{
+    return scaled ? (uint64_t)((double)target / RFOM_DL_FLOOR + 0.5) : target;
+}
+
 #endif

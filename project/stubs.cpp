@@ -538,8 +538,10 @@ extern "C" volatile unsigned long long g_rfom_play_ms;
  * hook sites read it: the limiter's period, func_001E5D0C, and the game clock, func_001EAA40), so the
  * clock steps every frame by its real time -- game time = real time, as before. The limiter undoes the
  * scaling for its period (t_rf_dl_scaled: rfom_dt_min runs right before rfom_frame_wait on that thread).
- * Scripted 30 fps / replay pins keep the game's fixed step and the old wait; Reflex's limit and the
- * fixed-refresh phase lock keep the old stamp-relative wait. */
+ * Scripted 30 fps / replay pins keep the game's fixed step and the old wait; with Reflex's limit or
+ * fixed-refresh pacing on, neither the min step nor the wait changes (rfom_dl_use: bit-identical to
+ * RFOM_LIMITER_DEADLINE=0). If one of those switches on between the limiter's rfom_dt_min call and its
+ * wait, that one frame's period is still un-scaled exactly (the flag) and takes the old wait. */
 #include "rfom_limiter_deadline.h"
 static int rfom_dl_on(void)
 {
@@ -547,12 +549,13 @@ static int rfom_dl_on(void)
     if (on < 0) { const char* e = getenv("RFOM_LIMITER_DEADLINE"); on = !(e && e[0] == '0'); }
     return on;
 }
+extern "C" unsigned rfom_reflex_limit_us(void);   /* rfom_reflex.cpp: Reflex's frame limit (us), 0 = none */
 static thread_local int t_rf_dl_scaled;
 static double rfom_dl_scale(double v)
 {
-    if (!rfom_dl_on()) return v;
-    t_rf_dl_scaled = 1;
-    return v * RFOM_DL_FLOOR;
+    const int use = rfom_dl_use(rfom_dl_on(), s_rf_pace, rfom_reflex_limit_us());
+    if (use) t_rf_dl_scaled = 1;
+    return rfom_dl_min_step(v, use);
 }
 extern "C" double rfom_dt_min(uint32_t bits)
 {
@@ -817,7 +820,7 @@ static int rfom_frame_wait_impl(uint64_t target, uint32_t last_ea)
     if (s_rf_mode < 0) return 0;
     /* RFOM_LIMITER_DEADLINE: target came from the min step lowered to the floor; the period is target / floor */
     const uint64_t floor_t = target;
-    if (dl) target = (uint64_t)((double)target / RFOM_DL_FLOOR + 0.5);
+    target = rfom_dl_period(target, dl);
     int grid = dl;
     /* Reflex paces the frame cap itself (DLSS Frame Generation, RFOM_REFLEX_LIMIT): a wait for the cap
      * (not a longer one: scripted 30 fps, menus) ends 5% early so the Reflex sleep right after it sets the

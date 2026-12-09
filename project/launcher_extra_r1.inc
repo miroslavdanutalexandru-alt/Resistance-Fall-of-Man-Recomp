@@ -409,7 +409,7 @@ static void lx_register()
            "timed on a fixed 60 per second beat (or the set limit), small delays are made up over the next frames "
            "and a long stall starts a fresh beat; game speed stays real time. Not used with NVIDIA Reflex's limit or "
            "fixed-refresh display sync, which pace frames themselves. Off: as before.",
-           "RFOM_LIMITER_DEADLINE", { {"On", "1"}, {"Off", "0"} });
+           "RFOM_LIMITER_DEADLINE", { {"On", ""}, {"Off", "0"} });
     lx_add(6, "t_mblurvm", "Motion blur: keep the gun and arms sharp",
            "Only with Motion blur (remaster) on. The gun and arms are found by the game's weapon camera / distance "
            "from the eye, checked again on every draw, and left out of the blur. Off: the whole picture is blurred, "

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 #include "../rfom_limiter_deadline.h"
 
 static int fails = 0;
@@ -106,6 +107,27 @@ int main(void)
         /* period change resyncs */
         end = rfom_dl_wait_end(&s, end, end, T * 2, floor * 2);
         CHECK(s.period == T * 2);
+    }
+
+    { /* glue: when the grid and the lowered min step apply, and the limiter's exact undo */
+        CHECK(rfom_dl_use(1, 0.0, 0) == 1);
+        CHECK(rfom_dl_use(0, 0.0, 0) == 0);          /* RFOM_LIMITER_DEADLINE=0 */
+        CHECK(rfom_dl_use(1, 55.0, 0) == 0);         /* fixed-refresh pacing */
+        CHECK(rfom_dl_use(1, 0.0, 16667) == 0);      /* Reflex frame limit */
+        CHECK(rfom_dl_use(1, 41.25, 6060) == 0);
+        const float mins[] = { 1.0f / 60.0f, 1.0f / 30.0f, 1.0f / 90.0f, 1.0f / 144.0f, 1.0f / 165.0f,
+                               1.0f / 240.0f, (float)(1.0 / 59.94), 1.0f / 41.25f, 1.0f / 1000.0f };
+        for (unsigned i = 0; i < sizeof mins / sizeof mins[0]; i++) {
+            const double v = (double)mins[i];
+            /* skipped modes: the min step and the target are bit-identical to the old path */
+            const double sk = rfom_dl_min_step(v, 0);
+            CHECK(memcmp(&sk, &v, sizeof v) == 0);
+            const uint64_t old_t = (uint64_t)(v * TB);
+            CHECK(rfom_dl_period((uint64_t)(sk * TB), 0) == old_t);
+            /* grid mode: the hook's truncated target of 0.75 x min un-scales to the old period +-1 tick (12.5 ns) */
+            const uint64_t p = rfom_dl_period((uint64_t)(rfom_dl_min_step(v, 1) * TB), 1);
+            CHECK(p + 1 >= old_t && p <= old_t + 1);
+        }
     }
 
     o = run(0, 6000, w_slow); d = run(1, 6000, w_slow);
