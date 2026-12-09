@@ -1148,10 +1148,135 @@ static void fsr_fm_frame_end(u32 fr)
 }
 
 static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi);
+/* R1_MM_RENDER_THREAD=1 (test, default 0; needs RSX_ASYNC): the motion
+ * matching of scene draws (fsr_record_impl, ~1.4 ms a frame on the FIFO
+ * walker) runs on the render thread instead, just before it replays the
+ * batch. The walker only snapshots what the matcher reads -- the draw's
+ * constant rows (the program's static runs, or the whole bank), its 48-byte
+ * epilogue, the record frame, the upscale share and the draw's vertex count
+ * as they are at record time -- into a per-draw-buffer list; the render
+ * thread runs the same matcher over it in record order (and the frame-end
+ * statistics at the same points). The matcher's own state is then only ever
+ * touched by the render thread. Not bit-identical: inputs the render thread
+ * publishes (camera data, the history-lead wait) are fresher there. A list
+ * that overflows its 32 MB arena gives the rest of the batch the jitter-only
+ * path the matcher uses when its history is full (counted in the log). */
+typedef struct {
+    D3D12DrawRecord* dr; char* dst; u32 coff; int vs_idx; u32 fr, cnt; float uf; u8 kind, full; float epi[12];
+} FsrMmd;
+#define MMD_ARENA (32u << 20)
+#define MMD_MAX   (MAX_DRAWS * 2u)
+static FsrMmd* s_mmd_e[2]; static u8* s_mmd_a[2]; static u32 s_mmd_n[2], s_mmd_used[2];
+static u32 s_mmd_over, s_mmd_fail;
+static const FsrMmd* s_mmd_cur;   /* render thread: the deferred draw being matched (NULL = live call) */
+static int rsx_async(void);
+static int mm_rt_on(void)
+{
+    static int en = -1;
+    if (en < 0) {
+        const char* e = getenv("R1_MM_RENDER_THREAD");
+        en = (e && atoi(e) > 0 && rsx_async()) ? 1 : 0;
+        if (en) {
+            for (int b = 0; b < 2; b++) {
+                s_mmd_e[b] = (FsrMmd*)malloc(sizeof(FsrMmd) * MMD_MAX);
+                s_mmd_a[b] = (u8*)_aligned_malloc(MMD_ARENA, 64);
+                if (!s_mmd_e[b] || !s_mmd_a[b]) en = 0;
+            }
+            fprintf(stderr, "[FSR] R1_MM_RENDER_THREAD: motion matching on the render thread%s%c", en ? "" : " FAILED (out of memory)", 10);
+        }
+    }
+    return en;
+}
+static FsrMmd* mmd_new(u32 bytes)
+{
+    const int b = T_DRAWS == s_draws_buf[1];
+    if (s_mmd_n[b] >= MMD_MAX || s_mmd_used[b] + bytes > MMD_ARENA) return NULL;
+    FsrMmd* e = &s_mmd_e[b][s_mmd_n[b]++];
+    e->coff = s_mmd_used[b]; s_mmd_used[b] += (bytes + 15u) & ~15u;
+    return e;
+}
+/* FIFO walker: queue a scene draw's matching for the render thread. */
+static void mmd_push(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi)
+{
+    dr->fsr = 0; dr->fsr_up = 0.0f;
+    if (!dr->rt_off || dr->rt_off != g_fsr_scene_off) return;
+    const int b = T_DRAWS == s_draws_buf[1];
+    const VPVSEntry* ve = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? &s_d3d.vp_vs[vs_idx] : NULL;
+    const int full = !ve || ve->c_all || !ve->crun_n;
+    u32 bytes = 512u * 16u;
+    if (!full) { bytes = 0; for (u32 r = 0; r < ve->crun_n; r++) bytes += (u32)ve->crun[r][1] * 16u; }
+    FsrMmd* e = mmd_new(bytes);
+    if (!e) {   /* arena full: jitter only, as the matcher does with its history full */
+        s_mmd_over++;
+        if (!s_fsr_hist_mapped) return;
+        const u32 fr = s_fsr_rec_frame; const float uf = g_up_frac;
+        dr->fsr_up = uf; dr->fsr_frame = fr;
+        float jx, jy; fsr_jitter(fr, &jx, &jy);
+        const float nx = 2.0f * jx / ((float)SC(s_d3d.width) * uf), ny = -2.0f * jy / ((float)SC(s_d3d.height) * uf);
+        float* vpx = (float*)(dst + 8192);
+        vpx[4] = epi[4] + nx; vpx[5] = epi[5] + ny;
+        return;
+    }
+    e->kind = 0; e->full = (u8)full; e->dr = dr; e->dst = dst; e->vs_idx = vs_idx;
+    e->fr = s_fsr_rec_frame; e->uf = g_up_frac; e->cnt = dr->ib_count ? dr->ib_count : dr->vertex_count;
+    memcpy(e->epi, epi, sizeof e->epi);
+    u8* a = s_mmd_a[b] + e->coff;
+    if (full) memcpy(a, csrc, 512u * 16u);
+    else for (u32 r = 0; r < ve->crun_n; r++) {
+        const size_t n = (size_t)ve->crun[r][1] * 16u;
+        memcpy(a, csrc + (size_t)ve->crun[r][0] * 16u, n); a += n;
+    }
+}
+static void fsr_record_timed(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi);
+/* Render thread, before it replays the batch in draws[] (R1_MM_RENDER_THREAD). */
+static void fsr_mmd_run(const D3D12DrawRecord* draws)
+{
+    if (!s_mmd_e[0]) return;
+    const int b = draws == s_draws_buf[1];
+    const u32 n = s_mmd_n[b];
+    if (!n) return;
+    const u64 t0 = s_wm_on > 0 ? __rdtsc() : 0;
+    static __declspec(align(16)) char cs[512u * 16u];   /* render thread only */
+    u32 nd = 0;
+    for (u32 i = 0; i < n; i++) {
+        const FsrMmd* e = &s_mmd_e[b][i];
+        if (e->kind == 1) { fsr_fm_frame_end(e->fr); continue; }
+        const u8* a = s_mmd_a[b] + e->coff;
+        if (e->full) memcpy(cs, a, sizeof cs);
+        else {
+            const VPVSEntry* ve = &s_d3d.vp_vs[e->vs_idx];
+            for (u32 r = 0; r < ve->crun_n; r++) {
+                const size_t k = (size_t)ve->crun[r][1] * 16u;
+                memcpy(cs + (size_t)ve->crun[r][0] * 16u, a, k); a += k;
+            }
+        }
+        s_mmd_cur = e;
+        fsr_record_timed(e->dr, e->vs_idx, e->dst, cs, e->epi);
+        s_mmd_cur = NULL;
+        nd++;
+    }
+    s_mmd_n[b] = 0; s_mmd_used[b] = 0;
+    _mm_sfence();   /* the jitter rows written into the batch's constant slots */
+    if (t0) { s_wm_rt_mm += __rdtsc() - t0; s_wm_rt_mm_n += nd; }
+    if (s_mmd_over) {
+        static u32 logged = 0;
+        if (s_mmd_over != logged && s_mmd_fail++ < 20) {
+            logged = s_mmd_over;
+            fprintf(stderr, "[FSR] R1_MM_RENDER_THREAD: %u scene draws jittered without motion (deferred list full)%c", s_mmd_over, 10);
+        }
+    }
+}
 static void fsr_record(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi)
 {
     if (!dr) return;
     if (!g_fsr_live) { dr->fsr = 0; dr->fsr_up = 0.0f; return; }
+    const int wm = wm_push(WM_MM);
+    if (mm_rt_on()) mmd_push(dr, vs_idx, dst, csrc, epi);
+    else fsr_record_timed(dr, vs_idx, dst, csrc, epi);
+    wm_pop(wm);
+}
+static void fsr_record_timed(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi)
+{
     const u64 t0 = __rdtsc(), v0 = s_fm_vcyc;
     s_fm_cur = -1;
     fsr_record_impl(dr, vs_idx, dst, csrc, epi);
@@ -1163,17 +1288,20 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
 {
     if (!dr) return;
     dr->fsr = 0; dr->fsr_up = 0.0f;
-    if (!g_fsr_live || !dr->rt_off || dr->rt_off != g_fsr_scene_off) return;
+    /* R1_MM_RENDER_THREAD: a deferred draw passed this check (and took these inputs) when it was recorded */
+    const FsrMmd* const md = s_mmd_cur;
+    if (!md && (!g_fsr_live || !dr->rt_off || dr->rt_off != g_fsr_scene_off)) return;
     if (!fsr_hist_init()) return;
     s_fsr_st_rec++;
-    const u32 fr = s_fsr_rec_frame;
-    const float uf = g_up_frac;   /* one value per draw: jitter scale and viewport agree */
+    const u32 fr = md ? md->fr : s_fsr_rec_frame;
+    const float uf = md ? md->uf : g_up_frac;   /* one value per draw: jitter scale and viewport agree */
+    const u32 dcnt = md ? md->cnt : (dr->ib_count ? dr->ib_count : dr->vertex_count);
     dr->fsr_up = uf; dr->fsr_frame = fr;
     if (fr != s_fsr_tab_frame) {
         /* v184: don't overwrite history the GPU may still read. The previous
          * frame's batch is already with the render thread here, so this only
          * waits for work that is in flight (30 ms cap; off when FSR is idle). */
-        if (s_fsr_disp_frame && GetTickCount64() - s_fsr_disp_ms < 250) {
+        if (!md && s_fsr_disp_frame && GetTickCount64() - s_fsr_disp_ms < 250) {
             const ULONGLONG t0 = GetTickCount64();
             while (fr - s_fsr_disp_frame > FSR_LEAD && GetTickCount64() - t0 < 30) { s_fsr_st_wait++; SwitchToThread(); }
         }
@@ -1199,7 +1327,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
     u64 h = 0x84222325CBF29CE4ull;
     h = fsr_mix(h, (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? s_d3d.vp_vs[vs_idx].hash : 0xFFFFFFFFu);
     h = fsr_mix(h, dr->fp_addr);
-    h = fsr_mix(h, dr->ib_count ? dr->ib_count : dr->vertex_count);
+    h = fsr_mix(h, dcnt);
     h = fsr_mix(h, dr->tex[0].raw);
     h = fsr_mix(h, ((u64)dr->gf << 32) | dr->tex[1].raw);
     fsr_pf(s_fsr_map[s_fsr_map_cur], h); fsr_pf(s_fsr_map[s_fsr_map_cur ^ 1], h);
@@ -1208,7 +1336,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
     u64 hl = 0;
     if (loose) {
         hl = fsr_mix(fsr_mix(fsr_mix(0x51ED270B27C4F3A9ull, (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? s_d3d.vp_vs[vs_idx].hash : 0xFFFFFFFFu),
-                             dr->ib_count ? dr->ib_count : dr->vertex_count), dr->gf) ^ 3u;
+                             dcnt), dr->gf) ^ 3u;
         fsr_pf(s_fsr_lmap[s_fsr_map_cur], hl); fsr_pf(s_fsr_lmap[s_fsr_map_cur ^ 1], hl);
     }
 
@@ -1542,7 +1670,13 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
     FM_PH(FMP_TAIL);
 }
 /* FIFO thread, once per presented frame. */
-static void fsr_record_frame_end(void) { fsr_fm_frame_end(s_fsr_rec_frame); s_fsr_rec_frame++; }
+static void fsr_record_frame_end(void)
+{
+    FsrMmd* e = mm_rt_on() ? mmd_new(0) : NULL;   /* R1_MM_RENDER_THREAD: in order, on the render thread */
+    if (e) { e->kind = 1; e->fr = s_fsr_rec_frame; }
+    else fsr_fm_frame_end(s_fsr_rec_frame);
+    s_fsr_rec_frame++;
+}
 
 /* ======================= render-thread side ============================= */
 static HMODULE s_ffx_dll; static int s_ffx_dll_fail;

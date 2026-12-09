@@ -370,6 +370,36 @@ static int s_ib_joining;   /* this batch continues the previous indexed draw: mu
 #define GF_CB_OFF     8240u               /* vp_gfa[16] after vp_branch */
 static struct ID3D12Resource* s_gf_buf;
 static u8* s_gf_mapped;
+/* R1_VTX_REUSE state (see vtxr_use) */
+#define VTXR_SLOTS 8192u
+typedef struct { u64 gs; u64 apos; u32 len, space, voff, wgen, gen, vol; } VtxrEnt;
+static VtxrEnt s_vtxr[VTXR_SLOTS];
+static u32 s_vtxr_gen = 1, s_vtxr_cap, s_vtxr_half, s_vtxr_off, s_vtxr_full, s_vtxr_min = 16384u;
+static int s_vtxr_pend = -1;   /* half whose last reader batch still needs its fence signalled */
+static u64 s_vtxr_fx[2], s_vtxr_fv;
+static ID3D12Fence* s_vtxr_fence; static HANDLE s_vtxr_ev;
+static u64 s_vtxr_hit, s_vtxr_hitb, s_vtxr_copy, s_vtxr_copyb, s_vtxr_stale, s_vtxr_volc, s_vtxr_nowatch, s_vtxr_sw, s_vtxr_wait;
+static SRWLOCK s_tw_lock = SRWLOCK_INIT;   /* tw_poll: render thread (textures) and FIFO walker (this) */
+static int vtxr_on(void)
+{
+    static int en = -1;
+    if (en < 0) {
+        const char* e = getenv("R1_VTX_REUSE");
+        en = (e && atoi(e) > 0) ? 1 : 0;
+        const char* m = getenv("R1_VTX_REUSE_MIN");
+        if (m && atoi(m) >= 256) s_vtxr_min = (u32)atoi(m);
+    }
+    return en;
+}
+static u64 vtxr_bytes(void)
+{
+    if (!vtxr_on()) return 0;
+    const char* e = getenv("R1_VTX_REUSE_MB");
+    int mb = e ? atoi(e) : 64;
+    if (mb < 8) mb = 8;
+    if (mb > 512) mb = 512;
+    return (u64)mb << 20;
+}
 static u32 s_gf_off;
 static int s_gf_rec;                      /* the record being built uses GF */
 static u32 s_gf_ib_first;
@@ -1221,6 +1251,97 @@ static void rp_report(void)
     s_rp_ext_ok = s_rp_records = s_rp_fin_rec = s_rp_dup_hit = s_rp_dup_miss = s_rp_fpk_hit = s_rp_fpk_miss = 0;
     q0 = qn; c0 = cn;
 }
+/* R1_WALKER_METER=1 (also on with PORT_HITCH_LOG=1; off otherwise): where the
+ * FIFO walker's time goes, per presented frame, every 5 s as
+ *   [walker] ... ms/frame: decode ... + texture binds + draw record + constants + motion match + vertex copy + ...
+ * Exclusive phase accounting on the walker (FIFO) thread only: a phase's time
+ * excludes the phases nested in it (draw record excludes its constants, which
+ * exclude motion matching). "decode" is the rest of a FIFO drain pass (method
+ * decode, state, labels). "outside" is the thread's time out of the drain and
+ * present (the host loop's sleep / vblank pacing). The render thread's
+ * deferred motion matching (R1_MM_RENDER_THREAD) is shown on its own. Off =
+ * one predicted branch per hook. */
+enum { WM_DECODE, WM_TEX, WM_REC, WM_CB, WM_MM, WM_GF, WM_LABEL, WM_PRESENT, WM_FEND, WM_VPDRAIN, WM_RTWAIT,
+       WM_GPUWAIT, WM_N };
+static int s_wm_on = -1;
+static DWORD s_wm_tid;
+static int s_wm_depth;
+static u8 s_wm_stk[32];
+static u64 s_wm_t, s_wm_acc[WM_N], s_wm_cnt[WM_N], s_wm_frames;
+static volatile u64 s_wm_rt_mm, s_wm_rt_mm_n;   /* render thread: deferred motion matching */
+static int wm_init(void)
+{
+    const char* e = getenv("R1_WALKER_METER");
+    const char* h = getenv("PORT_HITCH_LOG");
+    s_wm_on = (e && *e) ? (atoi(e) > 0) : (h && atoi(h) > 0);
+    if (s_wm_on) fprintf(stderr, "[walker] on: FIFO walker time per frame by phase every 5 s%c", 10);
+    return s_wm_on;
+}
+static __forceinline int wm_push(int p)
+{
+    if (s_wm_on <= 0 || !s_wm_depth || s_wm_depth >= 32 || GetCurrentThreadId() != s_wm_tid) return 0;
+    const u64 t = __rdtsc();
+    s_wm_acc[s_wm_stk[s_wm_depth - 1]] += t - s_wm_t; s_wm_t = t;
+    s_wm_stk[s_wm_depth++] = (u8)p; s_wm_cnt[p]++;
+    return 1;
+}
+static __forceinline void wm_pop(int pushed)
+{
+    if (!pushed) return;
+    const u64 t = __rdtsc();
+    s_wm_acc[s_wm_stk[--s_wm_depth]] += t - s_wm_t; s_wm_t = t;
+}
+static void wm_report(void)
+{
+    static double q0 = 0.0; static u64 c0 = 0, f0 = 0, mm0 = 0, mmn0 = 0;
+    static ULONGLONG ms0 = 0;
+    const ULONGLONG ms = GetTickCount64();
+    if (ms0 && ms - ms0 < 5000) return;
+    const double qn = perf_now(); const u64 cn = __rdtsc();
+    const u64 rmm = s_wm_rt_mm, rmmn = s_wm_rt_mm_n;
+    if (ms0) {
+        const double el = qn - q0, tms = el > 0.0 ? (double)(cn - c0) / el / 1e3 : 0.0;
+        const u64 fr = s_wm_frames - f0;
+        if (tms > 0.0 && fr) {
+            const double d = (double)fr;
+            double m[WM_N], busy = 0.0;
+            for (int k = 0; k < WM_N; k++) { m[k] = (double)s_wm_acc[k] / tms / d; busy += m[k]; }
+            fprintf(stderr, "[walker] %.1f s, %llu frames (%.1f fps), %.0f guest draws/frame | ms/frame: busy %.3f = decode %.3f + texture binds %.3f"
+                            " + draw record %.3f + constants %.3f + motion match %.3f + vertex copy %.3f (%.0f records) + label flush %.3f"
+                            " + present %.3f + frame end %.3f + vertex-convert wait %.3f + render-thread wait %.3f + GPU wait %.3f"
+                            " | outside walker %.3f | render-thread motion match %.3f (%.0f draws)%c",
+                    el, (unsigned long long)fr, d / el, (double)s_wm_cnt[WM_REC] / d, busy, m[WM_DECODE], m[WM_TEX],
+                    m[WM_REC], m[WM_CB], m[WM_MM], m[WM_GF], (double)s_wm_cnt[WM_GF] / d, m[WM_LABEL],
+                    m[WM_PRESENT], m[WM_FEND], m[WM_VPDRAIN], m[WM_RTWAIT], m[WM_GPUWAIT],
+                    el * 1e3 / d - busy, (double)(rmm - mm0) / tms / d, (double)(rmmn - mmn0) / d, 10);
+        }
+    }
+    memset(s_wm_acc, 0, sizeof s_wm_acc); memset(s_wm_cnt, 0, sizeof s_wm_cnt);
+    q0 = qn; c0 = cn; f0 = s_wm_frames; mm0 = rmm; mmn0 = rmmn; ms0 = ms;
+}
+/* A top-level walker region (a FIFO drain pass, a present): opens the phase
+ * stack on the walker thread (the first thread to drain). */
+static int wm_region_begin(int p)
+{
+    if (s_wm_on < 0) wm_init();
+    if (s_wm_on <= 0) return 0;
+    if (!s_wm_tid) s_wm_tid = GetCurrentThreadId();
+    if (GetCurrentThreadId() != s_wm_tid) return 0;
+    if (s_wm_depth) return wm_push(p);
+    s_wm_t = __rdtsc(); s_wm_stk[0] = (u8)p; s_wm_depth = 1; s_wm_cnt[p]++;
+    return 2;
+}
+static void wm_region_end(int r)
+{
+    if (r == 1) { wm_pop(1); return; }
+    if (r != 2) return;
+    const u64 t = __rdtsc();
+    s_wm_acc[s_wm_stk[0]] += t - s_wm_t;
+    s_wm_depth = 0;
+    wm_report();
+}
+void rsx_walker_meter_drain_begin(int* tok) { *tok = wm_region_begin(WM_DECODE); }
+void rsx_walker_meter_drain_end(int tok) { wm_region_end(tok); }
 /* Render thread, once per render_frame: every 5 s print and reset. */
 static void mtr_dp_report(double frames);   /* RSX_MT_RECORD counters, after the prepass helpers */
 static void mtrp_dp_report(double frames);  /* RSX_MT_REPLAY counters, before render_frame_impl */
@@ -4415,6 +4536,18 @@ static int init_d3d12(u32 width, u32 height)
           if (en) s_vp_ib_mapped = (u32*)dyn_ring_create((u64)VP_MAX_INDICES * 4 * NPAR, gpu_upload_mode() >= 2, &s_vp_ib); }
         /* Resistance port: GPU vertex fetch raw-data buffer, x2 parity. */
         if (gf_enabled()) {
+          const u64 vx = vtxr_bytes();   /* R1_VTX_REUSE: the persistent region after the halves */
+          if (vx) {
+              s_gf_mapped = (u8*)dyn_ring_create((u64)GF_CAP * NPAR + vx, gpu_upload_mode() >= 2, &s_gf_buf);
+              if (s_gf_mapped && SUCCEEDED(s_d3d.device->lpVtbl->CreateFence(s_d3d.device, 0, D3D12_FENCE_FLAG_NONE,
+                                                                             &IID_ID3D12Fence, (void**)&s_vtxr_fence))) {
+                  s_vtxr_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+                  s_vtxr_cap = (u32)(vx / 2u);
+              }
+              fprintf(stderr, "[GPUFETCH] R1_VTX_REUSE: %s (%u MB region, ranges from %u bytes)%c",
+                      s_vtxr_cap ? "on" : "FAILED, off", (u32)(vx >> 20), s_vtxr_min, 10);
+          }
+          if (!s_gf_mapped)
           s_gf_mapped = (u8*)dyn_ring_create((u64)GF_CAP * NPAR, gpu_upload_mode() >= 2, &s_gf_buf);
           fprintf(stderr, "[GPUFETCH] raw vertex buffer %s (%u MB x2)%c", s_gf_mapped ? "ready" : "FAILED", GF_CAP >> 20, 10); }
 
@@ -5254,7 +5387,7 @@ static int gpu_upload_fit(int want)
     u64 margin = vi.Budget / 4u;
     if (margin < (1536ull << 20)) margin = 1536ull << 20;
     const u64 cb = (u64)(VP_CB_STRIDE + VP_FPCB_STRIDE) * MAX_DRAWS * NPAR;
-    const u64 all = cb + (u64)VP_MAX_INDICES * 4u * NPAR + (gf_enabled() ? (u64)GF_CAP * NPAR : 0u);
+    const u64 all = cb + (u64)VP_MAX_INDICES * 4u * NPAR + (gf_enabled() ? (u64)GF_CAP * NPAR + vtxr_bytes() : 0u);
     if (want >= 2 && all + margin <= avail) return 2;
     if (cb + margin <= avail) return 1;
     return 0;
@@ -5738,13 +5871,111 @@ static int wccopy_cb_on(void)
     return en;
 }
 
+/* R1_VTX_REUSE=1 (test, default 0): GPU-fetch vertex ranges kept across
+ * frames. Every record copied its vertex ranges into this batch's half of the
+ * raw buffer, frame after frame, though most of a level's meshes never change.
+ * A range of at least R1_VTX_REUSE_MIN bytes (default 16384) is now copied
+ * once into a persistent region after the batch halves (R1_VTX_REUSE_MB,
+ * default 64, two halves) and later draws point at that copy -- the draw
+ * table offset is relative to the batch's half, and the region lies past all
+ * of them. Whether the guest bytes changed is answered EXACTLY by the guest
+ * reservation's write watch (tw_poll, as RSX_TEX_WRITEWATCH's texture
+ * checks): the copy is reused only when no page of its range was written
+ * since the poll taken just before it was made; a written range is copied
+ * per batch as before and comes back to the region only once it has stayed
+ * unwritten from one draw of it to the next. Ranges the watch cannot answer
+ * (no watch, an unmapped or split local range) take the old path. The region
+ * is append-only; when a half fills, the next batch hand-off moves to the
+ * other half once the GPU has passed the last batch that read it (own fence,
+ * normally long done) and forgets every entry. */
+static u32 tw_poll(u32 off, u32 nb);
+/* The range's draw-table offset (relative to this batch's half), or 0 = take the old path. */
+static int vtxr_use(u64 gs, u32 len, u32 space, u32 voff, u32* rel)
+{
+    extern uint8_t* vm_base;
+    u64 kh = (gs * 0x9E3779B97F4A7C15ull) ^ ((u64)len * 0xC2B2AE3D27D4EB4Full) ^ space;
+    kh ^= kh >> 29;
+    VtxrEnt* e = NULL; VtxrEnt* fr = NULL;
+    for (u32 n = 0, i = (u32)kh & (VTXR_SLOTS - 1u); n < 8; n++, i = (i + 1u) & (VTXR_SLOTS - 1u)) {
+        VtxrEnt* q = &s_vtxr[i];
+        if (q->gen != s_vtxr_gen) { if (!fr) fr = q; continue; }
+        if (q->gs == gs && q->len == len && q->space == space && q->voff == voff) { e = q; break; }
+    }
+    const u32 w = tw_poll(voff, len);
+    if (!w) { s_vtxr_nowatch++; return 0; }
+    if (e && !e->vol && w <= e->wgen) {
+        *rel = (u32)(e->apos - (u64)T_PARITY * GF_CAP);
+        s_vtxr_hit++; s_vtxr_hitb += len;
+        return 1;
+    }
+    if (!e) {   /* new: watched from now; copied into the region once it holds still */
+        e = fr ? fr : &s_vtxr[(u32)kh & (VTXR_SLOTS - 1u)];
+        e->gs = gs; e->len = len; e->space = space; e->voff = voff; e->gen = s_vtxr_gen;
+        e->vol = 1; e->wgen = w; e->apos = 0;
+        return 0;
+    }
+    if (w > e->wgen) {   /* written since: copy per batch as before */
+        if (!e->vol) s_vtxr_stale++;
+        e->vol = 1; e->wgen = w; s_vtxr_volc++;
+        return 0;
+    }
+    /* unwritten since the last poll: (re)copy into the region */
+    const u32 d = (s_vtxr_off + 15u) & ~15u;
+    if ((u64)d + len + 16u > s_vtxr_cap) { s_vtxr_full = 1; return 0; }
+    const u64 apos = (u64)GF_CAP * NPAR + (u64)s_vtxr_half * s_vtxr_cap + d;
+    gf_copy_out(s_gf_mapped + apos, vm_base + voff, len);
+    memset(s_gf_mapped + apos + len, 0, 16);
+    s_vtxr_off = d + len + 16u;
+    e->apos = apos; e->wgen = w; e->vol = 0;
+    s_vtxr_copy++; s_vtxr_copyb += len;
+    *rel = (u32)(apos - (u64)T_PARITY * GF_CAP);
+    return 1;
+}
+static void vtxr_fence_wait(u64 v)
+{
+    if (!v || !s_vtxr_fence || s_vtxr_fence->lpVtbl->GetCompletedValue(s_vtxr_fence) >= v) return;
+    s_vtxr_wait++;
+    while (s_vtxr_fence->lpVtbl->GetCompletedValue(s_vtxr_fence) < v) {
+        if (!s_vtxr_ev || FAILED(s_vtxr_fence->lpVtbl->SetEventOnCompletion(s_vtxr_fence, v, s_vtxr_ev))) { Sleep(1); continue; }
+        WaitForSingleObject(s_vtxr_ev, 100);
+    }
+}
+/* FIFO walker, at a batch hand-off; every earlier batch has been submitted. */
+static void vtxr_handoff(void)
+{
+    if (!s_vtxr_cap) return;
+    if (s_vtxr_pend >= 0) {   /* the batches that read the half we left are all submitted now */
+        s_vtxr_fx[s_vtxr_pend] = ++s_vtxr_fv;
+        s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_vtxr_fence, s_vtxr_fv);
+        s_vtxr_pend = -1;
+    }
+    if (s_vtxr_full) {
+        s_vtxr_full = 0;
+        const u32 to = s_vtxr_half ^ 1u;
+        vtxr_fence_wait(s_vtxr_fx[to]);
+        s_vtxr_pend = (int)s_vtxr_half;   /* this batch reads it too: signalled at the next hand-off */
+        s_vtxr_half = to; s_vtxr_off = 0; s_vtxr_gen++; s_vtxr_sw++;
+    }
+    static ULONGLONG ms0 = 0; const ULONGLONG ms = GetTickCount64();
+    if (!ms0) ms0 = ms;
+    if (ms - ms0 >= 10000) { ms0 = ms;
+        fprintf(stderr, "[GPUFETCH] R1_VTX_REUSE: %llu ranges reused (%llu MB), %llu copied into the region (%llu MB), %llu went stale,"
+                        " %llu volatile copies, %llu unwatchable, %llu half switches (%llu GPU waits), half %u at %u of %u MB%c",
+                (unsigned long long)s_vtxr_hit, (unsigned long long)(s_vtxr_hitb >> 20), (unsigned long long)s_vtxr_copy,
+                (unsigned long long)(s_vtxr_copyb >> 20), (unsigned long long)s_vtxr_stale, (unsigned long long)s_vtxr_volc,
+                (unsigned long long)s_vtxr_nowatch, (unsigned long long)s_vtxr_sw, (unsigned long long)s_vtxr_wait,
+                s_vtxr_half, s_vtxr_off >> 20, s_vtxr_cap >> 20, 10); }
+}
+
 /* Close the open record: copy its vertex ranges and write its attribute table. */
 static void gf_finalize_impl(u64 rp_t);
 static void gf_finalize(void)
 {
     if (!s_gfp.active) return;
     const u64 rt = RP_T0();
+    const int wm = wm_push(WM_GF);
     gf_finalize_impl(rt);
+    wm_pop(wm);
     if (rt) { RP_ADD(RP_FIN, rt); s_rp_fin_rec++; }
 }
 static void gf_finalize_impl(u64 rp_t)
@@ -5789,6 +6020,18 @@ static void gf_finalize_impl(u64 rp_t)
         if (gsp[g] < 0) continue;
         u32 d = (s_gf_off + 15u) & ~15u;
         const u64 len = ge[g] - gs[g];
+        if (s_vtxr_cap && len >= s_vtxr_min && len < s_vtxr_cap / 4u) {   /* R1_VTX_REUSE */
+            u32 vo = 0xFFFFFFFFu;
+            if (gsp[g] == 1) vo = cellGcmResolveLocated(1, (u32)gs[g]);
+            else if ((gs[g] >> 20) == ((ge[g] - 1u) >> 20)) {
+                const u32 r = cellGcmResolveLocated(0, (u32)(gs[g] & ~0xFFFFFull));
+                if (r != 0xFFFFFFFFu) vo = r + (u32)(gs[g] & 0xFFFFFu);
+            }
+            u32 rel;
+            if (vo != 0xFFFFFFFFu && (u64)vo + len <= 0x100000000ull && vtxr_use(gs[g], (u32)len, (u32)gsp[g], vo, &rel)) {
+                dst[g] = rel; RP_CNT(s_rp_dup_hit); continue;
+            }
+        }
         /* v190: one contiguous host source -> dedup / streaming copy */
         const u8* src = NULL;
         if (dd) {
@@ -8941,7 +9184,16 @@ static void** s_tw_pages;
 static size_t s_tw_cap;
 /* Highest page generation of [off, off + nb) after taking in its pending
  * writes; 0 = this range cannot be watched (caller hashes). */
+static u32 tw_poll_body(u32 off, u32 nb);
 static u32 tw_poll(u32 off, u32 nb)
+{
+    if (!vtxr_on()) return tw_poll_body(off, nb);
+    AcquireSRWLockExclusive(&s_tw_lock);   /* R1_VTX_REUSE: the walker polls too */
+    const u32 r = tw_poll_body(off, nb);
+    ReleaseSRWLockExclusive(&s_tw_lock);
+    return r;
+}
+static u32 tw_poll_body(u32 off, u32 nb)
 {
 #ifdef _WIN32
     extern uint8_t* vm_base;
@@ -10686,7 +10938,9 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
     const u64 t = DP_T0();
     if (dr) ((D3D12DrawRecord*)dr)->hb_n = 0;
     const u64 rt = RP_T0();
+    const int wm = wm_push(WM_CB);
     vp_record_cb_impl(slot, vs_idx, dr);
+    wm_pop(wm);
     RP_ADD(RP_CB, rt);
     DP_ADD(DP_REC_CB, t);
 }
@@ -15891,6 +16145,7 @@ static DWORD WINAPI rt_main(LPVOID p)
         T_DRAWS = s_rt_job.draws; T_DRAWCNT = s_rt_job.count; T_PARITY = s_rt_job.parity;
         s_present_this_frame = s_rt_job.present; s_in_midflush = s_rt_job.midflush;
         s_batch_cont = s_rt_job.cont;
+        fsr_mmd_run(T_DRAWS);   /* R1_MM_RENDER_THREAD: the batch's deferred motion matching */
         render_frame_impl();
         InterlockedExchange(&s_rt_busy, 0);
         SetEvent(s_rt_done);
@@ -15911,7 +16166,15 @@ static void rt_wait_idle(void)
         } else WaitForSingleObject(s_rt_done, 2);
     }
 }
+static void render_frame_body(void);
 static void render_frame(void)
+{
+    if (s_wm_on > 0 && !t_render_thread && s_present_this_frame && !s_in_midflush) s_wm_frames++;   /* R1_WALKER_METER */
+    const int wm = wm_push(WM_FEND);
+    render_frame_body();
+    wm_pop(wm);
+}
+static void render_frame_body(void)
 {
     /* v165b: FSR jitter phase / history frame advances once per presented frame
      * (d3d12_present is not the only path that presents a frame). */
@@ -15922,15 +16185,21 @@ static void render_frame(void)
                              * the batch is handed on and submitted */
                             if (rsx_nh_wccopy_on()) rsx_nh_wc_fence();
                             if (!s_rsx_fifo_tid) s_rsx_fifo_tid = GetCurrentThreadId(); }
-    if (!rsx_async() || t_render_thread) { if (!t_render_thread) gbc_handoff(T_DRAWS, T_DRAWCNT); render_frame_impl(); return; }
+    if (!rsx_async() || t_render_thread) { if (!t_render_thread) gbc_handoff(T_DRAWS, T_DRAWCNT); render_frame_impl();
+                                           if (!t_render_thread) vtxr_handoff();   /* R1_VTX_REUSE */
+                                           return; }
     if (!s_rt_go) {
         s_rt_go = CreateEventA(NULL, FALSE, FALSE, NULL);
         s_rt_done = CreateEventA(NULL, FALSE, FALSE, NULL);
         CreateThread(NULL, 4u << 20, rt_main, NULL, 0, NULL);
         fprintf(stderr, "[RSX_ASYNC] render thread started%c", 10);
     }
-    vp_async_drain();          /* this batch's vertex conversions are all in */
-    rt_wait_idle();            /* previous batch recorded and submitted */
+    { const int wm = wm_push(WM_VPDRAIN);
+      vp_async_drain();          /* this batch's vertex conversions are all in */
+      wm_pop(wm); }
+    { const int wm = wm_push(WM_RTWAIT);
+      rt_wait_idle();            /* previous batch recorded and submitted */
+      wm_pop(wm); }
     gbc_handoff(T_DRAWS, T_DRAWCNT);   /* R1_RT_BLIT_SAFE: render thread idle */
     s_rt_job.draws = T_DRAWS; s_rt_job.count = T_DRAWCNT; s_rt_job.parity = T_PARITY;
     s_rt_job.present = s_present_this_frame; s_rt_job.midflush = s_in_midflush;
@@ -15940,7 +16209,9 @@ static void render_frame(void)
      * GPU is done with it. */
     { const u32 prev = s_submit_no;   /* v181: that half's last user is batch prev-(NPAR-2) */
       if (prev > (u32)(NPAR - 2)) { const u32 b = prev - (u32)(NPAR - 2);
-          const u64 v = s_batch_fence[b & 7]; if (v) fence_wait(v, "rsx_async"); } }
+          const u64 v = s_batch_fence[b & 7];
+          if (v) { const int wm = wm_push(WM_GPUWAIT); fence_wait(v, "rsx_async"); wm_pop(wm); } } }
+    vtxr_handoff();   /* R1_VTX_REUSE: render thread idle, every earlier batch submitted */
     InterlockedExchange(&s_rt_busy, 1);
     SetEvent(s_rt_go);
     /* Producer side starts the next batch in the other buffers. */
@@ -15994,10 +16265,25 @@ static int blink_dbg(void)
     return v;
 }
 
+/* Does the batch hold a non-clear draw to a display buffer (rt_off 0)? Asked on every flip / display clear.
+ * R1 records ~3k scene draws into an offscreen surface before its composite and HUD reach the display, so a
+ * forward scan touched every record; any-match is order-free, so scanning from the end gives the same answer
+ * after a few records. RSX_DISP_SCAN_REV=0 = the forward scan. */
+static int batch_has_display(void)
+{
+    static int rev = -1;
+    if (rev < 0) { const char* e = getenv("RSX_DISP_SCAN_REV"); rev = e ? atoi(e) : 1; }
+    const u32 n = T_DRAWCNT < MAX_DRAWS ? T_DRAWCNT : MAX_DRAWS;
+    if (rev) { for (u32 i = n; i-- > 0;) if (!T_DRAWS[i].is_clear && T_DRAWS[i].rt_off == 0) return 1; }
+    else     { for (u32 i = 0; i < n; i++) if (!T_DRAWS[i].is_clear && T_DRAWS[i].rt_off == 0) return 1; }
+    return 0;
+}
+
 static void d3d12_present(void* ud, u32 buffer_id)
 {
     (void)ud;
     (void)buffer_id;
+    const int wmr = wm_region_begin(WM_PRESENT);   /* R1_WALKER_METER */
 
     if (blink_dbg())
         printf("[PRESENT] draws=%u clears_since_last=%u\n",
@@ -16010,12 +16296,7 @@ static void d3d12_present(void* ud, u32 buffer_id)
      * it would strobe the bare backbuffer clear. Keep accumulating -- the
      * composite draw that targets the display presents the whole chain, in
      * order, in one command list. Empty batches still present (boot/idle). */
-    int flip_has_display = (T_DRAWCNT == 0);
-    for (u32 _i = 0; _i < T_DRAWCNT && _i < MAX_DRAWS; _i++)
-        if (!T_DRAWS[_i].is_clear && T_DRAWS[_i].rt_off == 0) {
-            flip_has_display = 1;
-            break;
-        }
+    int flip_has_display = (T_DRAWCNT == 0) || batch_has_display();
 
     if (s_d3d.initialized && flip_has_display) {
         InterlockedIncrement(&s_rfr[RFR_PRESENT]);
@@ -16029,6 +16310,7 @@ static void d3d12_present(void* ud, u32 buffer_id)
         s_d3d.last_fps_time = now;
         s_d3d.frame_count = 0;
     }
+    wm_region_end(wmr);
 }
 
 static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
@@ -16098,12 +16380,7 @@ static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
      * batch that actually contains DISPLAY draws is a completed frame: a
      * batch of offscreen pass work (render-to-texture) must keep accumulating
      * until its composite draw arrives, or the screen strobes intermediates. */
-    int have_display_draws = 0;
-    for (u32 i = 0; i < T_DRAWCNT && i < MAX_DRAWS; i++)
-        if (!T_DRAWS[i].is_clear && T_DRAWS[i].rt_off == 0) {
-            have_display_draws = 1;
-            break;
-        }
+    const int have_display_draws = batch_has_display();
     if (!have_display_draws)
         return;   /* keep accumulating the in-progress frame */
 
@@ -16539,8 +16816,10 @@ void rsx_backend_flush_reads(void)
     static int en = -1;
     if (en < 0) { const char* e = getenv("RSX_LABEL_FLUSH"); en = e ? atoi(e) : 1; }
     if (!en || t_render_thread) return;
+    const int wm = wm_push(WM_LABEL);
     gf_finalize();
-    vp_async_drain();
+    { const int w2 = wm_push(WM_VPDRAIN); vp_async_drain(); wm_pop(w2); }
+    wm_pop(wm);
 }
 static int vp_async_try(const rsx_state* st, const u32* uniq, u32 n, u32 lo, VPSlot* out)
 {
@@ -18067,7 +18346,9 @@ static void dp_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
 {
     const u64 t = DP_T0();
     const u64 rt = RP_T0();
+    const int wm = wm_push(WM_REC);
     d3d12_draw_arrays(ud, primitive, first, count);
+    wm_pop(wm);
     if (rt) { RP_ADD(RP_ARR, rt); rp_tick(); }
     if (s_dp_on > 0) { s_dp[DP_REC] += __rdtsc() - t; s_dp_guest_draws++; }
 }
@@ -18075,7 +18356,9 @@ static void dp_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
 {
     const u64 t = DP_T0();
     const u64 rt = RP_T0();
+    const int wm = wm_push(WM_REC);
     d3d12_draw_indexed(ud, primitive, first, count);
+    wm_pop(wm);
     if (rt) { RP_ADD(RP_IDX, rt); rp_tick(); }
     if (s_dp_on > 0) { s_dp[DP_REC] += __rdtsc() - t; s_dp_guest_draws++; }
 }
@@ -18083,7 +18366,9 @@ static void dp_bind_texture(void* ud, u32 unit, const rsx_texture_state* tex)
 {
     const u64 t = DP_T0();
     const u64 rt = RP_T0();
+    const int wm = wm_push(WM_TEX);
     d3d12_bind_texture(ud, unit, tex);
+    wm_pop(wm);
     RP_ADD(RP_TEX, rt);
     if (s_dp_on > 0) { s_dp[DP_BIND] += __rdtsc() - t; s_dp_binds++; }
 }
@@ -18500,9 +18785,7 @@ void rsx_d3d12_backend_present(void)
     if (s_clear_presents > 0) {
         static int nc = -1;
         if (nc < 0) { const char* e = getenv("PRESENT_NOCLEAR"); nc = e ? atoi(e) : 1; }
-        int display = 0;
-        for (u32 _i = 0; _i < T_DRAWCNT && _i < MAX_DRAWS; _i++)
-            if (!T_DRAWS[_i].is_clear && T_DRAWS[_i].rt_off == 0) { display = 1; break; }
+        const int display = batch_has_display();
         if (!(nc && clears_this_flip == 0 && display))
             return;
         { static int _n = 0;
@@ -18517,12 +18800,7 @@ void rsx_d3d12_backend_present(void)
      * empty present is a flip/drain race and wipes the screen for a frame
      * (wave: black flashes and layout flicker between frames). */
     static int s_seen_content = 0;
-    int has_display = (T_DRAWCNT == 0 && !s_seen_content);
-    for (u32 _i = 0; _i < T_DRAWCNT && _i < MAX_DRAWS; _i++)
-        if (!T_DRAWS[_i].is_clear && T_DRAWS[_i].rt_off == 0) {
-            has_display = 1;
-            break;
-        }
+    int has_display = (T_DRAWCNT == 0 && !s_seen_content) || batch_has_display();
     /* The guest-framebuffer present needs the pass to run at all. */
     { static int gfb = -1;
       if (gfb < 0) { const char* e = getenv("GCM_GUEST_FB"); gfb = e ? 1 : 0; }
