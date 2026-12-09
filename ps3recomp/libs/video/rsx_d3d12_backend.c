@@ -2035,7 +2035,13 @@ static HWND create_window(u32 width, u32 height, const char* title)
     }
 
     /* Keep the display awake (see rsx_null_backend.c). */
-    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    /* PORT_KEEP_AWAKE (default on; 0 = off): no system sleep or screen blanking while the game runs. The request
+     * belongs to this thread; the backend shutdown and the end of the process drop it. */
+    {
+        const char* ka = getenv("PORT_KEEP_AWAKE");
+        if (!(ka && ka[0] == '0'))
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
     HWND hw = CreateWindowExA(
         0, "ps3recomp_d3d12",
         title ? title : "ps3recomp (D3D12)",
@@ -18348,6 +18354,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
 
 void rsx_d3d12_backend_shutdown(void)
 {
+    SetThreadExecutionState(ES_CONTINUOUS); /* PORT_KEEP_AWAKE: drop the keep-awake request */
     if (!s_d3d.initialized) return;
 
     wait_for_gpu();

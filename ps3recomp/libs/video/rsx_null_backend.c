@@ -17,6 +17,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <stdlib.h>
 extern volatile int g_port_user_quit;   /* sysPrxForUser.c: the player closed the window, not a guest exit */
 
 /* ---------------------------------------------------------------------------
@@ -274,7 +275,13 @@ int rsx_null_backend_init(u32 width, u32 height, const char* title)
      * vsync'd Present crawls (~4 fps); guest frames stretch to 250 ms and GH3's
      * Havok step takes huge timesteps, which is how an unattended run stalled
      * in the intro movie while an attended one did not. */
-    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    /* PORT_KEEP_AWAKE (default on; 0 = off): no system sleep or screen blanking while the game runs. The request
+     * belongs to this thread; the backend shutdown and the end of the process drop it. */
+    {
+        const char* ka = getenv("PORT_KEEP_AWAKE");
+        if (!(ka && ka[0] == '0'))
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
 
     /* Register as the active RSX backend */
     rsx_set_backend(&s_null_backend);
@@ -285,6 +292,7 @@ int rsx_null_backend_init(u32 width, u32 height, const char* title)
 
 void rsx_null_backend_shutdown(void)
 {
+    SetThreadExecutionState(ES_CONTINUOUS); /* PORT_KEEP_AWAKE: drop the keep-awake request */
     if (s_state.hwnd) {
         ReleaseDC(s_state.hwnd, s_state.hdc);
         DestroyWindow(s_state.hwnd);

@@ -246,6 +246,9 @@ static void lx_register()
            "Performance fix. While the main game thread waits for an SPU job it pauses the CPU briefly on each check "
            "instead of spinning flat out, leaving room for the threads that do the work. Off: the old flat-out wait.",
            "PORT_SPIN_RELAX", { {"On", "4"}, {"Off", "0"} });
+    lx_add(6, "t_keepawake", "Keep the PC awake while playing",
+           "Windows is told the game is in use, so the PC does not go to sleep and the screen does not turn off during cutscenes or while playing with a controller only. Cleared when the game closes. Off: Windows' own sleep and screen timers apply while the game runs.",
+           "PORT_KEEP_AWAKE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_shadowtaps", "Shadow flicker fix",
            "Shadow edges read only inside their own shadow map, with the game's own edge rule. Fixes shadows that "
            "flickered or flashed at their edges from frame to frame. Off: the old behaviour (flicker can come back).",
