@@ -720,9 +720,18 @@ static __declspec(thread) pso_memo_t s_psomemo;
 /* Compiled pixel-shader blobs, keyed on what the HLSL text depends on. A new
  * pipeline for a known program (different blend/target/VS) reuses the blob
  * instead of decompiling and running D3DCompile again. */
-typedef struct { u32 uhash, exp32, unorm, cube, used; ID3DBlob* blob; volatile LONG pending; } FPBlobEntry;
+typedef struct { u32 uhash, exp32, unorm, cube, used; ID3DBlob* blob; volatile LONG pending;
+                 char* mrt_src; } FPBlobEntry;   /* mrt_src: the compiled text, kept for R1_MV_MRT only */
 #define FP_BLOB_CACHE 4096
 static FPBlobEntry s_fp_blob[FP_BLOB_CACHE];
+/* R1_MV_MRT (default 0): motion vectors from the scene pass (rsx_mv_mrt.inc). 2 = diff mode. */
+static int mrt_env(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("R1_MV_MRT"); v = (e && *e) ? atoi(e) : 0; if (v < 0 || v > 2) v = 0; }
+    return v;
+}
+static int s_mrt_p_b3 = -1, s_mrt_p_b4 = -1;   /* R1_MV_MRT: its root parameters in vp_root_sig */
 static u32 fp_blob_slot(u32 uh, u32 e, u32 un, u32 cu) {
     u32 h = uh * 0x9E3779B1u ^ (e * 0x85EBCA77u) ^ (un * 0xC2B2AE3Du) ^ (cu * 0x27D4EB2Fu);
     return (h ^ (h >> 15)) & (FP_BLOB_CACHE - 1); }
@@ -4209,7 +4218,7 @@ static int init_d3d12(u32 width, u32 height)
         srv_range.BaseShaderRegister = 0;
         srv_range.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
-        D3D12_ROOT_PARAMETER rp[5] = {0};
+        D3D12_ROOT_PARAMETER rp[7] = {0};
         rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   /* b0 = vp_c bank */
         rp[0].Descriptor.ShaderRegister = 0;
         rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
@@ -4329,6 +4338,18 @@ static int init_d3d12(u32 width, u32 height)
             }
         }
         rd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+        /* R1_MV_MRT: the scene pass's MRT variants also read the previous frame's
+         * transform (b3, VS) and the motion constants (b4, VS + PS). */
+        if (mrt_env()) {
+            s_mrt_p_b3 = (int)rd.NumParameters; s_mrt_p_b4 = s_mrt_p_b3 + 1;
+            rp[s_mrt_p_b3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+            rp[s_mrt_p_b3].Descriptor.ShaderRegister = 3;
+            rp[s_mrt_p_b3].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+            rp[s_mrt_p_b4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            rp[s_mrt_p_b4].Constants.ShaderRegister = 4; rp[s_mrt_p_b4].Constants.Num32BitValues = 4;
+            rp[s_mrt_p_b4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            rd.NumParameters += 2;
+        }
 
         ID3DBlob* sig = NULL; ID3DBlob* err = NULL;
         hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err);
@@ -4336,10 +4357,12 @@ static int init_d3d12(u32 width, u32 height)
             s_d3d.device->lpVtbl->CreateRootSignature(s_d3d.device, 0,
                 sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig),
                 &IID_ID3D12RootSignature, (void**)&s_d3d.vp_root_sig);
-            if (s_gsamp_heap && s_d3d.vp_root_sig)
+            const int rtag = s_gsamp_heap || mrt_env();   /* R1_MV_MRT: its root parameters change the pipelines' names */
+            if (rtag && s_d3d.vp_root_sig)
                 rsx_pso_cache_root_content(sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig));
             sig->lpVtbl->Release(sig);
-            if (s_gsamp_heap && s_d3d.vp_root_sig) rsx_pso_cache_root_tag(s_d3d.vp_root_sig, 0x6A5A0001u);
+            if (rtag && s_d3d.vp_root_sig)
+                rsx_pso_cache_root_tag(s_d3d.vp_root_sig, !mrt_env() ? 0x6A5A0001u : s_gsamp_heap ? 0x6A5A0011u : 0x6A5A0013u);
         } else if (err) { printf("[D3D12] VP root sig: %s\n", (const char*)err->lpVtbl->GetBufferPointer(err)); err->lpVtbl->Release(err); }
 
         /* raw float4 vertex buffer + constant bank (both UPLOAD, persistently mapped) */
@@ -8071,6 +8094,8 @@ static int psoa_claim(const PsoRec* r, ID3DBlob* vs, ID3DBlob* ps, u32 fp, ID3D1
     if (res == 1) InterlockedIncrement(&s_psoa_skip);
     return res;
 }
+static void mrt_register(ID3D12PipelineState* pso, const PsoRec* rec, int vs_idx, u32 vs_hash, u32 be,
+                         u32 uhash, u32 exp32, u32 unorm, u32 cube);   /* R1_MV_MRT (rsx_mv_mrt.inc) */
 static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, int nrt,
                                           DXGI_FORMAT rtfmt, int exp32, u32 cmask, u32 cull,
                                           u32 cube_mask)
@@ -8238,6 +8263,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     _be->unorm = s_fp_unnorm_key; _be->cube = cube_mask;
     _be->pending = 0;
     if (_be->blob) { _be->blob->lpVtbl->Release(_be->blob); _be->blob = NULL; }
+    free(_be->mrt_src); _be->mrt_src = NULL;
     ReleaseSRWLockExclusive(&s_vs_lock);
     s_perf_fp_compiles++;
     /* The third parameter is the SET_SHADER_CONTROL word; its 0x40 bit picks
@@ -8551,6 +8577,12 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     { static int fs = -1; if (fs < 0) fs = getenv("FP_SAVE") ? 1 : 0;
       if (fs) { char fn[64]; snprintf(fn, sizeof fn, "logs/fp_%08X_%08X.hlsl", fp_addr, uhash);
                 FILE* f = fopen(fn, "w"); if (f) { fputs(hlsl, f); fclose(f); } } }
+    if (mrt_env()) {   /* R1_MV_MRT: the scene pass's MRT variant is built from this exact text */
+        char* t = _strdup(hlsl);
+        AcquireSRWLockExclusive(&s_vs_lock);
+        free(_be->mrt_src); _be->mrt_src = t;
+        ReleaseSRWLockExclusive(&s_vs_lock);
+    }
     /* Resistance port: a program not in shadercache\ compiles on a worker
      * (see vsj_worker); its draws are skipped until it lands. */
     if (vs_async()) {
@@ -8691,6 +8723,8 @@ have_ps:;
 
     /* insert. Full: keep this PSO alive until the batch is done and flush the
      * whole table at the next batch boundary (fp_cache_flush). */
+    if (pso && mrt_env())   /* R1_MV_MRT: what its scene-pass MRT variant is built from */
+        mrt_register(pso, &rec, vs_idx, vs_hash, (u32)(_be - s_fp_blob), uhash, (u32)exp32, s_fp_unnorm_key, cube_mask);
     if (s_d3d.vp_fp_n >= VP_FP_CACHE) {
         if (pso && s_fp_grave_n < 256) s_fp_grave[s_fp_grave_n++] = pso;
         s_fp_flush_pending = 1;
@@ -12941,8 +12975,10 @@ static int fpkill_match(u32 fp)
     return s_fpkill_inv ? !hit : hit;
 }
 
+static void mrt_flush(void);   /* R1_MV_MRT (rsx_mv_mrt.inc) */
 static void fp_cache_flush(void)
 {
+    mrt_flush();   /* its pipelines are keyed by the ones released here */
     for (int i = 0; i < s_d3d.vp_fp_n; i++)
         if (s_d3d.vp_fp[i].pso) s_d3d.vp_fp[i].pso->lpVtbl->Release(s_d3d.vp_fp[i].pso);
     for (int i = 0; i < s_fp_grave_n; i++) s_fp_grave[i]->lpVtbl->Release(s_fp_grave[i]);
@@ -13094,6 +13130,7 @@ static int cp_on(void)
     return on;
 }
 #include "rsx_fsr.inc"   /* v165: AMD FSR 3.1 */
+#include "rsx_mv_mrt.inc"   /* R1_MV_MRT: motion vectors from the scene pass */
 #include "rsx_fsr3fg.inc"   /* AMD FSR 3 frame generation (fallback for DLSS-G) */
 #include "rsx_dlssg_hud.inc"   /* DLSS-G HUD split (draw-loop classifier) */
 #include "rsx_ssao.inc"   /* RSX_SSAO: ambient occlusion on the scene before the post chain / upscaler */
@@ -13291,6 +13328,7 @@ static int mtrp_clean(const D3D12DrawRecord* dr, int cur_rt, const int* cur_m, u
                       D3D12_CPU_DESCRIPTOR_HANDLE cur_dsv, int seen_small_vp, int captured)
 {
     if (dr->is_blit || dr->is_clear) return 0;
+    if (mrt_env() && (dr->fsr == 1 || s_mrt_om)) return 0;   /* R1_MV_MRT binds its targets / constants directly */
     if (seen_small_vp && !captured && !(dr->vp_w && dr->vp_w < s_d3d.width) &&
         dr->vp_w == s_d3d.width && dr->rt_off == 0) return 0;
     if (s_disp_sampled && disp_tex_on() &&
@@ -14822,7 +14860,8 @@ static void render_frame_impl(void)
                 if (fsr_mode() && !dr->is_clear) {   /* v165 FSR bookkeeping */
                     if (want >= 0 && s_d3d.off_rt[want].w == s_d3d.width && s_d3d.off_rt[want].h == s_d3d.height)
                         s_fsr_cnt[want]++;
-                    if (dr->fsr == 1 && want >= 0) { fsr_note_scene_draw(dr, want); if (mv_seg < 0) mv_seg = (int)d; }
+                    if (dr->fsr == 1 && want >= 0) { fsr_note_scene_draw(dr, want);
+                        if (mv_seg < 0) { mv_seg = (int)d; if (mrt_env()) mrt_seg_begin(d, want, wantm, want_zoff); } }
                     fx_scale_note(dr, want);
                 }
                 if (dr->is_clear) {
@@ -14933,7 +14972,7 @@ static void render_frame_impl(void)
                   if (fs < 0) { const char* e = getenv("RSX_FAILSKIP"); fs = e ? atoi(e) : 1; }
                   if (fs && dr->fp_addr && !dpso) { s_cp_acc.sk_nopso++; if (dr->cull & 0x200u) s_cp_acc.sk_nopso3d++; continue; } }
                 { ID3D12PipelineState* np = dpso ? dpso : vpso;
-                  if (np != f_pso) { mtrp_pso(np); f_pso = np; }
+                  if (np != f_pso && !mrt_bound_as(np, f_pso)) { mtrp_pso(np); f_pso = np; }
                   else if (s_dp_on > 0) s_dp_filt_pso++; }
                 if (_p2) { const u64 t = __rdtsc(); s_rp_cyc[1] += t - _cA; if (s_dp_on > 0) s_dp[DP_RP_PSO] += t - _cA; _cA = t; }
                 /* Per-draw viewport: the guest rect when sane, else the
@@ -15115,6 +15154,11 @@ static void render_frame_impl(void)
                         s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &hv);
                         f_vp_ok = 0;   /* the next draw sets its own viewport and scissor again */
                     }
+                }
+                if (mrt_env() && (s_mrt_live || s_mrt_om)) {   /* R1_MV_MRT: this draw writes its motion too */
+                    ID3D12PipelineState* np = dpso ? dpso : vpso;
+                    ID3D12PipelineState* bp = mrt_draw(dr, d, np, f_vp_ok ? &f_vp : NULL, &f_sc, &rpb, cur_dsv);
+                    if (bp != f_pso) { mtrp_pso(bp); f_pso = bp; }
                 }
                 fg_hud_draw(dr, cur_rt, cur_m, f_pso, rtv_handle, cur_dsv, fi);   /* DLSS-G HUD split */
                 if (cur_rt < 0 && !cur_dsv.ptr) om_ok = 0;   /* fg_hud_draw may rebind it without depth */

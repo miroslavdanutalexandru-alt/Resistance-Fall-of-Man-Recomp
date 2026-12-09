@@ -496,6 +496,13 @@ static void lx_register()
            "which picked too sharp a detail level along each fold line (a thin shimmering seam on distant mirrored "
            "surfaces). Off: old behaviour.",
            "RSX_MIRROR_HW", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_mvmrt", "Motion vectors from the scene pass (MRT)",
+           "Speed-up for FSR / DLSS / XeSS, off by default until tested. The upscalers need to know how each pixel "
+           "moved. The port works that out by drawing the 3D scene a second time; with this on, most objects write "
+           "it while they are drawn the first time, and only the rest are drawn again (10-25% of the scene's "
+           "graphics time at 4K). Objects that cannot be handled exactly this way still use the second pass. "
+           "Off: always draw the scene a second time (old). Compare: both, and log how many pixels differ.",
+           "R1_MV_MRT", { {"Off", "0"}, {"On", "1"}, {"Compare", "2"} });
     lx_add(6, "t_cubeface", "Accurate cube map faces",
            "Accuracy fix. The six faces of a cube map (reflections, sky boxes) are read from where the PS3 GPU "
            "stores them, as in RPCS3. Before, faces 2 to 6 of the larger compressed kind were read from the wrong "
