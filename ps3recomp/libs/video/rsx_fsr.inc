@@ -2831,30 +2831,116 @@ static void fsr_vmk_pass(const u32* vl, u32 nvl, D3D12_CPU_DESCRIPTOR_HANDLE dsv
     }
 }
 
-/* Re-run draws [d0, d1) of the current batch that belong to the jittered
- * scene, into the motion / depth targets, against the scene's depth. The
- * caller's OM bindings are clobbered; the graphics root signature and the
- * GPU-fetch SRV are restored. */
-static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int rtslot)
+/* The motion pass's filter for one draw, in the pass's order (st: count into
+ * s_mvs_st and the n* counters). 1 = a candidate: drawn once its motion
+ * pipeline is ready (rx: reactive only; zoff: drawn untested). R1_MV_MRT's
+ * scene-pass check uses the same function, so both agree on every draw. */
+static int mv_classify(const D3D12DrawRecord* dr, const OffRT* rt, int* rxo, int* zoffo, int st,
+                       u32* ncut, u32* nrx, u32* nmul)
 {
-    if (rtslot < 0 || !fsr_live() || !mv_init()) return;
-    const OffRT* rt = &s_d3d.off_rt[rtslot];
-    if (SC(rt->w) != s_fsr_cw || SC(rt->h) != s_fsr_ch) return;
+    if (!dr->is_vp || dr->is_clear || dr->fsr != 1 || !dr->fp_addr) return 0;
+    if (dr->topology != RSX_TOPOLOGY_TRIANGLES) return 0;
+    /* blended: no motion -- except blending set to ONE,ZERO (= replace), which is
+     * opaque: v188, outdoor terrain is drawn that way and had no motion/depth
+     * (ground smeared under FSR). Blend key: bit0 on, src bits 1-5, dst 6-10. */
+    const int rx = (dr->blend_key & 1u) && !(((dr->blend_key >> 1) & 31u) == 2u && ((dr->blend_key >> 6) & 31u) == 1u);
+    if (st && s_fsr_done) s_mvs_st[MVS_LATE]++;   /* after the upscaler ran: too late for this frame's motion (counted only) */
+    if (rx && fsr_rx_val() <= 0.0f) { if (st) s_mvs_st[MVS_BLEND_RX]++; return 0; }   /* v189: blended -> reactive mask only */
+    /* Modulating blends (src DEST_COLOR/DEST_ALPHA/ZERO, dst ZERO/ONE/SRC_COLOR/SRC_ALPHA,
+     * op ADD) only scale the colour already there: the shadow-map receive pass re-draws
+     * the world with DEST_COLOR,ZERO (~95 draws, 75% of the screen in Grimsby). Marked
+     * reactive, they told the upscaler to favour the jittered current frame almost
+     * everywhere (boiling/shimmer). What they multiply in moves with the surface below,
+     * whose motion is already written: skipped. RSX_FSR_RX_MUL=1 = old behaviour. */
+    if (rx) {
+        static int rm = -1; if (rm < 0) { const char* e = getenv("RSX_FSR_RX_MUL"); rm = e ? atoi(e) : 0; }
+        const u32 bs = (dr->blend_key >> 1) & 31u, bd = (dr->blend_key >> 6) & 31u, bo = (dr->blend_key >> 21) & 7u;
+        if (!rm && bo == 1u && (bs == 1u || bs == 7u || bs == 9u) && (bd == 1u || bd == 2u || bd == 3u || bd == 5u)) {
+            if (st) { (*nmul)++; s_mvs_st[MVS_MODUL]++; } return 0; }
+        if (st) { (*nrx)++; s_mvs_st[MVS_BLEND_RX]++; }
+    }
+    /* v184i: colour writes off = occlusion-query boxes / depth-only passes
+     * (185 per frame in the Grimsby factory). Not part of the picture; each
+     * box stamped its own (mismatched) motion over what was behind it --
+     * over half of the bad motion pixels. */
+    /* v189: ...but a colour-off draw that WRITES depth is a depth pre-pass: the
+     * trash heaps (and other soft-edged props) lay their depth down colour-off,
+     * then draw their colour blended with depth writes off. Skipping both left
+     * no motion there -- and their depth hid the floor behind them too, so the
+     * whole heap kept "still, far" and smeared. Occlusion boxes don't write
+     * depth. RSX_FSR_MV_ZPRE=0 = skip every colour-off draw (v188). */
+    { static int zp = -1; if (zp < 0) { const char* e = getenv("RSX_FSR_MV_ZPRE"); zp = e ? atoi(e) : 1; }
+      if ((dr->cmask & 0xFu) == 0u && !(zp && (dr->cull & 0x400u) && (dr->cull & 0x200u))) { if (st) s_mvs_st[MVS_COLOUR_OFF]++; return 0; } }
+    /* depth test off: skipped (v165), except -- RFOM_DLSS_MV_ZOFF=1 with the camera
+     * fill on -- an opaque, colour-writing, non-cutout one: what it draws is what
+     * the screen shows there (a camera-attached weapon / sky drawn depth-off), so it
+     * writes its own motion, untested; else the fill would give it the camera
+     * motion of the depth behind it. */
+    int zoff = 0;
+    if ((dr->cull & 0x100u) && !(dr->cull & 0x200u)) {
+        if (!(s_cf_armed && dlss_mv_zoff() && !rx && (dr->cmask & 7u) &&
+              !((dr->alpha_ctl >> 16) & 1u) && !fp_kil_has(dr->fp_addr))) { if (st) s_mvs_st[MVS_DEPTH_OFF]++; return 0; }
+        zoff = 1;
+    }
+    /* v184: alpha-cutout draws (alpha test or KIL in the program). The
+     * motion PS has no cutout, so a grass card / fence / branch quad wrote
+     * its motion and depth over the background showing through its holes:
+     * ghost trails around grass and crawling far edges. Skipped, the holes
+     * keep the motion of what is behind them. RSX_FSR_MV_CUTOUT=1 = old. */
+    { static int co = -1; if (co < 0) { const char* e = getenv("RSX_FSR_MV_CUTOUT"); co = e ? atoi(e) : 1; }   /* v188: on (cut-outs had no motion -> foliage smeared) */
+      if (!co && (((dr->alpha_ctl >> 16) & 1u) || fp_kil_has(dr->fp_addr))) { if (st) { (*ncut)++; s_mvs_st[MVS_CUTOUT]++; } return 0; } }
+    if (dr->vp_w && dr->vp_w < rt->w) { if (st) s_mvs_st[MVS_SUBVP]++; return 0; }   /* sub-viewport pass */
+    if (fpkill_match(dr->fp_addr)) { if (st) s_mvs_st[MVS_FPKILL]++; return 0; }
+    if (!dr->ib_count && !dr->vertex_count) return 0;
+    *rxo = rx; *zoffo = zoff;
+    return 1;
+}
+
+/* R1_MV_MRT (rsx_mv_mrt.inc) */
+static void mrt_frame_clear(const float* zc);
+static int mrt_shadow_rtv(D3D12_CPU_DESCRIPTOR_HANDLE* out2);
+static int mrt_stamped(u32 d);
+static void mrt_note_replay(u32 nmrt);
+static void mrt_diff_capture(void);
+static void mrt_seg_end(void);
+
+/* The motion targets as render targets, cleared on the frame's first use (the
+ * motion pass, or R1_MV_MRT's first scene draw that writes them). */
+static void fsr_mv_begin(void)
+{
     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
     fsr_barrier(s_fsr_mv, &s_fsr_mv_st, D3D12_RESOURCE_STATE_RENDER_TARGET);
     fsr_barrier(s_fsr_z, &s_fsr_z_st, D3D12_RESOURCE_STATE_RENDER_TARGET);
     fsr_barrier(s_fsr_rx, &s_fsr_rx_st, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    D3D12_CPU_DESCRIPTOR_HANDLE rh[3] = { fsr_rtv(0), fsr_rtv(1), fsr_rtv(2) };
     if (!s_fsr_mv_started) {
         static const float z4[4] = {0, 0, 0, 0}, o4[4] = {1, 1, 1, 1}, s4[4] = {4, 4, 4, 4};
         /* RFOM_DLSS_CAM: depth cleared to the "nothing wrote here" sentinel for the camera fill */
         s_cf_armed = dlss_cam_exact() && s_fsr_ab != 4 && s_fsr_ab != 5 && fsr_dbg_view() != 3 && cf_init();   /* no fill = no sentinels */
         s_cf_zi = s_cf_rti = -1;
-        cl->lpVtbl->ClearRenderTargetView(cl, rh[0], z4, 0, NULL);
-        cl->lpVtbl->ClearRenderTargetView(cl, rh[1], s_cf_armed ? s4 : o4, 0, NULL);
-        cl->lpVtbl->ClearRenderTargetView(cl, rh[2], z4, 0, NULL);
+        cl->lpVtbl->ClearRenderTargetView(cl, fsr_rtv(0), z4, 0, NULL);
+        cl->lpVtbl->ClearRenderTargetView(cl, fsr_rtv(1), s_cf_armed ? s4 : o4, 0, NULL);
+        cl->lpVtbl->ClearRenderTargetView(cl, fsr_rtv(2), z4, 0, NULL);
+        mrt_frame_clear(s_cf_armed ? s4 : o4);
         s_fsr_mv_started = 1;
     }
+}
+
+/* Re-run draws [d0, d1) of the current batch that belong to the jittered
+ * scene, into the motion / depth targets, against the scene's depth. The
+ * caller's OM bindings are clobbered; the graphics root signature and the
+ * GPU-fetch SRV are restored.
+ * R1_MV_MRT=1: draws that already wrote their motion from the scene pass
+ * (mrt_stamped) are not drawn again. =2: the full pass as before, then the
+ * same mixed pass into the shadow targets, for the per-pixel comparison. */
+static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int rtslot)
+{
+    mrt_seg_end();   /* R1_MV_MRT: the scene pass stops writing motion; its stamps stay readable */
+    if (rtslot < 0 || !fsr_live() || !mv_init()) return;
+    const OffRT* rt = &s_d3d.off_rt[rtslot];
+    if (SC(rt->w) != s_fsr_cw || SC(rt->h) != s_fsr_ch) return;
+    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+    fsr_mv_begin();
+    D3D12_CPU_DESCRIPTOR_HANDLE rh[3] = { fsr_rtv(0), fsr_rtv(1), fsr_rtv(2) };
     if (s_fsr_ab == 4) return;   /* v184 diag: no motion / depth data (cleared: still, far) */
     if (s_cf_armed) {   /* which depth surface the scene (and this pass) tests against: the fill reads it */
         s_cf_zi = s_cf_rti = -1;
@@ -2867,105 +2953,73 @@ static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int r
     }
     const int gtq = fsr_gt_begin(0);
     s_rs_epoch++;   /* root signature and pipeline change: the replay's state filter must rebind */
-    cl->lpVtbl->OMSetRenderTargets(cl, 3, rh, FALSE, &dsv);
     cl->lpVtbl->SetGraphicsRootSignature(cl, s_mv_rs);
     if (s_gf_buf)
         cl->lpVtbl->SetGraphicsRootShaderResourceView(cl, 2, s_gf_buf->lpVtbl->GetGPUVirtualAddress(s_gf_buf) + (u64)T_PARITY * GF_CAP);
     const D3D12_GPU_VIRTUAL_ADDRESS cbva = s_d3d.vp_cb->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_cb);
     const D3D12_GPU_VIRTUAL_ADDRESS hva = s_fsr_hist->lpVtbl->GetGPUVirtualAddress(s_fsr_hist);
     const float tw = (float)rt->w, th = (float)rt->h;
-    ID3D12PipelineState* last = NULL;
-    u32 n = 0, ncut = 0, nrx = 0, nmul = 0;
+    u32 n = 0, ncut = 0, nrx = 0, nmul = 0, nmrt = 0;
     const int vmk = fsr_vmk_env() && fsr_mblur() > 0 && !fsr_dbg_view() && !s_vmk_fail;   /* PORT_MBLUR weapon mask: draws noted only */
     static u32 s_vml[512]; u32 nvm = 0;
-    for (u32 d = d0; d < d1 && d < MAX_DRAWS; d++) {
-        const D3D12DrawRecord* dr = &T_DRAWS[d];
-        if (!dr->is_vp || dr->is_clear || dr->fsr != 1 || !dr->fp_addr) continue;
-        if (dr->topology != RSX_TOPOLOGY_TRIANGLES) continue;
-        /* blended: no motion -- except blending set to ONE,ZERO (= replace), which is
-         * opaque: v188, outdoor terrain is drawn that way and had no motion/depth
-         * (ground smeared under FSR). Blend key: bit0 on, src bits 1-5, dst 6-10. */
-        const int rx = (dr->blend_key & 1u) && !(((dr->blend_key >> 1) & 31u) == 2u && ((dr->blend_key >> 6) & 31u) == 1u);
-        if (s_fsr_done) s_mvs_st[MVS_LATE]++;   /* after the upscaler ran: too late for this frame's motion (counted only) */
-        if (rx && fsr_rx_val() <= 0.0f) { s_mvs_st[MVS_BLEND_RX]++; continue; }   /* v189: blended -> reactive mask only */
-        /* Modulating blends (src DEST_COLOR/DEST_ALPHA/ZERO, dst ZERO/ONE/SRC_COLOR/SRC_ALPHA,
-         * op ADD) only scale the colour already there: the shadow-map receive pass re-draws
-         * the world with DEST_COLOR,ZERO (~95 draws, 75% of the screen in Grimsby). Marked
-         * reactive, they told the upscaler to favour the jittered current frame almost
-         * everywhere (boiling/shimmer). What they multiply in moves with the surface below,
-         * whose motion is already written: skipped. RSX_FSR_RX_MUL=1 = old behaviour. */
-        if (rx) {
-            static int rm = -1; if (rm < 0) { const char* e = getenv("RSX_FSR_RX_MUL"); rm = e ? atoi(e) : 0; }
-            const u32 bs = (dr->blend_key >> 1) & 31u, bd = (dr->blend_key >> 6) & 31u, bo = (dr->blend_key >> 21) & 7u;
-            if (!rm && bo == 1u && (bs == 1u || bs == 7u || bs == 9u) && (bd == 1u || bd == 2u || bd == 3u || bd == 5u)) { nmul++; s_mvs_st[MVS_MODUL]++; continue; }
-            nrx++; s_mvs_st[MVS_BLEND_RX]++;
+    const int mrt = mrt_env();
+    const int npass = mrt == 2 ? 2 : 1;
+    for (int pass = 0; pass < npass; pass++) {
+        const int mix = mrt == 1 || pass == 1;   /* stamped draws already wrote these targets */
+        if (pass == 0) cl->lpVtbl->OMSetRenderTargets(cl, 3, rh, FALSE, &dsv);
+        else {
+            D3D12_CPU_DESCRIPTOR_HANDLE sh[3];
+            if (!mrt_shadow_rtv(sh)) break;
+            sh[2] = rh[2];   /* reactive: not drawn in this pass */
+            cl->lpVtbl->OMSetRenderTargets(cl, 3, sh, FALSE, &dsv);
         }
-        /* v184i: colour writes off = occlusion-query boxes / depth-only passes
-         * (185 per frame in the Grimsby factory). Not part of the picture; each
-         * box stamped its own (mismatched) motion over what was behind it --
-         * over half of the bad motion pixels. */
-        /* v189: ...but a colour-off draw that WRITES depth is a depth pre-pass: the
-         * trash heaps (and other soft-edged props) lay their depth down colour-off,
-         * then draw their colour blended with depth writes off. Skipping both left
-         * no motion there -- and their depth hid the floor behind them too, so the
-         * whole heap kept "still, far" and smeared. Occlusion boxes don't write
-         * depth. RSX_FSR_MV_ZPRE=0 = skip every colour-off draw (v188). */
-        { static int zp = -1; if (zp < 0) { const char* e = getenv("RSX_FSR_MV_ZPRE"); zp = e ? atoi(e) : 1; }
-          if ((dr->cmask & 0xFu) == 0u && !(zp && (dr->cull & 0x400u) && (dr->cull & 0x200u))) { s_mvs_st[MVS_COLOUR_OFF]++; continue; } }
-          /* depth test off: skipped (v165), except -- RFOM_DLSS_MV_ZOFF=1 with the camera
-           * fill on -- an opaque, colour-writing, non-cutout one: what it draws is what
-           * the screen shows there (a camera-attached weapon / sky drawn depth-off), so it
-           * writes its own motion, untested; else the fill would give it the camera
-           * motion of the depth behind it. */
-          int zoff = 0;
-          if ((dr->cull & 0x100u) && !(dr->cull & 0x200u)) {
-              if (!(s_cf_armed && dlss_mv_zoff() && !rx && (dr->cmask & 7u) &&
-                    !((dr->alpha_ctl >> 16) & 1u) && !fp_kil_has(dr->fp_addr))) { s_mvs_st[MVS_DEPTH_OFF]++; continue; }
-              zoff = 1;
-          }
-        /* v184: alpha-cutout draws (alpha test or KIL in the program). The
-         * motion PS has no cutout, so a grass card / fence / branch quad wrote
-         * its motion and depth over the background showing through its holes:
-         * ghost trails around grass and crawling far edges. Skipped, the holes
-         * keep the motion of what is behind them. RSX_FSR_MV_CUTOUT=1 = old. */
-        { static int co = -1; if (co < 0) { const char* e = getenv("RSX_FSR_MV_CUTOUT"); co = e ? atoi(e) : 1; }   /* v188: on (cut-outs had no motion -> foliage smeared) */
-          if (!co && (((dr->alpha_ctl >> 16) & 1u) || fp_kil_has(dr->fp_addr))) { ncut++; s_mvs_st[MVS_CUTOUT]++; continue; } }
-        if (dr->vp_w && dr->vp_w < rt->w) { s_mvs_st[MVS_SUBVP]++; continue; }   /* sub-viewport pass */
-        if (fpkill_match(dr->fp_addr)) { s_mvs_st[MVS_FPKILL]++; continue; }
-        if (!dr->ib_count && !dr->vertex_count) continue;
-        ID3D12PipelineState* pso = mv_get_pso(dr, rx, zoff, 0);
-        if (!pso) { s_mvs_st[MVS_NOPSO]++; continue; }   /* still compiling, or a vertex-texture program (no motion VS) */
-        if (!rx) s_mvs_st[MVS_DRAWN]++;
-        if (pso != last) { cl->lpVtbl->SetPipelineState(cl, pso); last = pso; }
-        D3D12_VIEWPORT vp = {0, 0, tw, th, 0.0f, 1.0f};
-        /* CLIP_MIN/MAX: the draw's VS remaps z into the range (vp_record_cb_impl) and the scene replay's viewport
-         * maps it back; so must this one, or such a draw (e.g. a depth-range viewmodel) lands at the wrong depth,
-         * fails the test against the scene and keeps the camera motion of what is behind it.
-         * RSX_DLSS_MV_ZRANGE=0 = the old 0..1 viewport. */
-        { static int zr = -1; if (zr < 0) zr = dlss_env_i("RSX_DLSS_MV_ZRANGE", 1, 0, 1);
-          if (zr && dr->zmax > dr->zmin && (dr->zmin != 0.0f || dr->zmax != 1.0f)) { vp.MinDepth = dr->zmin; vp.MaxDepth = dr->zmax; s_fsr_st_zr++; } }
-        if (dr->vp_w >= 2 && dr->vp_h >= 2 && (float)(dr->vp_x + dr->vp_w) <= tw + 0.5f && (float)(dr->vp_y + dr->vp_h) <= th + 0.5f) {
-            vp.TopLeftX = (float)dr->vp_x; vp.TopLeftY = (float)dr->vp_y; vp.Width = (float)dr->vp_w; vp.Height = (float)dr->vp_h; }
-        vp.TopLeftX = SCF(vp.TopLeftX); vp.TopLeftY = SCF(vp.TopLeftY); vp.Width = SCF(vp.Width); vp.Height = SCF(vp.Height);
-        if (dr->fsr_up > 0.0f && dr->fsr_up < 1.0f) {   /* DLSS upscaling: same corner as the colour draw */
-            const float u = dr->fsr_up; vp.TopLeftX *= u; vp.TopLeftY *= u; vp.Width *= u; vp.Height *= u; }
-        D3D12_RECT sc = {(LONG)(vp.TopLeftX + 0.5f), (LONG)(vp.TopLeftY + 0.5f), (LONG)(vp.TopLeftX + vp.Width + 0.5f), (LONG)(vp.TopLeftY + vp.Height + 0.5f)};
-        cl->lpVtbl->RSSetViewports(cl, 1, &vp);
-        cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
-        cl->lpVtbl->SetGraphicsRootConstantBufferView(cl, 0, cbva + ((u64)T_PARITY * MAX_DRAWS + dr->cb_slot) * VP_CB_STRIDE);
-        cl->lpVtbl->SetGraphicsRootConstantBufferView(cl, 1, hva + dr->fsr_prev);
-        { float k[4] = { dr->fsr_jnx, dr->fsr_jny, (float)d, s_fsr_ab == 5 ? 1.0f : 0.0f };
-          if (fsr_dbg_view() == 3 && s_fsr_ab != 5) { k[2] = 10.0f + (float)dr->fsr_mt; k[3] = 1.0f; }
-          else if (s_cf_armed && dr->fsr_mt == 0 && !rx) k[3] = -1.0f;   /* no match: camera motion at its depth (fill) */
-          else if (s_cf_armed && dr->fsr_mt == 5 && !rx) k[3] = -2.0f;   /* ambiguous match: camera motion if the frame has one, else its own */
-          cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 3, 4, k, 0); }
-        if (dr->ib_count && s_vp_ib)
-            cl->lpVtbl->DrawIndexedInstanced(cl, dr->ib_count, 1, dr->ib_first, dr->gf ? 0 : (INT)(dr->vb_byte_offset / 256), 0);
-        else
-            cl->lpVtbl->DrawInstanced(cl, dr->vertex_count, 1, dr->vb_byte_offset / 256, 0);
-        n++;
-        if (vmk && dr->fsr_vm && !rx && nvm < 512u) s_vml[nvm++] = d | (zoff ? 0x80000000u : 0u);
+        ID3D12PipelineState* last = NULL;
+        for (u32 d = d0; d < d1 && d < MAX_DRAWS; d++) {
+            const D3D12DrawRecord* dr = &T_DRAWS[d];
+            int rx = 0, zoff = 0;
+            if (!mv_classify(dr, rt, &rx, &zoff, pass == 0, &ncut, &nrx, &nmul)) continue;
+            if (pass && rx) continue;
+            ID3D12PipelineState* pso = mv_get_pso(dr, rx, zoff, 0);
+            if (!pso) { if (!pass) s_mvs_st[MVS_NOPSO]++; continue; }   /* still compiling, or a vertex-texture program (no motion VS) */
+            if (!rx && !pass) s_mvs_st[MVS_DRAWN]++;
+            if (mix && !rx && mrt_stamped(d)) {
+                if (!pass) { nmrt++; n++; if (vmk && dr->fsr_vm && nvm < 512u) s_vml[nvm++] = d | (zoff ? 0x80000000u : 0u); }
+                continue;
+            }
+            if (pso != last) { cl->lpVtbl->SetPipelineState(cl, pso); last = pso; }
+            D3D12_VIEWPORT vp = {0, 0, tw, th, 0.0f, 1.0f};
+            /* CLIP_MIN/MAX: the draw's VS remaps z into the range (vp_record_cb_impl) and the scene replay's viewport
+             * maps it back; so must this one, or such a draw (e.g. a depth-range viewmodel) lands at the wrong depth,
+             * fails the test against the scene and keeps the camera motion of what is behind it.
+             * RSX_DLSS_MV_ZRANGE=0 = the old 0..1 viewport. */
+            { static int zr = -1; if (zr < 0) zr = dlss_env_i("RSX_DLSS_MV_ZRANGE", 1, 0, 1);
+              if (zr && dr->zmax > dr->zmin && (dr->zmin != 0.0f || dr->zmax != 1.0f)) { vp.MinDepth = dr->zmin; vp.MaxDepth = dr->zmax; if (!pass) s_fsr_st_zr++; } }
+            if (dr->vp_w >= 2 && dr->vp_h >= 2 && (float)(dr->vp_x + dr->vp_w) <= tw + 0.5f && (float)(dr->vp_y + dr->vp_h) <= th + 0.5f) {
+                vp.TopLeftX = (float)dr->vp_x; vp.TopLeftY = (float)dr->vp_y; vp.Width = (float)dr->vp_w; vp.Height = (float)dr->vp_h; }
+            vp.TopLeftX = SCF(vp.TopLeftX); vp.TopLeftY = SCF(vp.TopLeftY); vp.Width = SCF(vp.Width); vp.Height = SCF(vp.Height);
+            if (dr->fsr_up > 0.0f && dr->fsr_up < 1.0f) {   /* DLSS upscaling: same corner as the colour draw */
+                const float u = dr->fsr_up; vp.TopLeftX *= u; vp.TopLeftY *= u; vp.Width *= u; vp.Height *= u; }
+            D3D12_RECT sc = {(LONG)(vp.TopLeftX + 0.5f), (LONG)(vp.TopLeftY + 0.5f), (LONG)(vp.TopLeftX + vp.Width + 0.5f), (LONG)(vp.TopLeftY + vp.Height + 0.5f)};
+            cl->lpVtbl->RSSetViewports(cl, 1, &vp);
+            cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
+            cl->lpVtbl->SetGraphicsRootConstantBufferView(cl, 0, cbva + ((u64)T_PARITY * MAX_DRAWS + dr->cb_slot) * VP_CB_STRIDE);
+            cl->lpVtbl->SetGraphicsRootConstantBufferView(cl, 1, hva + dr->fsr_prev);
+            { float k[4] = { dr->fsr_jnx, dr->fsr_jny, (float)d, s_fsr_ab == 5 ? 1.0f : 0.0f };
+              if (fsr_dbg_view() == 3 && s_fsr_ab != 5) { k[2] = 10.0f + (float)dr->fsr_mt; k[3] = 1.0f; }
+              else if (s_cf_armed && dr->fsr_mt == 0 && !rx) k[3] = -1.0f;   /* no match: camera motion at its depth (fill) */
+              else if (s_cf_armed && dr->fsr_mt == 5 && !rx) k[3] = -2.0f;   /* ambiguous match: camera motion if the frame has one, else its own */
+              cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 3, 4, k, 0); }
+            if (dr->ib_count && s_vp_ib)
+                cl->lpVtbl->DrawIndexedInstanced(cl, dr->ib_count, 1, dr->ib_first, dr->gf ? 0 : (INT)(dr->vb_byte_offset / 256), 0);
+            else
+                cl->lpVtbl->DrawInstanced(cl, dr->vertex_count, 1, dr->vb_byte_offset / 256, 0);
+            if (!pass) {
+                n++;
+                if (vmk && dr->fsr_vm && !rx && nvm < 512u) s_vml[nvm++] = d | (zoff ? 0x80000000u : 0u);
+            }
+        }
     }
+    if (mrt) mrt_note_replay(nmrt);
     if (nvm) fsr_vmk_pass(s_vml, nvm, dsv, rt, cbva, hva);   /* after the motion pass: its targets are final */
     fsr_gt_end(gtq);
     { static int lg = 0; if (lg < 6 && n) { lg++; fprintf(stderr, "[FSR] motion pass: %u draws (%u cutout skipped, %u blended -> reactive, %u modulating skipped)%c", n, ncut, nrx, nmul, 10); } }
@@ -2973,7 +3027,6 @@ static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int r
     if (s_gf_buf)
         cl->lpVtbl->SetGraphicsRootShaderResourceView(cl, 3, s_gf_buf->lpVtbl->GetGPUVirtualAddress(s_gf_buf) + (u64)T_PARITY * GF_CAP);
 }
-
 static uint32_t fsr_ffx_fmt(DXGI_FORMAT f)
 {
     switch (f) {
@@ -3573,6 +3626,7 @@ static void fsr_dispatch(void)
     OffRT* rt = &s_d3d.off_rt[slot];
     const u32 w = SC(rt->w), h = SC(rt->h);
     if (w != s_fsr_cw || h != s_fsr_ch || !rt->res) return;
+    mrt_diff_capture();   /* R1_MV_MRT=2: before the camera fill touches the real targets */
     s_cp_up_disp++;   /* R1_CREAM_PROBE */
     if (s_fsr_last_frame == 0 || s_fsr_frame_r != s_fsr_last_frame + 1u) s_cp_up_gap++;
     const int gtq = fsr_gt_begin(1);
