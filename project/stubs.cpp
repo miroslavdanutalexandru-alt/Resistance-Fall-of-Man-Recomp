@@ -531,9 +531,33 @@ static int rfom_replay_pinned(uint32_t bits)
 /* rsx_d3d12_backend.c pacing_apply: the fixed-refresh step-down ignores these 30 fps frames */
 extern "C" int rfom_pacing_hold(void) { return g_rfom_scripted; }
 extern "C" volatile unsigned long long g_rfom_play_ms;
+/* RFOM_LIMITER_DEADLINE (default 1; 0 = the old wait, "period after the previous flip"): the limiter
+ * waits for a fixed deadline grid (rfom_limiter_deadline.h), so a 60 cap averages 60.00 fps instead of
+ * ~59.0-59.8 (the old wait lost the flip call and the wake-up overshoot every frame). Its catch-up frames
+ * are at least RFOM_DL_FLOOR x the period long, and the min step below is lowered to that floor (both
+ * hook sites read it: the limiter's period, func_001E5D0C, and the game clock, func_001EAA40), so the
+ * clock steps every frame by its real time -- game time = real time, as before. The limiter undoes the
+ * scaling for its period (t_rf_dl_scaled: rfom_dt_min runs right before rfom_frame_wait on that thread).
+ * Scripted 30 fps / replay pins keep the game's fixed step and the old wait; Reflex's limit and the
+ * fixed-refresh phase lock keep the old stamp-relative wait. */
+#include "rfom_limiter_deadline.h"
+static int rfom_dl_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RFOM_LIMITER_DEADLINE"); on = !(e && e[0] == '0'); }
+    return on;
+}
+static thread_local int t_rf_dl_scaled;
+static double rfom_dl_scale(double v)
+{
+    if (!rfom_dl_on()) return v;
+    t_rf_dl_scaled = 1;
+    return v * RFOM_DL_FLOOR;
+}
 extern "C" double rfom_dt_min(uint32_t bits)
 {
     rfom_fps_init();
+    t_rf_dl_scaled = 0;
     float v; memcpy(&v, &bits, 4);
     if (s_rf_mode < 0 || !(v > 0.0f)) return (double)v;
     if (g_rfom_scripted || rfom_replay_pinned(bits)) return (double)v;
@@ -544,8 +568,8 @@ extern "C" double rfom_dt_min(uint32_t bits)
     /* RFOM_MENU_FPS=<n> (default 90; 0 = off) */
     { static int en = -1; if (en < 0) { const char* e = getenv("RFOM_MENU_FPS"); en = e ? atoi(e) : 90; }
       if (en > 0 && g_rfom_play_ms && GetTickCount64() - g_rfom_play_ms > 200) {
-          const float m = 1.0f / (float)en; return (double)(s_rf_min > m ? s_rf_min : (m < v ? m : v)); } }
-    return (double)(s_rf_min < v ? s_rf_min : v);
+          const float m = 1.0f / (float)en; return rfom_dl_scale((double)(s_rf_min > m ? s_rf_min : (m < v ? m : v))); } }
+    return rfom_dl_scale((double)(s_rf_min < v ? s_rf_min : v));
 }
 /* RFOM_AI_RATE30 (default 1; 0 = the game's frame count): the AI round-robin
  * (frame % P == phase in 13 game.elf AI functions, hooks in tools/hooks/game.json)
@@ -789,25 +813,34 @@ static int rfom_frame_wait_impl(uint64_t target, uint32_t last_ea)
     rfpf_frame_tick();
     rfx_frame_tick();
     rfom_fps_init();
+    const int dl = t_rf_dl_scaled; t_rf_dl_scaled = 0;
     if (s_rf_mode < 0) return 0;
+    /* RFOM_LIMITER_DEADLINE: target came from the min step lowered to the floor; the period is target / floor */
+    const uint64_t floor_t = target;
+    if (dl) target = (uint64_t)((double)target / RFOM_DL_FLOOR + 0.5);
+    int grid = dl;
     /* Reflex paces the frame cap itself (DLSS Frame Generation, RFOM_REFLEX_LIMIT): a wait for the cap
      * (not a longer one: scripted 30 fps, menus) ends 5% early so the Reflex sleep right after it sets the
      * pace instead of the two limiters fighting. Without the phase lock (the limit is off with it). */
     const unsigned rlu = rfom_reflex_limit_us();
     const double rlt = (double)rlu * 79.8;
-    if (rlu && (double)target < rlt * 1.02) { if ((double)target > rlt * 0.95) target = (uint64_t)(rlt * 0.95); }
+    if (rlu && (double)target < rlt * 1.02) { grid = 0; if ((double)target > rlt * 0.95) target = (uint64_t)(rlt * 0.95); }
     else if (s_rf_pace > 0.0) {   /* fixed-refresh pacing's phase lock (rsx_d3d12_backend.c): presents mid-refresh */
+        grid = 0;   /* its correction works on the stamp-relative wait */
         double c = rfom_pacing_correction_ms() * 79800.0;
         const double lim = (double)target * 0.25;
         if (c > lim) c = lim; else if (c < -lim) c = -lim;
         target = (uint64_t)((double)target + c);
     }
     const uint64_t last = vm_read64(last_ea);
+    static rfom_dl_state dls;
+    uint64_t end;
+    if (grid) end = rfom_dl_wait_end(&dls, ppu_timebase_now(), last, target, floor_t);
+    else { rfom_dl_reset(&dls); end = last + target; }
     for (;;) {
         const uint64_t now = ppu_timebase_now();
-        const uint64_t el = now - last;
-        if (el >= target) break;
-        const double rem_us = (double)(target - el) / 79.8;
+        if ((int64_t)(now - end) >= 0) break;
+        const double rem_us = (double)(end - now) / 79.8;
         ppu_gcm_pump();                       /* the usleep loop pumped vblank/flip work */
 #ifdef _WIN32
         /* RFOM_LIMITER_TIMER (default 1): sleep on a high-resolution waitable

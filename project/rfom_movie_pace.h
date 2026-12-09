@@ -28,9 +28,9 @@ static inline int rfom_movie_lock_k(double per_us)
 }
 
 /* RFOM_VBLANK_LOCK (main.cpp): the vblank lock outside movies too. lock = RFOM_VBLANK_LOCK,
- * fps = RFOM_FPS, vb_us = RSX_VBLANK_US (NULL = unset). Set: nonzero = on. Unset: on, except
- * with RFOM_FPS=vrr (VRR follows the frames), RFOM_FPS=orig/original/off (the PS3's own
- * flip-paced 59.94 Hz timing) or an explicit RSX_VBLANK_US. */
+ * fps = RFOM_FPS, vb_us = RSX_VBLANK_US (NULL = unset). Opt-in: unset = off (in game it gains
+ * nothing measurable, PERF_R1 08:20); nonzero = on. fps / vb_us are kept for the log line and in case
+ * the default changes again (it would stay off with RFOM_FPS=vrr/orig or an explicit RSX_VBLANK_US). */
 static inline int rfom_pace_ieq(const char* a, const char* b)
 {
     for (; *a && *b; a++, b++) {
@@ -41,11 +41,8 @@ static inline int rfom_pace_ieq(const char* a, const char* b)
 }
 static inline int rfom_vblank_lock_on(const char* lock, const char* fps, const char* vb_us)
 {
-    if (lock && *lock) return atoi(lock) != 0;
-    if (vb_us && *vb_us) return 0;
-    if (fps && (rfom_pace_ieq(fps, "vrr") || rfom_pace_ieq(fps, "orig") ||
-                rfom_pace_ieq(fps, "original") || rfom_pace_ieq(fps, "off"))) return 0;
-    return 1;
+    (void)fps; (void)vb_us;
+    return (lock && *lock) ? atoi(lock) != 0 : 0;
 }
 
 /* Default movie sync interval (RFOM_MOVIE_VSYNC unset, RFOM_FPS not vrr): 0 when the

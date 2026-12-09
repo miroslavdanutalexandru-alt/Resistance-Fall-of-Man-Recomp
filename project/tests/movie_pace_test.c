@@ -65,9 +65,11 @@ int main(void)
     }
 
     /* RFOM_VBLANK_LOCK decision */
-    CHECK(rfom_vblank_lock_on(NULL, NULL, NULL) == 1);
-    CHECK(rfom_vblank_lock_on("", "60", "") == 1);
-    CHECK(rfom_vblank_lock_on(NULL, "120", NULL) == 1);
+    CHECK(rfom_vblank_lock_on(NULL, NULL, NULL) == 0);   /* opt-in: default off */
+    CHECK(rfom_vblank_lock_on("", "60", "") == 0);
+    CHECK(rfom_vblank_lock_on(NULL, "120", NULL) == 0);
+    CHECK(rfom_vblank_lock_on("1", NULL, NULL) == 1);
+    CHECK(rfom_vblank_lock_on("1", "60", NULL) == 1);
     CHECK(rfom_vblank_lock_on(NULL, "vrr", NULL) == 0);
     CHECK(rfom_vblank_lock_on(NULL, "VRR", NULL) == 0);
     CHECK(rfom_vblank_lock_on(NULL, "orig", NULL) == 0);

@@ -341,9 +341,9 @@ static DWORD WINAPI frame_clock(LPVOID)
          * 240/300/360/480 Hz panels. Other refresh rates keep the 59.94 clock
          * (rfom_movie_pace.h; the movie present then leaves pacing to VRR when
          * tearing presents work).
-         * RFOM_VBLANK_LOCK (default 1; 0 = the 59.94 Hz clock outside movies, as
-         * before; off by default with RFOM_FPS=vrr / orig or an explicit
-         * RSX_VBLANK_US): the same lock all the time, so frames that wait for the
+         * RFOM_VBLANK_LOCK (default 0 = the 59.94 Hz clock outside movies, as
+         * before; opt-in, 1 = on -- in game it gains nothing measurable, the
+         * host limiter sets the pace): the same lock all the time, so frames that wait for the
          * flip (blocking cellGcmSetWaitFlip: front end above 30 fps,
          * RFOM_WAITFLIP_FREE=0) stop slipping a refresh every 16.7 s on 60.00 Hz.
          * Game time does not read the vblank count

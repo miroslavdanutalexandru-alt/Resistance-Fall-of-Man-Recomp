@@ -397,8 +397,16 @@ static void lx_register()
            "it (the title screen and menus when they run faster than 30 fps, or with Smoother frame rate at 60 fps "
            "and below Off) then stayed on a 60.00 Hz monitor one refresh longer every 17 seconds. On: the clock "
            "follows the monitor's refresh on 60/120/240 Hz screens (others keep 59.94), as it already did for movies. "
-           "Game speed doesn't use this clock. Off when Frame rate is Original or VRR. Off: as before.",
-           "RFOM_VBLANK_LOCK", { {"On", "1"}, {"Off", "0"} });
+           "Game speed doesn't use this clock. Opt-in (default Off): in game the frame limiter sets the pace, so it "
+           "gains nothing there. Off: as before.",
+           "RFOM_VBLANK_LOCK", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_limdeadline", "Frame limiter holds an exact 60",
+           "The frame-rate limit counted each frame from when the previous one was shown, so the time the game spent "
+           "handing the picture over was lost every frame and a 60 fps limit gave about 59 to 59.8. On: frames are "
+           "timed on a fixed 60 per second beat (or the set limit), small delays are made up over the next frames "
+           "and a long stall starts a fresh beat; game speed stays real time. Not used with NVIDIA Reflex's limit or "
+           "fixed-refresh display sync, which pace frames themselves. Off: as before.",
+           "RFOM_LIMITER_DEADLINE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_mblurvm", "Motion blur: keep the gun and arms sharp",
            "Only with Motion blur (remaster) on. The gun and arms are found by the game's weapon camera / distance "
            "from the eye, checked again on every draw, and left out of the blur. Off: the whole picture is blurred, "
