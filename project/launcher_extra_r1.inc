@@ -457,6 +457,12 @@ static void lx_register()
            "then read every frame counted as old and could be dropped, and the next read got the game's memory "
            "instead (usually blank). Now an image read in the last frame is kept. Off: old behaviour.",
            "R1_RT_READSTAMP", { {"On", "1"}, {"Off", "0"} });
+    lx_add(6, "t_mirrorhw", "Mirrored textures sampled like the PS3",
+           "Accuracy fix. Textures the game sets to repeat mirrored (or mirror once) are sampled with the GPU's own "
+           "mirror mode, as on the PS3 and in RPCS3. Before, the port also folded the texture position in the shader, "
+           "which picked too sharp a detail level along each fold line (a thin shimmering seam on distant mirrored "
+           "surfaces). Off: old behaviour.",
+           "RSX_MIRROR_HW", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_cubeface", "Accurate cube map faces",
            "Accuracy fix. The six faces of a cube map (reflections, sky boxes) are read from where the PS3 GPU "
            "stores them, as in RPCS3. Before, faces 2 to 6 of the larger compressed kind were read from the wrong "
