@@ -1251,7 +1251,7 @@ static void nv3089_blit(void)
      * GPU-resident (as RPCS3's upload_scaled_image leaves it); the CPU copy
      * would only write the bytes the RSX never put in guest memory, and its
      * write would read as "superseded" to the copy texture's write watch. */
-    if (gpu_copied && !rsx_draw_engine_enabled() && !rsx_live_draw_enabled()) return;
+    if (gpu_copied == 2 && !rsx_draw_engine_enabled() && !rsx_live_draw_enabled()) return;   /* 2 = R1_RT_BLIT took it; RSX_GPU_BLIT alone keeps the old CPU copy */
 #endif
     /* Only the 32-bit colour formats are handled; anything else would need a
      * per-format converter and is better skipped loudly than written wrong. */
@@ -1481,6 +1481,11 @@ static void gcm_2d_method(u32 subch, u32 method, u32 data)
                          base + py * dst_pitch + px * 4, s_gcm2d.dst_offset,
                          s_gcm2d.dst_dma, px, py, dst_pitch, data); }
             vm_write32(base + py * dst_pitch + px * 4, data);
+#ifdef _WIN32
+            /* R1_RT_BLIT: a GPU copy texture of this memory is now stale */
+            { extern void rsx_d3d12_guest_wrote(u32 off, u32 n);
+              rsx_d3d12_guest_wrote(s_gcm2d.dst_offset + py * dst_pitch + px * 4, 4u); }
+#endif
             return;
         }
         return;

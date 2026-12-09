@@ -486,6 +486,9 @@ typedef struct {
     u32   bl_dst;       /* v189c: destination offset (a copy texture, not a render target) */
     u32   bl_pitch;     /* R1_RT_BLIT: destination pitch in bytes (its guest footprint) */
     u32   bl_seq;       /* R1_RT_BLIT: guest-write sequence (rsx_d3d12_guest_wrote) when recorded */
+    u32   gw_cp[4];     /* R1_RT_BLIT: colour pitch of rt_off, rt_mrt[0..2] at record time (0 = unknown) */
+    u32   gw_zp, gw_ch; /* R1_RT_BLIT: zeta pitch, raw surface clip height */
+    u32   gw_zw;        /* R1_RT_BLIT: the draw may write depth or stencil */
     u8    bl_lin;       /* R1_RT_BLIT: IMAGE_IN_FORMAT interpolator FOH (bilinear); 0 = ZOH (point) */
     u16   gbc_mask;     /* v189c: units bound to a copy texture */
     float bl_u0, bl_v0, bl_du, bl_dv;
@@ -6684,6 +6687,7 @@ static rsx_fp_shadow_desc s_fp_shadow[16];   /* per-unit depth compare for the n
 static void fp_set_shadow(const D3D12DrawRecord* dr, u32* key);
 static void fp_set_unnorm_inner(const D3D12DrawRecord* dr);
 static int gbc_res_size(u32 off, u32 w, u32 h, u32* rw, u32* rh);   /* R1_RT_BLIT: its resource size in guest px */
+static int rt_blit_on(void);
 /* v189: MIRROR / MIRROR_ONCE addressing. The static samplers only wrap or
  * clamp, so a mirrored texture wrapped instead: the Fareye scope's reticle is
  * one quadrant drawn over the whole lens with mirrored coordinates, and its
@@ -6852,7 +6856,7 @@ static void fp_set_unnorm_inner(const D3D12DrawRecord* dr)
           if (rs < 0) { const char* e = getenv("RSX_UNNORM_RTSIZE"); rs = e ? atoi(e) : 1; }
           const u32 dbf = dr->tex[u].fmt & 0x9Fu;
           u32 grw = 0, grh = 0;
-          if ((dr->gbc_mask & (1u << u)) && gbc_res_size(dr->tex[u].raw, dw, dh, &grw, &grh)) {
+          if (rt_blit_on() && (dr->gbc_mask & (1u << u)) && gbc_res_size(dr->tex[u].raw, dw, dh, &grw, &grh)) {
               /* R1_RT_BLIT: a copy texture in the top-left of a 64-px step texture */
               if (grw != dw || grh != dh) {
                   s_fp_unnorm_decl[u][0] = dw; s_fp_unnorm_decl[u][1] = dh;
@@ -12296,6 +12300,28 @@ static int rt_blit_on(void)
     if (e < 0) { const char* v = getenv("R1_RT_BLIT"); e = v ? atoi(v) : 1; }
     return e;
 }
+static int rt_blit_dbg(void)
+{
+    static int e = -1;
+    if (e < 0) { const char* v = getenv("R1_RT_BLIT_DBG"); e = v ? atoi(v) : 0; }
+    return e;
+}
+/* R1_RT_BLIT: the surface footprint a record's writes cover in guest memory
+ * (pitches, clip height, depth/stencil writes), taken at record time */
+static void rec_gw_state(D3D12DrawRecord* dr)
+{
+    const rsx_state* st = s_d3d.current_rsx_state;
+    if (!st) return;
+    const u32 o[4] = { dr->rt_off, dr->rt_mrt[0], dr->rt_mrt[1], dr->rt_mrt[2] };
+    for (int t = 0; t < 4; t++) {
+        dr->gw_cp[t] = 0;
+        if (o[t]) for (int k = 0; k < 4; k++) if (st->surface_color_offset[k] == o[t]) { dr->gw_cp[t] = st->surface_color_pitch[k]; break; }
+    }
+    dr->gw_zp = st->surface_zeta_pitch; dr->gw_ch = st->surface_clip_h;
+    dr->gw_zw = (st->depth_test_enable && st->depth_mask) ||
+                (st->stencil_test_enable && ((st->stencil_write_mask & 0xFFu) ||
+                                             (st->two_sided_stencil && (st->back_stencil_write_mask & 0xFFu))));
+}
 /* R1_RT_BLIT: guest-memory writes made by the transfer engine on the CPU (an
  * NV3089 copy the GPU path does not take, NV309E), in FIFO order. A copy
  * texture is stale once a write recorded after its copy overlaps its
@@ -12373,7 +12399,7 @@ int rsx_d3d12_blit_from_surface(u32 src_off, u32 in_w, u32 in_h, u32 in_pitch, u
                             (dst_pitch < out_w * 4u || (dst_pitch & 3u)) ? 2 :
                             !blit_fmt_ok(blit_src_fmt(s_d3d.off_rt[any].off, any)) ? 3 : (flags & 2u) ? 4 : -1;
             static u32 said;
-            if (why >= 0 && !(said & (1u << why))) {
+            if (why >= 0 && !(said & (1u << why)) && rt_blit_dbg()) {
                 static const char* const wn[5] = { "format", "offset destination", "padded destination", "non-32-bit surface", "clipped" };
                 said |= 1u << why;
                 fprintf(stderr, "[RTBLIT] copy out of surface 0x%08X left to the CPU (%s): src=0x%08X fmt=0x%X dst=0x%08X/%u fmt=0x%X out=%ux%u at %u,%u%c",
@@ -12434,7 +12460,7 @@ int rsx_d3d12_blit_from_surface(u32 src_off, u32 in_w, u32 in_h, u32 in_pitch, u
       if ((dbg || !fx) && n < 8) { n++;
         fprintf(stderr, "[GPUBLIT] 0x%08X in surface 0x%08X (%ux%u guest px) from %.1f,%.1f step %.3f,%.3f -> 0x%08X %ux%u%c",
                 src_off, sbase, gw, srt_h, dr->bl_u0, dr->bl_v0, dr->bl_du, dr->bl_dv, dst_off, out_w, out_h, 10); } }
-    return 1;
+    return fx ? 2 : 1;   /* 2 = the R1_RT_BLIT path took it: the caller skips its CPU copy */
 }
 static ID3D12RootSignature* s_gb_rs; static ID3D12PipelineState* s_gb_pso; static int s_gb_fail;
 static const char s_gb_hlsl[] =
@@ -12609,13 +12635,20 @@ static void gbc_note_op(const D3D12DrawRecord* dr)
             if (vm_base) s_gbc[gi].hsum = tex_csum_all(vm_base + 0xC0000000u + dr->bl_dst, nb); }
         return;
     }
+    /* the surfaces' guest bytes: the real pitch times the clip height, doubled
+     * for the 2x2 AA modes. Over-killing only means a reader falls back to
+     * what it read before this fix; an unknown pitch or height (clip under 16
+     * or over 2048, swizzled) takes the largest footprint. */
+    const u32 h = (dr->rt_h ? dr->rt_h : dr->gw_ch ? dr->gw_ch : 4096u) * 2u;
+    if (dr->is_clear ? (dr->clear_mask & 0x3u) : dr->gw_zw)
+        if (dr->zeta_off) gbc_kill_range(dr->zeta_off, (dr->gw_zp >= 64u ? dr->gw_zp : 0x10000u) * h, -1);
     if (!(dr->is_clear ? (dr->clear_mask & 0xF0u) : (dr->cmask & 0xFu))) return;
-    /* the surface's guest bytes: its pitch is not recorded, so take the
-     * largest the AA modes allow (4 samples across) -- over-killing only
-     * means a reader falls back to what it read before this fix */
-    const u32 sz = dr->rt_w * dr->rt_h * 16u;
-    if (dr->rt_off) gbc_kill_range(dr->rt_off, sz, -1);
-    for (int m = 0; m < 3; m++) if (dr->rt_mrt[m]) gbc_kill_range(dr->rt_mrt[m], sz, -1);
+    const u32 o[4] = { dr->rt_off, dr->rt_mrt[0], dr->rt_mrt[1], dr->rt_mrt[2] };
+    for (int t = 0; t < 4; t++) {
+        if (!o[t]) continue;
+        const u32 p = (dr->gw_cp[t] >= 64u && dr->gw_cp[t] >= dr->rt_w * 2u) ? dr->gw_cp[t] : (dr->rt_w ? dr->rt_w * 16u : 0x10000u);
+        gbc_kill_range(o[t], p * h, -1);
+    }
 }
 static int gbc_fresh(int gi)
 {
@@ -15881,7 +15914,7 @@ static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
             dr->is_vp = 1; dr->is_clear = 1; dr->tex_slot = -1;
             dr->rt_off = rt; memcpy(dr->rt_mrt, mrt, sizeof(mrt));
             dr->disp_tag = rt ? 0u : current_disp_tag();
-            dr->zeta_off = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
+            dr->zeta_off = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_zeta_offset : 0; rec_gw_state(dr);
             dr->rt_w = rt_w; dr->rt_h = rt_h;
             dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
             memcpy(dr->cc, cc, sizeof(cc));
@@ -17366,7 +17399,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                                 dr->blend, dr->blend_key, 10); } }
                 dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt);
                 dr->disp_tag = dr->rt_off ? 0u : current_disp_tag();
-                dr->zeta_off = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
+                dr->zeta_off = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_zeta_offset : 0; rec_gw_state(dr);
                 dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
                 if (s_d3d.current_rsx_state) {
                     dr->vp_x = s_d3d.current_rsx_state->viewport_x;
@@ -17525,7 +17558,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             dr->blend_key = rsx_blend_key(s_d3d.current_rsx_state, dr->blend);
             dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt);
             dr->disp_tag = dr->rt_off ? 0u : current_disp_tag();
-                dr->zeta_off = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
+                dr->zeta_off = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_zeta_offset : 0; rec_gw_state(dr);
             dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
             if (s_d3d.current_rsx_state) {
                 dr->vp_x = s_d3d.current_rsx_state->viewport_x;
@@ -17846,7 +17879,7 @@ make_record:
         dr->blend_key = rsx_blend_key(s_d3d.current_rsx_state, dr->blend);
         dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt);
         dr->disp_tag = dr->rt_off ? 0u : current_disp_tag();
-                dr->zeta_off = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
+                dr->zeta_off = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_zeta_offset : 0; rec_gw_state(dr);
         dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
         if (s_d3d.current_rsx_state) {
             dr->vp_x = s_d3d.current_rsx_state->viewport_x;
