@@ -105,6 +105,7 @@ This is a **beta**. The campaign has been played up to Cheddar Gorge. Later leve
 
 ### Diagnostics
 
+- `PORT_PPU_SAMPLE=1` (off by default; Launcher: Advanced › Testing (diagnostic logs) › *Game thread CPU profile*): a sampling profiler of the game's main thread, about 1000 samples a second. At exit `[ppu-sample]` lines in `run.log` give the 50 functions it spent most time in (game code and port code, with how much of it was waiting) and the 50 game functions including the port / firmware calls they made; a short top-5 line every 30 s and `logs\ppu_sample_*.txt` keep the data if the game does not exit cleanly. To find what keeps the game thread from 60 fps. *Not yet tested in game.*
 - **Stray triangles on out-of-bounds water** (*Not yet tested*): `RFOM_RTVTX_DBG=1` names draws whose vertices or indices come from memory the GPU last rendered into (the RPCS3 *Write Color Buffers* family, RPCS3 #15671); the renderer keeps those pixels only on the GPU, so such a draw reads stale bytes. `RFOM_RTVTX_SKIP=1` drops those draws. Both off by default.
 - `RSX_RECPROF=1`: `[recprof]` lines every 5 s with the RSX FIFO thread's per-draw recording cost split by step.
 - `RSX_MT_REPLAY_AB=N` (with `RSX_MT_REPLAY=1`): blocks of N large batches alternate one command list and multi-threaded recording; `[mtreplay-ab]` lines every 5 s give the render thread's ms per batch for each, from one run. A first run in level20 found the two about even.

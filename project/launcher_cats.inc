@@ -45,7 +45,7 @@ static const CatGroup g_cat[] = {
                                                   "t_rtvtxskip t_evqdestroy t_locksleep t_sigpoll t_lwmutex t_ftexclude t_blitwait t_statspause t_fsprefetch t_icallcache t_icall2way t_fpprec t_vtxexact t_texexact t_texwatch t_rtreadstamp t_cubeface t_shadowborder t_alphafloat t_clipmask t_lodscene t_sampaddr t_fmadds_fused t_fmas_exact t_farith_exact t_vmx_nj t_vexplog t_spu_xfloat t_shaderrec cheat_unlock t_spu_fpmode t_spu_dpnear t_cathassist t_creamprobe t_airate30 t_rtblit t_mirrorhw t_camfilldecay t_mvmrt t_spu_dpdenorm",
       "Untested fixes in this build, all On (Unlock all extras is a cheat and Record shaders is for building the shared "
       "shader list, both Off). If something breaks, set its row Off and report which." },
-    { P_ADVANCED, "TESTING (DIAGNOSTIC LOGS)",    "t_frametime t_statslog t_hitchlog t_hitchimports t_fgdiag t_rtvtxdbg t_recprof t_mtreplayab t_spujobs t_pmstublog",
+    { P_ADVANCED, "TESTING (DIAGNOSTIC LOGS)",    "t_frametime t_statslog t_hitchlog t_hitchimports t_ppusample t_fgdiag t_rtvtxdbg t_recprof t_mtreplayab t_spujobs t_pmstublog",
       "Logs for bug reports, all Off. Turn one on only for a test run; they are written to the logs folder." },
     { P_ADVANCED, "START-UP AND QUITTING",        "skipintro quit", nullptr },
     { P_ADVANCED, "GAMEPLAY",                     "gore dyndiff", nullptr },

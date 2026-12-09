@@ -603,6 +603,7 @@ extern "C" int rfom_stats_log(void)
     return on;
 }
 #include "port_hitchcatch.h"   /* PORT_HITCHCATCH=<ms>: stacks of the key threads on a hitch */
+#include "port_ppu_sample.h"   /* PORT_PPU_SAMPLE=1: main PPU thread sampling profiler */
 /* PORT_HITCH_LOG=1 (off by default; Launcher: Advanced > Testing): where the
  * level program's frame time goes, the Fall of Man counterpart of the R2/R3
  * "[hitch] 5 s:" line. Every 5 s: frame-time p50 / p99 / max, frames over 25
@@ -742,6 +743,7 @@ extern "C" int rfom_frame_wait(uint64_t target, uint32_t last_ea)
     rfom_reflex_sim_end();
     const int r = rfom_frame_wait_impl(target, last_ea);
     port_hitchcatch_frame(-1, 0);   /* frame numbers / pauses: hitchcatch counts and watches g_ps3_host_paused */
+    port_ppu_sample_frame();        /* PORT_PPU_SAMPLE=1: samples this (the main PPU) thread */
     rfom_reflex_sim_start();
     if (hw0 > 0.0) { const double t = hitch_now_ms(); hitch_frame(t, t - hw0); }
     return r;

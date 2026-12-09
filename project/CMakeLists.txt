@@ -209,6 +209,7 @@ add_executable(${PROJECT_NAME}
     main.cpp
     stubs.cpp
     port_hitchcatch.cpp   # PORT_HITCHCATCH=<ms>: key-thread stacks on frame hitches (off by default)
+    port_ppu_sample.cpp   # PORT_PPU_SAMPLE=1: main PPU thread sampling profiler (off by default)
     rfom_mods.cpp     # RFOM_MODS: mods folder (file overrides)
     rfom_pcfeat.cpp   # F3 performance overlay, toasts
     rfom_trophies.cpp # trophy unlock toasts / Saved Games record (sceNpTrophy hook)

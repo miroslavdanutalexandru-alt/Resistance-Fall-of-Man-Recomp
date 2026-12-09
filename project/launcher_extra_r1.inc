@@ -601,6 +601,11 @@ static void lx_register()
            "thread waited in longest (ms and calls per frame), so the everyday \"blocked in imports\" time can be "
            "attributed, not only that of 50 ms frames. Off: nothing added.",
            "PORT_HITCH_IMPORTS", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_ppusample", "Game thread CPU profile",
+           "Log. About every 1 ms notes which function the game's main thread is running, and at exit writes the 50 "
+           "busiest (game code and port code, with the share spent waiting) to logs\\run.log, plus a short line every "
+           "30 s and logs\\ppu_sample_*.txt. For 60 fps reports; costs the game thread about 3%. Off: nothing written.",
+           "PORT_PPU_SAMPLE", { {"Off", "0"}, {"On", "1"} });
     lx_add(6, "t_recprof", "Renderer draw-cost log",
            "Log. Every 5 s writes how long the renderer thread spends recording each draw, step by step, to "
            "logs\\run.log. For performance reports. Off: nothing written.",
