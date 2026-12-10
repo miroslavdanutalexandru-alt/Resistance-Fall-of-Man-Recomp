@@ -66,7 +66,7 @@ Xbox and PlayStation controllers work and can be swapped at any time; button pro
 - **Real mouse look** (not stick emulation), rebindable keys, separate melee and interact keys, gyro aiming, modern stick aiming.
 - **PC remaster options**, all off by default: motion blur, colour grading, headphone 3D audio, surround sound, ambient occlusion and more. One switch returns to the original PS3 look.
 - **Launcher** with hardware detection, presets (including Steam Deck / handheld) and automatic updates.
-- **Achievements** (fan-made), PS3-style trophy pop-ups, **texture packs**, mods folder, Discord status, benchmark mode.
+- **Achievements** (fan-made), PS3-style trophy pop-ups, **texture-pack support** (for modder-made packs), mods folder, Discord status, benchmark mode.
 - Saves in *Saved Games* with automatic backups; crash and freeze reports are written automatically.
 - Steam Deck / Linux through Proton (experimental).
 
