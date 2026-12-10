@@ -95,3 +95,4 @@ fall_*.bin
 # Online account (PORT_ONLINE): holds the player's password
 /online.ini
 /user.bat
+/compendium/

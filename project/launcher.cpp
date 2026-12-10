@@ -700,7 +700,7 @@ static int g_drag = 0;                   // slider being dragged
 // toggles
 enum { TG_INVERT = 1 };
 // buttons
-enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK, BT_HANDHELD,
+enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK, BT_HANDHELD, BT_COMPENDIUM,
        BT_HOME_PLAY = 60, BT_HOME_UPDATE };
 // key capture
 static int g_cap_a = -1, g_cap_k = -1;   // action/slot being captured (-2 = mouse release key)
@@ -1168,6 +1168,10 @@ static void layout()
         Widget& br = add(W_BUTTON, RectF(x + SF(364), y, SF(190), SF(38)), BT_REPORT);
         br.title = "Report a problem";
         br.help = "Packs the last crash, logs, settings and PC info into a zip on your Desktop to attach to a bug report.";
+        y += SF(50);
+        Widget& bc = add(W_BUTTON, RectF(x, y, SF(170), SF(38)), BT_COMPENDIUM);
+        bc.title = "Compendium";
+        bc.help = "Weapons, enemies and intel, read from your own game files by Setup (opens in your web browser).";
         y += SF(38);
         y += SF(30);
         deco(D_H2, RectF(x, y, w, SF(22)), "RESET"); y += SF(30);
@@ -2310,6 +2314,11 @@ static void click(int i, float x, float y)
         else if (w.id == BT_REBUILD_SHADERS) rebuild_shader_cache();
         else if (w.id == BT_FOLDER) ShellExecuteA(g_hw, "open", g_dir, NULL, NULL, SW_SHOWNORMAL);
         else if (w.id == BT_REPORT) port_report_ui(g_hw);
+        else if (w.id == BT_COMPENDIUM) {
+            const std::string c = path_of("compendium\\index.html");
+            if (GetFileAttributesA(c.c_str()) != INVALID_FILE_ATTRIBUTES) ShellExecuteA(g_hw, "open", c.c_str(), NULL, NULL, SW_SHOWNORMAL);
+            else MessageBoxA(g_hw, "The Compendium is made by Setup from your own game files, after the build.\n\nRun Setup again to make it (the game is not rebuilt when nothing changed).", "Compendium", MB_OK | MB_ICONINFORMATION);
+        }
         else if (w.id == BT_LOGS) { CreateDirectoryA(path_of("logs").c_str(), NULL);
                                     ShellExecuteA(g_hw, "open", path_of("logs").c_str(), NULL, NULL, SW_SHOWNORMAL); }
         else if (w.id == BT_WEB) ShellExecuteA(g_hw, "open", "https://github.com/" DIST_REPO, NULL, NULL, SW_SHOWNORMAL);

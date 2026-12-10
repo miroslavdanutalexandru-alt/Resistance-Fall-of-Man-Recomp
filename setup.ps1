@@ -953,6 +953,19 @@ Show-DiskUsage $Port
 $missing = @('build\ResistanceFoM.exe', 'build_game\ResistanceFoMGame.exe', 'Launcher.exe' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Port $_)) })
 if ($missing) { Fail "The build finished but $($missing -join ', ') is missing - an antivirus may have quarantined it (check its quarantine/history, restore the file and add the port folder to the exclusions), or see logs\build.log." }
 
+# The Compendium (weapons, enemies and intel, read from the game files above; the launcher's Compendium button opens it).
+# An extra: nothing here stops Setup, and it is only built again when the game files change.
+try {
+    & $py -c "import PIL, numpy" 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Info "Installing Pillow and numpy (for the Compendium's pictures)..."
+        $cPortable = $py.StartsWith((Get-BtCache) + '\', [StringComparison]::OrdinalIgnoreCase)
+        $cArgs = @('-m', 'pip', 'install') + $(if ($cPortable) { @() } else { @('--user') }) + @('--quiet', '--disable-pip-version-check', 'pillow', 'numpy')
+        & $py @cArgs 2>&1 | ForEach-Object { "$_" } | Out-Host
+    }
+    Info "Compendium: reading weapons, enemies and intel from your game files..."
+    & $py (Join-Path $Port 'tools\compendium\build_compendium.py') --port $Port 2>&1 | ForEach-Object { Info "$_" }
+} catch { Info "The Compendium could not be built ($_). The game is not affected." }
 Complete-SpStep
 Write-SpTimingSummary
 Save-SpTimings

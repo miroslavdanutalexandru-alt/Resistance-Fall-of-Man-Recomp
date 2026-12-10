@@ -2,6 +2,11 @@
 
 > The detailed part of the old README, moved here unchanged. Where the text says *see Section*, that section is on this page or on another one: [Install](INSTALL.md) · [Controls](CONTROLS.md) · [Features](FEATURES.md) · [Settings](SETTINGS.md) · [Technical](TECHNICAL.md) · [FAQ & known issues](FAQ.md) · [Changelog](CHANGELOG.md). Back to the [README](../README.md).
 
+## Compendium
+
+Setup reads the game's own weapon, enemy and intel entries (text, pictures and stat sheets) from your copy of the game and makes a local page, `compendium\index.html`. The launcher's **Compendium** button (under *Folders*) opens it in your web browser; it has a search box. Nothing is downloaded or shipped with the port: the page is made on your PC in a few seconds, and only made again when the game files change. To make it by hand: `python tools\compendium\build_compendium.py` (`--force` makes it again).
+
+Resistance: Fall of Man: weapons, Chimera and vehicles with their intel pictures, and the intel documents by chapter. The game data has no weapon stat numbers, so there are none.
 ## Highlights
 
 - **60 fps and higher** (30 to 165, *Just under refresh* for G-Sync / FreeSync, or unlimited). Game speed is correct at every frame rate.
