@@ -461,10 +461,8 @@ static void lx_register()
            "gone for 2 seconds, even while the camera moves. Off: generated anyway (the ghosting can come back).",
            "RFOM_FG_HUD_LOST_PAUSE", { {"On", "1"}, {"Off", "0"}, {"Stronger", "2"} });
     lx_add(6, "t_srvcache", "Texture-view cache",
-           "Performance experiment: texture views are reused instead of made again for every draw. On + check (this "
-           "test build's default) also compares each reused view with a fresh one and writes a line to logs\\run.log "
-           "only if they differ, plus one summary when the game closes; please send run.log. Off: no cache.",
-           "RSX_SRV_CACHE", { {"On + check (logs mismatches)", "2"}, {"Off", "0"}, {"On", "1"} });
+           "Speed-up: texture views are reused instead of made again for every draw. Off: no cache.",
+           "RSX_SRV_CACHE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_frametime", "Frame-time report",
            "Log. Writes logs\\frametimes_<date>.txt when the game closes: average fps, 1% lows, the worst spikes and "
            "hitches (Scroll Lock marks a moment). Useful for the York / Grimsby performance test. Off: nothing written.",
@@ -1077,6 +1075,7 @@ static void lx_write_bat(FILE* f)
 {
     bool online = false;
     for (auto& o : g_lx) {
+        if (g_set[o.si].nobat) continue;
         const char* v = g_set[o.si].choices[g_set[o.si].sel].value;
         if (!strcmp(o.env, "PS3_NET_ONLINE") && *v) online = true;
         if (*v) fprintf(f, "set \"%s=%s\"\n", o.env, v);

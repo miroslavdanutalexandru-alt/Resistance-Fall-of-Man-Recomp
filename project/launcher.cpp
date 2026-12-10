@@ -64,6 +64,8 @@ struct Setting {
     std::vector<Choice> choices;
     int def;
     int sel;
+    bool hidden = false;  // on no page (launcher_cats.inc P_HIDDEN): keeps its default, settings.ini is ignored
+    bool nobat = false;   // hidden log / trace option: nothing written to settings.bat
 };
 
 enum { S_DISPLAY, S_WINDOW, S_FPS, S_VSYNC, S_RES, S_FSR, S_UPSCALE, S_ANISO, S_FILTER, S_SHARPEN,
@@ -301,7 +303,7 @@ static void load_settings()
         if (!strcmp(line, "fov")) { int x = atoi(v); if (x >= FOV_MIN && x <= FOV_MAX) g_fov = x; }
         if (!strcmp(line, "gamefiles")) g_gamefiles = port_gamefiles_path_problem(v).empty() ? port_gamefiles_clean(v) : "";
         for (auto& s : g_set)
-            if (!strcmp(s.key, line))
+            if (!s.hidden && !strcmp(s.key, line))
                 for (size_t i = 0; i < s.choices.size(); i++)
                     if (!strcmp(s.choices[i].value, v)) s.sel = (int)i;
     }
@@ -986,8 +988,8 @@ static void layout()
              "Direct3D 12 renderer and keyboard & mouse controls. No emulator.");
         y += SF(58);
         deco(D_ABOUT_TEXT, RectF(x, y, w, SF(48)),
-             "Work in progress. It has been tested on one PC and played from the start through Grimsby; later "
-             "levels are untested and may crash or look wrong.");
+             "The whole campaign is playable. Found a problem? The Report a problem button below makes a zip to "
+             "attach to a GitHub issue.");
         y += SF(52);
         {
             const std::string ver = dist_read_line(path_of("VERSION"));
@@ -1021,7 +1023,7 @@ static void layout()
         Widget& b2 = add(W_BUTTON, RectF(x + SF(182), y, SF(150), SF(38)), BT_LOGS);
         b2.title = "Open logs"; b2.help = "Log files from the last run. Attach logs\\run.log when reporting a bug.";
         Widget& b3 = add(W_BUTTON, RectF(x + SF(344), y, SF(170), SF(38)), BT_WEB);
-        b3.title = "Project page"; b3.help = "github.com/Psyykosis/Resistance-Fall-of-Man-Recomp";
+        b3.title = "Project page"; b3.help = "github.com/" DIST_REPO " (releases, issues; based on Psyykosis' original recomp)";
         y += SF(50);
         Widget& b4 = add(W_BUTTON, RectF(x, y, SF(170), SF(38)), BT_SAVES);
         b4.title = "Open save folder"; b4.help = "Your saved games (see Display \xE2\x80\xBA Save location).";
@@ -1318,7 +1320,12 @@ static void paint(HDC hdc)
             if (rx > lx + SF(10)) { Pen ln(Color(160, C_ACCENT.GetR(), C_ACCENT.GetG(), C_ACCENT.GetB()), SF(1));
                                     g.DrawLine(&ln, lx, SF(87), rx, SF(87)); }
         }
-        text(g, L"PC port \x00B7 work in progress", f_tiny, C_FAINT, RectF(SF(26), SF(98), SF(SIDEBAR - 30), SF(18)));
+        {   // "PC Port · 0.4.0-beta" (VERSION)
+            static std::wstring tag;
+            if (tag.empty()) { const std::string v = dist_read_line(path_of("VERSION"));
+                               tag = L"PC Port \x00B7 " + (v.empty() ? std::wstring(L"native") : W(v)); }
+            text(g, tag.c_str(), f_tiny, C_FAINT, RectF(SF(26), SF(98), SF(SIDEBAR - 30), SF(18)));
+        }
         for (int i = 0; i < (int)g_w.size(); i++) {
             const Widget& w = g_w[i];
             if (w.t == W_NAV) {
@@ -2074,7 +2081,7 @@ static void click(int i, float x, float y)
         else if (w.id == BT_REPORT) port_report_ui(g_hw);
         else if (w.id == BT_LOGS) { CreateDirectoryA(path_of("logs").c_str(), NULL);
                                     ShellExecuteA(g_hw, "open", path_of("logs").c_str(), NULL, NULL, SW_SHOWNORMAL); }
-        else if (w.id == BT_WEB) ShellExecuteA(g_hw, "open", "https://github.com/Psyykosis/Resistance-Fall-of-Man-Recomp", NULL, NULL, SW_SHOWNORMAL);
+        else if (w.id == BT_WEB) ShellExecuteA(g_hw, "open", "https://github.com/" DIST_REPO, NULL, NULL, SW_SHOWNORMAL);
         else if (w.id == BT_CONTROLS_TXT) { ctl_save(); ShellExecuteA(g_hw, "open", "notepad.exe", path_of("controls.txt").c_str(), NULL, SW_SHOWNORMAL); }
         break;
     default: break;
@@ -2273,6 +2280,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmd, int show)
     lx_init_dirs();                         // launcher_extra_r1.inc: build_feat\Launcher.exe -> the port folder
     dist_init();                            // launcher_dist.inc: "updates" option, Wine / Deck choices
     lx_register();                          // launcher_extra_r1.inc: the extras' settings (after "updates")
+    cat_mark_hidden();                      // launcher_cats.inc: testing / log rows keep their defaults
     // test hook: "Launcher.exe --resave" reads settings.ini and writes settings.ini and settings.bat again (no window)
     if (cmd && strstr(cmd, "--resave")) { load_settings(); return save_settings() ? 0 : 1; }
     if (cmd && strstr(cmd, "--play")) return play_headless();

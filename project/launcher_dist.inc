@@ -44,18 +44,16 @@ static void dist_add_choice(const char* key, const char* after, const char* labe
     for (size_t i = 0; i < s->choices.size(); i++) if (defv == s->choices[i].value) s->def = (int)i;
 }
 
-// "Updates" (PC options): "1" Notify (the default, and the old "On"), "2" Auto-install, "0" Off. R2 / R3 list
+// "Updates" (PC options): "2" Auto-install (the default), "1" Notify (the old "On"), "0" Off; a saved choice is kept. R2 / R3 list
 // it through add_option; R1 appends it after the built-in settings (S_UPDATES) and its layout() places the row.
 static void dist_register_updates_option()
 {
-    const char* help = "Notify: when the launcher opens, it asks GitHub whether a newer version of the port has been "
-                       "released and offers to install it (download, update, rebuild - about 10 minutes; your "
-                       "settings, saves and game files are kept). Auto-install: asks once, then updates. "
-                       "Off: never checks.";
+    const char* help = "Auto-install: when a new version is out, the launcher installs it after one Yes (settings, "
+                       "saves and game files are kept). Notify: shows the choices first. Off: never checks.";
 #ifdef DIST_ADD_OPTION
-    add_option(SEC_PC, "updates", "Updates", help, nullptr, { {"Notify", "1"}, {"Auto-install", "2"}, {"Off", "0"} }, 0);
+    add_option(SEC_PC, "updates", "Updates", help, nullptr, { {"Auto-install", "2"}, {"Notify", "1"}, {"Off", "0"} }, 0);
 #else
-    g_set.push_back({ "updates", "Updates", help, { {"Notify", "1"}, {"Auto-install", "2"}, {"Off", "0"} }, 0 });
+    g_set.push_back({ "updates", "Updates", help, { {"Auto-install", "2"}, {"Notify", "1"}, {"Off", "0"} }, 0 });
 #endif
 }
 #ifndef DIST_ADD_OPTION
