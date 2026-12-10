@@ -33,6 +33,6 @@ After playing, click **Export discovered shader pipelines** in the launcher's *S
 - Falling through the floor has been seen a few times.
 - Frame Generation still shows some artifacts.
 - The Auger see-through shimmer fix is turned off for now (it made the screen flicker).
-- Levels after Cheddar Gorge haven't been tested.
+- Levels after Cheddar Gorge have had little testing (one full playthrough reported on 0.3.1, issue #48).
 
 **Full list of changes:** [docs/CHANGELOG.md](https://github.com/miroslavdanutalexandru-alt/Resistance-Fall-of-Man-Recomp/blob/main/docs/CHANGELOG.md). Problems: please follow [docs/REPORTING.md](https://github.com/miroslavdanutalexandru-alt/Resistance-Fall-of-Man-Recomp/blob/main/docs/REPORTING.md) and attach `logs\run.log`.

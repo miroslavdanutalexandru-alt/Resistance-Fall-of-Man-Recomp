@@ -2,7 +2,7 @@
 
 A native Windows version of the PS3 game *Resistance: Fall of Man*. Nothing is emulated: the game's own code is translated and built into a real PC program, on your PC, from your own copy of the game. It has its own Direct3D 12 renderer with NVIDIA DLSS / DLAA, AMD FSR 3.1 and Intel XeSS, high frame rates, ultrawide, and real keyboard and mouse controls.
 
-> ⚠️ **Not perfect.** I have only tested it **on my own PC**, and the campaign has been played up to Cheddar Gorge; later levels are untested, so things could go wrong there. Some crashes or freezes may happen. It is a **beta**.
+> ⚠️ **Not perfect.** I have only tested it **on my own PC**, and I have played up to Cheddar Gorge. A player has reported finishing the whole campaign on 0.3.1 ([#48](https://github.com/miroslavdanutalexandru-alt/Resistance-Fall-of-Man-Recomp/issues/48)), but the later levels have had much less testing. Some crashes or freezes may happen. It is a **beta**.
 
 > **No game files and no translated game code are distributed**, in this repository or in the installer. You need your own copy of the game. Setup builds the game on your PC from that copy, and nothing it makes ever leaves your PC. ([Details](docs/TECHNICAL.md#how-it-works))
 
@@ -89,7 +89,7 @@ A game like this has to prepare ("compile") a graphics shader the first time it 
 - Rare shadow flicker, rare FSR ghosting on the sky, stray triangles on out-of-bounds water.
 - Frame Generation is experimental and still shows some artifacts.
 - Cutscenes jitter slightly.
-- Levels after Cheddar Gorge (including the Rollers) are untested.
+- Levels after Cheddar Gorge (including the Rollers) have had little testing (one full playthrough reported on 0.3.1).
 - Many fixes in 0.4.0 are marked *not yet tested in game*; please tell me how they work.
 
 Full list with details: [docs/FAQ.md](docs/FAQ.md#known-issues).

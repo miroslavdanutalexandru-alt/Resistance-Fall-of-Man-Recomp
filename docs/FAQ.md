@@ -28,7 +28,7 @@ The fix was built and checked, but nobody has played through that spot with it y
 
 ## Status
 
-- The campaign has been played up to Cheddar Gorge. Later levels haven't been tested yet, so problems are possible there.
+- I have played up to Cheddar Gorge. A player has reported finishing the whole campaign on 0.3.1 (issue #48), but the later levels have had much less testing, so problems are possible there.
 - Crashes and freezes are rare. Crash and hang reports are written automatically (see *Crash and hang reports*), and the port can restart the game process after a freeze.
 - The game is mostly CPU-bound and uses little GPU. CPU use and temperatures are far lower than when emulating the game.
 

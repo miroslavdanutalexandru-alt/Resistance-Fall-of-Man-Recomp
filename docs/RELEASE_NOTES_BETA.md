@@ -6,7 +6,7 @@ A native PC port of *Resistance: Fall of Man* (PS3) built by static recompilatio
 
 > **No game files and no prebuilt game are included.** This release is the source code plus Setup. You need your own legally dumped copy of the game (see [INSTALL.md](INSTALL.md)); Setup builds the game on your PC from that copy.
 
-This is a **beta**. The campaign has been played up to Cheddar Gorge. Later levels haven't been tested. Please report what you find (see [REPORTING.md](REPORTING.md)).
+This is a **beta**. I have played up to Cheddar Gorge; a player has reported finishing the whole campaign on 0.3.1 (issue #48), but the later levels have had much less testing. Please report what you find (see [REPORTING.md](REPORTING.md)).
 
 > **Before you start**
 > - **Automatic updates are now on by default.** From 0.4.0 the launcher updates itself when a new version is out, keeps your settings, saves and game copy, and puts the old files back if anything fails. Prefer to be asked first? Set *Updates* to *Notify* (or *Off*) in the launcher.
@@ -43,7 +43,7 @@ After playing, click **Export discovered shader pipelines** in the launcher's *S
 - Falling through the floor has been seen a few times.
 - Frame Generation still shows some artifacts.
 - The Auger see-through shimmer fix is turned off for now (it made the screen flicker).
-- Levels after Cheddar Gorge haven't been tested.
+- Levels after Cheddar Gorge have had little testing (one full playthrough reported on 0.3.1, issue #48).
 
 **Full list of changes:** [CHANGELOG.md](CHANGELOG.md). Problems: please follow [REPORTING.md](REPORTING.md) and attach `logs\run.log`.
 
