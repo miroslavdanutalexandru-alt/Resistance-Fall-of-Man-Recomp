@@ -3005,6 +3005,9 @@ static void prompts_apply(uint32_t base, uint32_t end, int mode, uint32_t* blkp,
         i += m;
     }
     if (first) { char mp[MAX_PATH] = ""; GetModuleFileNameA(NULL, mp, MAX_PATH);   /* a level is loading: Space = Start until the player moves */
+      { static int dn = 0; const char* e = getenv("RFOM_TEXT_DUMP");   /* diagnostic: the level text files as loaded */
+        if (e && atoi(e) && dn < 8) { char fn[64]; snprintf(fn, sizeof fn, "logs\\text_%d.bin", dn++);
+          if (FILE* f = fopen(fn, "wb")) { fwrite(p, 1, end, f); fclose(f); fprintf(stderr, "[text] dump %s (%u bytes)\n", fn, end); } } }
       const char* b = strrchr(mp, '\\'); b = b ? b + 1 : mp;
       /* v162b: not when the pause menu loads its text (play was running a moment ago) -- Space there is Cross */
       const ULONGLONG t = GetTickCount64();
