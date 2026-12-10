@@ -97,7 +97,8 @@ All of these are off by default. In game, the F10 / F9 menu lists them, with an 
 - **Automatic updates are now on by default:** when a new version is out, the launcher downloads it, rebuilds only what changed and keeps your settings, saves and game copy. If anything fails, the old files are put back. Set *Updates* to *Notify* (or *Off*) to be asked first.
 - **Verify game files** (Saves & tools): checks every game file and lists any that need copying again.
 - **Export discovered shader pipelines** (Saves & tools): see *Shaders* below.
-- Each new fix has its own switch, so it can be turned off again if it causes trouble (see *For testers / technical*).
+- Testing and diagnostic options are no longer shown: every new fix is on, every log is off. Testers can still set any switch in a `user.bat` next to `run.bat` (see [SETTINGS.md](SETTINGS.md)).
+- Texture-view cache is now simply On (19 million self-checks found no difference), saving CPU time per draw.
 - PC remaster options grouped on the Graphics, Audio and Controls pages.
 - Tool for building a faster, profile-optimised game automatically (advanced).
 - Automatic checks on GitHub for new contributions (thanks to undecuple, PRs #32-#35).

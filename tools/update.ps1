@@ -130,7 +130,7 @@ function Pause-End { if (-not $Unattended) { Write-Host ''; Read-Host 'Press Ent
 $ProtectedTop = @('.git', '.upd', 'game', 'gamedata', 'logs', 'shadercache', 'cache', 'lle', 'rsxcap', 'scratch', 'dist', 'mods',
                   'screenshots', 'save_backups', 'rpcs3', '__pycache__')
 $ProtectedTopLike = @('gamefiles*', 'recompiled*', 'build*', 'backup_build_*')   # folders only (build.bat is a file)
-$ProtectedFiles = @('settings.ini', 'settings.bat', 'portable.txt', 'trophies.json', 'launcher.exe', 'mouselook_r2.cfg',
+$ProtectedFiles = @('settings.ini', 'settings.bat', 'user.bat', 'portable.txt', 'trophies.json', 'launcher.exe', 'mouselook_r2.cfg',
                     'mouselook_r3.cfg', 'controls.txt.bak', 'gamefiles.copying', 'install_manifest.txt')
 $ProtectedLike = @('tools/ffmpeg_bin/*', 'tools/dlss/*', 'tools/xess/*', 'tools/streamline/*', 'tools/shaderscan.exe*',
                    'tools/key_vault.cpp', 'tools/ffx_bin/*.download', 'tools/ffx_bin/amd_fidelityfx_framegeneration_dx12.dll',

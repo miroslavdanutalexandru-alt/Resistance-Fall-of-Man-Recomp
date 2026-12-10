@@ -1,5 +1,7 @@
 # Settings
 
+> **From 0.4.0-beta** the launcher no longer shows the *Advanced › Testing* and diagnostic options: the fixes there are on by default and the logs are off. Where this page names a launcher row under *Advanced › Testing*, set its switch in a `user.bat` file next to `run.bat` instead (one `set "NAME=value"` per line; the launcher and updates never change it). Delete `user.bat` to go back to the defaults.
+
 > The detailed part of the old README, moved here unchanged. Where the text says *see Section*, that section is on this page or on another one: [Install](INSTALL.md) · [Controls](CONTROLS.md) · [Features](FEATURES.md) · [Settings](SETTINGS.md) · [Technical](TECHNICAL.md) · [FAQ & known issues](FAQ.md) · [Changelog](CHANGELOG.md). Back to the [README](../README.md).
 
 All launcher settings and the switches (environment variables) behind them. More switch tables are on the other pages: [Features](FEATURES.md) (PC features, ultrawide, frame rate, audio), [Controls](CONTROLS.md) (controllers, co-op), [Technical](TECHNICAL.md) (shaders and performance switches), and the new switches of each release in the [changelog](CHANGELOG.md).
