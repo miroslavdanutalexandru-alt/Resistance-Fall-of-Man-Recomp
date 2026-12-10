@@ -10,7 +10,7 @@ BCUS98107**).
    `C:\Games\ResistancePort`. Don't run Setup from inside the zip viewer.
 2. Run **`Setup.exe`**. If Windows shows *"Windows protected your PC"*, see [SmartScreen](#windows-protected-your-pc-smartscreen).
 3. **Your game:** click **ISO...** or **Folder...** and pick your copy. Setup checks it at once and says what is
-   wrong if it can't be used (see the README, *If your game copy is not accepted*).
+   wrong if it can't be used (see [If your game copy is not accepted](#if-your-game-copy-is-not-accepted)).
 4. Click **Install** and wait. Setup:
    - installs the missing build tools (one administrator prompt; see [Build tools](#build-tools));
    - copies the game files into the port folder;
@@ -49,7 +49,7 @@ If you pick a game folder on the same drive as the port, Setup can move it inste
 the 15.5 GB for the game files. An ISO is always copied from (it is left as it is).
 
 The game files can live on another drive: after Setup, move the `gamefiles` folder and pick it in the launcher
-(**Saves & tools > Game files folder**). Updates and rebuilds then use it too (see the README FAQ).
+(**Saves & tools > Game files folder**). Updates and rebuilds then use it too (see the [Setup FAQ](#setup-faq)).
 
 The build tools take about 8 GB on C: (Visual Studio Build Tools with the Windows SDK about 5 GB, LLVM about
 2.8 GB, CMake, Ninja and Python about 0.5 GB), plus temporary installer files.
@@ -205,7 +205,7 @@ Restart the PC (Visual Studio's installer sometimes needs that) and click **Resu
 
 ### The game copy is not accepted
 
-See the README, *If your game copy is not accepted*. Only the version listed there is supported.
+See [If your game copy is not accepted](#if-your-game-copy-is-not-accepted). Only the version listed there is supported.
 
 ### Anything else
 
@@ -217,7 +217,7 @@ say what went wrong. To report a problem, see [REPORTING.md](REPORTING.md) (it e
 1. Install the tools in [Build tools](#build-tools) (with Visual Studio Build Tools: the *Desktop development
    with C++* workload).
 2. Run `Setup.bat` (or `powershell -ExecutionPolicy Bypass -File setup.ps1 -Game "<path to ISO or folder>"`).
-   See the README for details.
+   See [Manual install (advanced)](#manual-install-advanced-1) below for details.
 
 Useful `setup.ps1` options: `-Game <path>`, `-GameCopyMode Copy|Move`, `-AcceptSdkLicenses` / `-NoOptionalSdks`,
 `-Unattended` (no questions; the log goes to `logs\setup_script.log`; it installs no build tools unless `-InstallTools` or `-PortableTools` is given - it stops and lists the missing ones; if you chose the portable tools before, it fetches missing ones into `tools_cache\` again. Updates run Setup this way),
@@ -234,3 +234,123 @@ Testing without changing anything: `Setup.exe --dry-run` prints the tool check, 
 run, the game check (`--game <path>`), the disk space, the job counts (`--ram-gb 16 --free-gb 12 --cores 8` to
 simulate another PC), the resume state and the uninstall list (`--uninstall --dry-run`). From PowerShell, pipe it
 (`.\Setup.exe --dry-run | Out-Host`) so the output is shown.
+
+---
+
+*The sections below were moved here from the README.*
+
+## What you need
+
+- A PC running Windows 10 or 11 (64-bit).
+- A CPU with AVX2 (Intel 4th generation or newer, or any AMD Ryzen). Older CPUs get the slower variant without AVX2 (`build_baseline\`, built by setup); its minimum is SSE4.1 (Intel Core 2 Penryn / 45 nm or newer, AMD Bulldozer / FX or newer). On a CPU below that, the game says the processor is below the minimum (SSE4.1) and exits; setup skips the variant without AVX2 only when Windows reports SSE4.1 as missing (older Windows 10 versions can't tell, and then it is built as usual).
+- A DirectX 12 GPU. It has been tested on AMD (RX 6700 XT) and NVIDIA (RTX 5070) cards. DLSS needs a GeForce RTX card; every other GPU uses FSR 3.1 or Intel XeSS (XeSS runs on any DirectX 12 GPU with Shader Model 6.4).
+- Your own dump of **Resistance: Fall of Man, US disc (BCUS98107), version 1.00**: the folder that contains `PS3_GAME`, the same kind of folder RPCS3 uses. Other regions and patched versions are not supported yet.
+- About 25 GB of free disk space: 16 GB for the game files, the rest for the build tools and the build.
+- An internet connection for setup.
+
+## Install
+
+**Quick install (recommended):**
+
+1. Download the release zip from the Releases page and unzip all of it to a folder with no spaces in the path, for example `C:\Games\ResistancePort`.
+2. Run **`Setup.exe`** in that folder. (It is not code-signed: if Windows says *"Windows protected your PC"*, click **More info → Run anyway**.)
+3. Pick your game: **ISO...** or **Folder...**. Setup checks the copy at once and says what to do if it can't be used (see *If your game copy is not accepted* below).
+4. Click **Install** and wait. Setup lists the build tools that are missing, says what each one is for and where it comes from, and asks before installing them (system-wide with one administrator prompt, or, experimental, portable inside the port folder; [details](INSTALL.md#build-tools)). Then it copies your game files, builds the game with as many parallel jobs as your RAM allows, adds Start-menu and desktop shortcuts and starts the launcher. It shows the progress and the time left. If it stops (error, sleep, power cut), run `Setup.exe` again and click **Resume**.
+
+The release contains no game code: the game is always built from your own copy. Requirements, disk space, build times, uninstalling and troubleshooting (SmartScreen, antivirus, low RAM, no winget): [docs/INSTALL.md](INSTALL.md).
+
+### Manual install (advanced)
+
+**With the Inno installer** (if a `-Setup-<version>.exe` is on the Releases page): download `ResistancePort-Setup-<version>.exe` from the Releases page and run it. It installs the port (default `C:\Games\ResistancePort`), adds Start-menu and desktop shortcuts, and asks for your game. It lists the copies it finds on the PC (common folders and RPCS3's game list); you can also type or paste a path, or use the **ISO...** / **Folder...** buttons. It checks the copy before going on and says what is wrong and what to do if it can't be used (see *If your game copy is not accepted* below). At the end it opens **Setup**, the window with the progress bar, with your game already filled in: click **Install** there (step 2 below). The installer contains only the port; the game files always come from your own copy. Use a decrypted ISO or a game folder (the same kind RPCS3 uses). Tick **Portable mode** to keep settings and saves only in the install folder.
+
+**By hand:**
+
+1. Download this repository (**Code → Download ZIP**) and unzip it to a path without spaces, for example `C:\Games\ResistancePort`.
+2. Double-click **`Setup.bat`**. It:
+   - lists the free build tools that are missing (Visual Studio 2022 Build Tools, LLVM, CMake, Ninja, Python), what each is for and where it comes from, and asks first: **S** installs them system-wide with `winget`, **P** puts them only into `tools_cache\` in the port folder (experimental), **N** stops. `Setup.bat -RemoveTools` removes what Setup installed again ([docs/INSTALL.md](INSTALL.md#removing-the-build-tools));
+   - looks for your game (an ISO or a game folder), checks it, then copies it into the port folder (or moves a folder, if it's on the same drive);
+   - decrypts the game's two program files using the application keys from RPCS3's public source code;
+   - downloads the DLSS SDK and FFmpeg;
+   - generates the game code from your copy and builds the game.
+
+   The first run takes a while: installing the tools, plus a 20 to 60 minute build.
+3. Play with **`Launcher.exe`**. On the first start it detects your hardware and picks recommended settings; everything is adjustable there.
+
+Run Setup again only after downloading a newer version of the port.
+
+**Choosing the game in Setup.bat:** it lists the copies it found, numbered. Type a number, or type or paste the path of the ISO or game folder (you can also drag it into the window). **B** opens a file picker (Windows only). `Setup.bat -Game "<path>"` skips the question. The path can be an ISO, the game folder, or a file inside it. An ISO is opened by Windows, copied from and closed again; if Windows can't open it, Setup reads it directly.
+
+### Setup FAQ
+
+- **Why does the first setup take so long? Is it a one-time thing?** Mostly, yes. The first run installs the build tools (10-30 minutes, once per PC), copies your game (5-15 minutes) and then compiles the whole game from your copy. That compile is the long part: the generated game code is split into a few very large files, each needing up to 4 GB of RAM, so a PC can only compile as many of them at once as its RAM allows. Measured on a 12-thread desktop CPU: about 20-30 minutes with 32 GB of RAM, 30-45 minutes with 16 GB, about 1 hour with 12 GB; slower CPUs, laptops on battery and antivirus scanning add to that. Setup prints its own estimate and the time each step took (in `logs\setup.log`).
+- **Updates are much faster.** Unzip the new version **over your existing port folder** (overwrite the files) and run Setup again: the tools, your game copy, the generated code and the compiled files are reused and only what changed is rebuilt, usually in 5-20 minutes. Unzipping into a **new** folder starts the game copy and the build from scratch again (the tools are still reused). When an update changes the code generator, Setup notices it by itself and generates the game code again (10-25 minutes; the first update after 0.2.3 does this once). Generated files that come out the same keep their date, so only the files that really changed are compiled again.
+- **Making the first build faster:** close browsers and games while it runs (free RAM = more files at once); put the port on an internal NTFS drive (not a USB/exFAT drive or a network drive); optionally exclude the port folder from Microsoft Defender's real-time scan (Windows Security, *Virus & threat protection > Manage settings > Exclusions > Add an exclusion > Folder*), which otherwise scans every file the build writes. Setup tells you if Defender is scanning the folder; it never adds the exclusion itself.
+- **How much disk space does it take, and what can I delete?** A finished install is about 20 GB: your game copy (`gamefiles`, the largest part), the generated code (`recompiled`), the compiled files (`build*` folders) and the tools. Keep them all: the build folders are what makes updates fast. Setup no longer copies the disc's bonus videos (`PS3_CONTENT`) or system update (`PS3_UPDATE`), which the game never reads, and deletes them and its work folder (`build_regen`) after a successful build. At the end Setup prints how much each part takes; run `powershell -ExecutionPolicy Bypass -File tools\build_doctor.ps1 -DiskUsage` to see it again. It also points out folders Setup did not make, such as a second copy of the port left by unzipping an update into a subfolder. Your original ISO or game folder is not needed after Setup has finished.
+- **Can I keep the game files (`gamefiles`) on another drive?** Yes. Move the whole `gamefiles` folder (or copy it and delete the old one when the game works), then in the launcher open **Saves & tools > Game files folder > Choose folder...** and pick it (the folder that holds `PS3_GAME`; picking the folder above it, `PS3_GAME` or `USRDIR` also works). The launcher checks that the game's files are there (`PS3_GAME\PARAM.SFO`, `USRDIR\EBOOT.BIN`, `game.self`, `game.psarc`) and that it can write there, and offers to copy the game's settings and quick save (`game\BCUS98107` inside the game files folder) along. The game, the launcher's updates and rebuilds (Setup), Setup.exe, trophies, the HD UI pack and the problem report all use that folder from then on; **Use default** goes back to `gamefiles` in the port folder. Your saves do not move: they stay in `Saved Games\Resistance Fall of Man` (or `gamedata` with a portable save location). The path must be a full path in plain English letters (no accents, `%`, `!` or `"`), at most 200 characters. A `PS3_VFS_ROOT` you set yourself (in Windows' environment variables, or by hand in `run.bat`) wins over the launcher setting; updates replace `run.bat`, so the launcher setting is the one that lasts. Setup can also be pointed at a folder once with `setup.ps1 -GameFiles <folder>`. Uninstalling only ever deletes `gamefiles` in the port folder, never a folder you picked.
+- **"ninja: error: manifest 'build.ninja' still dirty after 100 tries" and other build errors:** the "still dirty" error came from files dated in the future (the release zip's time zone, or a PC clock that was set wrong), which made the build loop. Fixed in 0.2.2: every build now resets such dates first. If a build still fails, Setup shows the first error and tries once more with a fresh build configuration (the files already compiled are kept). It does the same after the port folder was moved. To do it by hand: `powershell -ExecutionPolicy Bypass -File tools\build_doctor.ps1 -ResetConfig`, then run `build.bat` or Setup. `-FirstError` shows the first error from `logs\build.log` / `logs\build_game.log`; include that line and `logs\setup.log` when reporting a problem.
+
+### If your game copy is not accepted
+
+The installer and Setup check the copy before copying anything. The supported version is **Resistance: Fall of Man (US disc, BCUS98107)**, about 16.5 GB.
+
+| Message | What to do |
+|---|---|
+| compressed archive (.zip, .7z, .rar) | Extract it first, then pick the ISO or folder inside. |
+| PlayStation Store package (.pkg) / game update folder | Pick the disc copy. Game updates are not needed. |
+| not &lt;game&gt; / from another region | Use the supported disc version listed above. |
+| PlayStation Store version | Only the disc version is supported. |
+| encrypted disc image / PARAM.SFO is not valid | Decrypt the ISO first (for example PS3Dec with the disc key from the `.dkey` file), or use a game folder from a PS3 or RPCS3. |
+| program file was decrypted or replaced (plain ELF) | Use the original, unmodified files. Setup decrypts them itself. |
+| files are missing / smaller than expected | The copy is incomplete. Copy or dump it again. |
+| different from the known file (warning) | The copy may be modified. You can continue; Setup stops later if the decrypted program is not the supported version. |
+| not enough free space | Free up space, or install on another drive. |
+
+The checks run on your PC only. Nothing is uploaded.
+
+**Updates:** the launcher checks this repository's Releases page once at start. The *Updates* option (Advanced page) picks what happens when a newer version is out: **Notify** asks **Update now** / **Release page** / **Skip version**; **Auto-install** (the default from 0.4.0-beta; Notify before) asks once, then updates; **Off** does not check (also `PORT_NO_UPDATE_CHECK=1`; `PORT_UPDATE_NOTIFY_ONLY=1` brings back the old notice that only opens the release page). *Update now* closes the launcher and runs `tools\update.ps1`: it downloads the release zip (checks its size and SHA-256), waits for the game to close, replaces the port's files, runs Setup in update mode (incremental: usually 5-20 minutes) and starts the launcher again. Your settings, key bindings you changed, saves, logs, game copy, generated code, build folders and shader caches are kept; a file is deleted only if an older release shipped it and you did not change it. If anything fails, the previous files are put back (log: `logs\update.log`; `tools\update.ps1 -Rollback` undoes an interrupted update, `-DryRun` only shows what would change). Git checkouts (`git pull`, then Setup) and copies installed by RecompLauncher (update them there) only get the notice. The installed version is in the `VERSION` file.
+
+**Settings and controls** (`settings.ini`, `settings.bat`, `controls.txt`, `mouselook.cfg`) are also kept in `%USERPROFILE%\Saved Games\Resistance Fall of Man\config`. Missing files are restored from there when the launcher or game starts, so they survive reinstalling or updating the port. To keep everything in the port folder only, create an empty file named `portable.txt` next to `Launcher.exe` (the installer's *Portable mode* does this).
+
+**No console window:** the launcher starts the game without a console. Everything the console used to show is written to `logs\run.log`.
+
+**First launch:** the game shows its one-time "initial setup" screens. Shaders are compiled before the game starts, with a **Compiling shaders N / M** progress panel (see *Shader precompile*), so levels don't sit black while they compile. The shader cache is kept, including a backup that survives updates and reinstalls.
+
+
+## Steam Deck / Linux
+
+The port is a Windows program. On Linux and the Steam Deck it runs through Proton (Wine). This has not been tested on a real Deck yet, so treat it as experimental.
+
+1. Build the port, either on Linux itself with `setup_linux.sh` (see [Building on Linux](#building-on-linux-experimental) below), or on a Windows PC with Setup (no file picker is needed: the installer and Setup find the game on their own, or take a typed path). If you built it on another PC, copy the whole port folder to the Deck, for example to `/home/deck/Games/ResistancePort` (or a microSD card). Setup.exe / Setup.bat themselves do not run under Wine or Proton (they need Windows PowerShell and Visual Studio).
+2. In Desktop Mode, open Steam → **Games → Add a Non-Steam Game to My Library…**, click **Browse**, and pick `Launcher.exe` in the port folder.
+3. Right-click the new entry → **Properties → Compatibility** → tick **Force the use of a specific Steam Play compatibility tool** and choose **Proton Experimental** (or Proton 9.0 or newer).
+4. Launch options are not needed. `SteamDeck=1 %command%` forces the Deck preset on other Linux PCs.
+
+What the port does under Proton:
+
+- The launcher detects Proton and the Deck (log and the launcher's hardware line say `Steam Deck` or `Wine / Proton`). On the Deck, **Auto-detect** picks a Deck preset: PS3 resolution with FSR 3.1 anti-aliasing, 30 fps, 4x anisotropic filtering.
+- **Preset: Steam Deck** (launcher, the *Recommended for your PC* panel): battery-friendly handheld settings on any PC — the Deck recommendation (PS3 resolution, FSR), **40 fps** (set the Deck's screen to 40 Hz), 30 fps menus, a 1280 x 800 window, 150 % UI scale and Xbox button prompts. Screen shake and subtitle size: no option (no hook found; subtitles are drawn at a fixed size). The Deck is detected by `SteamDeck=1` (set by Steam), the APU name, or (Windows on a Deck) the SMBIOS board name `Jupiter` / `Galileo`; there the 40 fps / 1280 x 800 choices appear and 1280 x 800, 150 % UI and Xbox prompts become the defaults.
+- **Preset: Handheld 800p** (remaster preset; launcher, the *Recommended for your PC* panel, next to the Deck preset): for any handheld PC — the Deck preset's 1280 x 800 window, low quality tier, 150% UI and Xbox prompts, plus **FSR 3.1 Quality** at the 720p render resolution and a choice of **60 fps** (60 Hz screen) or **40 fps** (40 Hz mode). It only sets existing options; *Auto-detect* undoes it.
+- The frame rate list gets a **40** option. Set the Deck's screen to 40 Hz (Quick Access → Performance → Framerate limit / refresh rate) to match it. The window list gets **1280x800** (the Deck's screen).
+- DLSS is not used under Proton; FSR 3.1 is used instead (XeSS should work through vkd3d-proton but is untested). The Direct3D 12 renderer runs through Proton's vkd3d-proton.
+- In the launcher, the controller's **A** or **Start** button starts the game. In game, Steam Input presents the Deck's controls as an Xbox controller.
+- The black cover window between the main menu and levels is off under Proton (the window closes and reopens). `RFOM_SEAMLESS=1` turns it on.
+- The update check works the same way and can be turned off on the launcher's Advanced page.
+
+### Building on Linux (experimental)
+
+`setup_linux.sh` does what Setup does, natively on Linux and without PowerShell: it checks and copies your game, decrypts the program files, generates the game code and builds the same Windows programs with LLVM (clang-cl and lld-link). The Windows headers and libraries (Microsoft's C runtime and the Windows SDK) are downloaded from Microsoft with [xwin](https://github.com/Jake-Shadle/xwin) into `tools_cache/msvc_linux`, after you accept Microsoft's licence. You then play the result through Proton as described above. It has been checked less than the Windows setup, so please report problems with `logs/setup_linux.log`.
+
+1. Install the tools (LLVM 22 or newer is recommended; with older LLVM the PGO profile is skipped and the game runs a bit slower):
+   - Arch: `sudo pacman -S --needed python cmake ninja clang lld llvm curl 7zip`
+   - Fedora: `sudo dnf install python3 cmake ninja-build clang lld llvm curl 7zip`
+   - Debian / Ubuntu: `sudo apt install python3 python3-venv cmake ninja-build clang lld llvm curl 7zip` (LLVM 22 from [apt.llvm.org](https://apt.llvm.org) if your release has an older one)
+2. Get the port (git clone or the source zip) into a folder with about 25 GB free, then run:
+   ```
+   ./setup_linux.sh --game "/path/to/Resistance Fall of Man [BCUS98107].iso"
+   ```
+   `--game` takes a decrypted .iso or a folder with `PS3_GAME` in it (for example from RPCS3's `games` folder). UDF disc images are unpacked with 7-Zip. Other options: `--jobs N` (fewer compile jobs if you have little RAM: 16 GB → 4, 8 GB → 2), `--check-only`, `--nopgo`; `./setup_linux.sh --help` lists them all.
+3. Later rebuilds (after `git pull`): run `./setup_linux.sh` again (it regenerates the game code only when the code generator changed), or `./build_linux.sh` for a build only.
+
+Steam Deck: SteamOS's system folders are read-only, so install the tools inside a [distrobox](https://distrobox.it/) container (for example Arch) and run `setup_linux.sh` there, or build on another Linux PC and copy the folder over. The build takes a long time on the Deck's 4 cores.
+
+Not on Linux: NVIDIA DLSS / DLSS Frame Generation and Intel XeSS are not set up (Proton does not offer DLSS to the port; FSR 3.1 and FSR 3 Frame Generation are used), and the launcher's **Update now** is not offered under Proton (the updater is a Windows PowerShell script): update with `git pull` and `./setup_linux.sh`, or the new release's source.

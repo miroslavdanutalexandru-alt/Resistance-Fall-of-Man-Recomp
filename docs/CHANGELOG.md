@@ -1,0 +1,127 @@
+# Changelog
+
+Short, plain-language list of what changed in each release. The full technical notes (every switch, log line and measurement) are in [RELEASE_HISTORY.md](RELEASE_HISTORY.md).
+
+Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on. Items marked *(not yet tested in game)* were built and checked, but not yet played through; please report what you see.
+
+## 0.4.0-beta
+
+### Highlights
+
+- **Smoother frame rate**, especially at 60 fps and below, with fewer stutters and short freezes while playing.
+- **Fewer shader stutters on first play:** the game now pre-builds a shared list of shaders recorded in a full playthrough before you start.
+- **Grimsby Cathedral softlock fixed** with a safety net (GitHub #47), plus fixes for Hale walking into walls in level openings and scripted walks with the mouse.
+- **New PC remaster options (all opt-in):** motion blur, colour grading (LUTs), headphone 3D audio, full dynamic range, Sixaxis tilt / shake, DualSense adaptive triggers.
+- **Modern aiming for controllers** (GitHub #36) and a Lynx (jeep) you can drive with W / S.
+- **More accurate picture:** many small fixes to how the renderer copies the PS3 graphics chip, and a fix for flickering shadows.
+- **New launcher look:** a Home page with a big Play button and no debug / test options, plus *Verify game files* and *Export discovered shader pipelines*.
+- **Automatic updates are now on by default:** the launcher downloads a new version, rebuilds only what changed and keeps your settings, saves and game copy.
+
+### Performance
+
+- Smoother frame pacing at 60 fps and below: the game no longer waits for each picture to reach the screen before starting the next one (GitHub #41). *(not yet tested in game)*
+- The frame limiter now holds an exact 60 fps instead of drifting slightly below.
+- Fixed-refresh screens (no G-Sync / FreeSync): no more picture freezes, V-Sync on the title screen, and the game never runs faster than your frame-rate setting (GitHub #38, #41, #42, #43).
+- A PC that can't hold 60 fps on a 60 Hz screen now settles at a steady 30 instead of jumping around.
+- Fewer 50-70 ms hitches: level data is now read ahead instead of on the game's main thread. *(not yet tested in game)*
+- Heavy stutter at the first Stalker fixed (level42).
+- Fewer rare 2-second freezes when a frame is shown. *(not yet tested in game)*
+- Less CPU work on the game thread: faster vector maths, faster game locks and a better function-call cache.
+- Fixes taken from upstream ps3recomp: fewer rare hangs and crashes at level changes and loading, and shorter stalls.
+- Many small renderer speed-ups (render-target lookups, end-of-frame check, texture change check, gentler waits on the SPU jobs).
+- Laptops with two graphics chips now use the fast (discrete) GPU automatically.
+- Several renderer speed experiments you can try *(opt-in)*: Resizable BAR uploads, cheaper pipeline lookups, batched barriers, no extra clear before present, faster motion matching, and keeping compiled shaders after an update.
+
+### Graphics & DLSS / FSR
+
+- FSR sky ghosting: FSR now uses fixed exposure like DLSS. *(not yet tested in game)*
+- DLSS / FSR: the sky keeps moving when the camera is briefly lost, which eases ghosting. *(not yet tested in game)*
+- Frame Generation: steadier camera in turns, the gun is recognised correctly, and it pauses cleanly when the HUD disappears. *(not yet tested in game)*
+- Texture sharpening is now applied only to the upscaled 3D scene, not to the HUD. *(not yet tested in game)*
+- Renderer accuracy pass, closer to RPCS3's most accurate settings: shader precision, vertex decoding, texture changes, mirrored textures, cube maps, shadow-map edges, alpha test, clip planes, and a guard against broken (NaN) pixels. *(not yet tested in game)*
+- Ultrawide: the HUD and menus are kept in a centred 16:9 area at their normal shape instead of stretched.
+
+### Fixes
+
+**Visual**
+
+- Shadow flicker: shadow-map edges are now read the way the game expects. *(not yet tested in game)*
+- Cream / white screen (GitHub #46): not reproduced yet, but the game now detects it and writes a report to the log.
+- Auger see-through shimmer: a fix exists but is **off** for now, because it made the screen flicker in testing.
+
+**Crashes and hangs**
+
+- Fewer rare hangs and crashes at level changes and while loading (upstream ps3recomp fixes).
+
+**Gameplay**
+
+- Grimsby Cathedral: the Steelheads now break through the boarded door even if a Leaper gets stuck out of reach (GitHub #47). *(not yet tested in game)*
+- Hale no longer walks into walls during the level-opening walks (Bracknell). *(not yet tested in game)*
+- Scripted walks work correctly with mouse look (GitHub #38).
+- Aim assist no longer stays off for good after playing with keyboard and mouse.
+- Enemy AI thinks at the PS3 pace at 60 fps and above.
+- Infinite ammo cheat now works (GitHub #40).
+- Zoom set to *Hold* follows the game's own zoom state (GitHub #37).
+- Reapers (dual pistols): right click fires the left gun. *(not yet tested in game)*
+- Sound no longer cuts out when the frame rate is low.
+- Less audio crackle in loud scenes (smoother volume limiter).
+- More exact CPU and SPU maths, closer to a real PS3. *(not yet tested in game)*
+- Frame-time and statistics reports no longer count loading screens, menus or pauses as stutter, and are written on every exit.
+
+### Remaster options (all opt-in)
+
+All of these are off by default. In game, the F10 / F9 menu lists them, with an **Original PS3 look** switch that turns them all off at once.
+
+- **Motion blur** (25-100%), with the weapon and arms kept sharp.
+- **Colour grading (LUT):** put your own `.cube` file in the new `luts` folder.
+- **Headphone 3D audio** through Windows Spatial Sound.
+- **Full dynamic range** audio (no volume limiter).
+- **Sixaxis motion:** tilt / shake prompts work with a motion controller.
+- **DualSense adaptive triggers** on a PS5 controller.
+- **Handheld 800p preset** next to the Steam Deck preset.
+- **Benchmark:** runs now save a results folder (and optional screenshots), and a tool compares two runs.
+- **Discord** status now shows the difficulty.
+
+### Controls & audio
+
+- **Modern aiming for controllers** (GitHub #36) *(opt-in)*: smoother, round stick aiming with curve and deadzone settings. *(not yet tested in game)*
+- **Lynx (jeep):** W = gas, S = brake / reverse, A / D steer. *(not yet tested in game)*
+- No more Windows *Sticky Keys* pop-up when you press Shift five times.
+- Alt no longer opens the hidden window menu in windowed mode.
+- New switch to let the PC sleep while the game runs (the PC stays awake by default, as before).
+- **Unlock all extras** cheat *(opt-in)*: opens Superhuman, the skins and all Extras rewards. Trophies are off until you restart the game, and anything the game saves while it is on stays in that save, so use a separate save slot.
+
+### Launcher & setup
+
+- **New launcher look:** a Home page with a big Play button; the debug and test options are no longer shown.
+- **Automatic updates are now on by default:** when a new version is out, the launcher downloads it, rebuilds only what changed and keeps your settings, saves and game copy. If anything fails, the old files are put back. Set *Updates* to *Notify* (or *Off*) to be asked first.
+- **Verify game files** (Saves & tools): checks every game file and lists any that need copying again.
+- **Export discovered shader pipelines** (Saves & tools): see *Shaders* below.
+- Each new fix has its own switch, so it can be turned off again if it causes trouble (see *For testers / technical*).
+- PC remaster options grouped on the Graphics, Audio and Controls pages.
+- Tool for building a faster, profile-optimised game automatically (advanced).
+- Automatic checks on GitHub for new contributions (thanks to undecuple, PRs #32-#35).
+
+### Shaders
+
+- **Shared shader list:** the shaders seen in a full playthrough (1,732 pipelines) now ship with the port and are built while *Compiling shaders* shows at start, so far fewer stutters the first time you reach a level. The list holds only identifiers, no game data: the shaders are built from **your own** game files.
+- **shaderscan updated** (the tool Setup downloads to prepare shaders from your game files): it now covers almost the whole shared list (about 85% → over 99%).
+- **Help grow the list:** after playing, click **Export discovered shader pipelines** in Saves & tools and send me the file it makes (`shadercache\my_pso_seed_r1.txt`). Nothing is uploaded automatically.
+- After this update all shaders are compiled once more (the shader format changed).
+
+### For testers / technical
+
+Switch names for the items above (details in [RELEASE_HISTORY.md](RELEASE_HISTORY.md) and [SETTINGS.md](SETTINGS.md)):
+
+- Frame rate: `RFOM_LIMITER_DEADLINE`, `RFOM_AI_RATE30`, `RFOM_VBLANK_LOCK` (opt-in), `RSX_DISP_SCAN_REV`, `PPU_ICALL_2WAY`, `SPU_LOCKLINE_SLEEP`.
+- Shaders: `PORT_SHADER_PRELOAD`, `PORT_SHADER_SEED`, `PORT_SHADER_RECORD`, `RSX_PSO_LIB_ANY_BUILD`, `RSX_FP_FINITE`.
+- Renderer: `RSX_FSR_AUTOEXP`, `RFOM_CAM_FILL_DECAY`, `RSX_LOD_BIAS_SCENE`, `R1_RT_READSTAMP`, `RSX_MIRROR_HW`, `RSX_CUBE_FACE_EXACT`, `RSX_SHADOW_BORDER`, `RSX_ALPHA_FLOAT_RT`, `RSX_CLIP_OUTMASK`, `RSX_TEX_WRITEWATCH`, `RFOM_SHADOW_TAPS`, `R1_RT_BLIT` (off), `R1_RT_BLIT_SAFE`, `R1_MV_MRT`, `RSX_GPU_UPLOAD`, `RSX_PSO_MEMO`, `RSX_BARRIER_BATCH`, `RSX_PRESENT_NOCLEAR`, `RSX_FSR_FASTMATCH`, `RSX_RTVTX_FAST`, `RSX_SRV_CACHE`.
+- Gameplay: `RFOM_CATHEDRAL_ASSIST`, `R1_CREAM_PROBE`, `PORT_CHEAT_UNLOCK`.
+- Remaster: `PORT_MBLUR`, `PORT_MBLUR_WEAPON_MASK`, `RFOM_LUT`, `PORT_SPATIAL_AUDIO`, `PORT_AUDIO_FULL_RANGE`, `PAD_SIXAXIS`, `PAD_ADAPTIVE_TRIGGERS`, `PORT_PAD_MODERN_AIM`.
+- Windows: `WIN_ACCESS_HOTKEYS_FIX`, `WIN_ALT_MENU_FIX`.
+- New diagnostic logs (off by default): `PORT_PPU_SAMPLE`, `R1_WALKER_METER`, `PORT_HITCH_LOG`, `RSX_RECPROF`, `SPU_JOB_TIMING`.
+- The game's code has to be generated again for this update (Setup does it), so updating takes longer than usual.
+
+## Older versions
+
+The notes for 0.3.2-beta and earlier are in [RELEASE_HISTORY.md](RELEASE_HISTORY.md).
