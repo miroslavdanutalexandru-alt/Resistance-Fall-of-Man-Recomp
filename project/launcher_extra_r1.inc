@@ -905,10 +905,10 @@ static void lx_register()
            "page. F11 is free unless you bound it in controls.txt.", "RFOM_BENCH_KEY",
            { {"F11", ""}, {"F6", "F6"}, {"F5", "F5"}, {"Off", "off"} });
     lx_add(0, "benchclock", "Benchmark fixed clock",
-           "Remaster option for comparing builds, off by default; only used by Saves & tools > Run benchmark, never in normal play. The date and wall clock the game reads start at the same moment in every benchmark run, so anything the game seeds from the date repeats. Not fully repeatable: the game's threads still run at PC speed, so particles and enemies can differ a little (tools\\bench_compare.ps1 allows for that).", "PORT_BENCH_FIXED_CLOCK",
+           "Starts the game clock at the same date and time in every benchmark run, so runs compare better. Only affects Run benchmark.", "PORT_BENCH_FIXED_CLOCK",
            { {"Off", ""}, {"On", "1"} });
     lx_add(0, "benchwarm", "Benchmark warm-up",
-           "Seconds at the start of the measured part of a benchmark that are not counted in the average and lows (the level streaming in and frame generation settling after the load). Off by default (every frame counts). All frames stay in the CSV.", "RFOM_BENCH_WARMUP",
+           "Leaves the first seconds of a benchmark out of the results while the level settles after loading.", "RFOM_BENCH_WARMUP",
            { {"Off  (0 s)", ""}, {"5 s", "5"}, {"10 s", "10"}, {"20 s", "20"} });
     lx_add(0, "winremember", "Remember window position",
            "Windowed mode: the game reopens where you last left its window (and at that size), while the window "
@@ -1479,6 +1479,100 @@ static std::string lx_when(ULONGLONG ft)
 static std::string lx_size(ULONGLONG b) { char s[32]; snprintf(s, sizeof s, b > 1048576 ? "%.1f MB" : "%.0f KB", b > 1048576 ? b / 1048576.0 : b / 1024.0); return s; }
 
 // ---- benchmark ---------------------------------------------------------------------------------------
+#define LX_TOOLS_KEYS "benchclock benchwarm"   // options shown on Saves & tools (launcher_cats.inc keeps them visible)
+
+// Saves & tools > Compare last two runs (remaster, item 19): the two newest runs in logs\bench\ (a scripted run's
+// RFOM_bench_<date>\ folder, else the frame-time .csv of a hotkey capture) go to tools\bench_compare.ps1 in Windows
+// PowerShell, hidden, on a worker thread; it writes logs\bench\compare_latest.html, which opens when it is done.
+struct LxRun { ULONGLONG when; std::string path; };
+static std::vector<LxRun> lx_bench_runs()
+{
+    std::vector<LxRun> runs;
+    std::vector<std::pair<ULONGLONG, ULONGLONG>> copied;    // size and time of each run folder's frames.csv
+    const std::string dir = path_of("logs\\bench") + "\\";
+    auto ft = [](const FILETIME& f) { return ((ULONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime; };
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((dir + "RFOM_bench_*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            WIN32_FILE_ATTRIBUTE_DATA a;
+            if (!GetFileAttributesExA((dir + fd.cFileName + "\\frames.csv").c_str(), GetFileExInfoStandard, &a)) continue;
+            runs.push_back({ ft(a.ftLastWriteTime), dir + fd.cFileName });
+            copied.push_back({ ((ULONGLONG)a.nFileSizeHigh << 32) | a.nFileSizeLow, ft(a.ftLastWriteTime) });
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    h = FindFirstFileA((dir + "RFOM_bench_*.csv").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            const std::pair<ULONGLONG, ULONGLONG> k(((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow, ft(fd.ftLastWriteTime));
+            // a scripted run copies its .csv into its folder (same size and time): count that run once
+            if (std::find(copied.begin(), copied.end(), k) == copied.end()) runs.push_back({ k.second, dir + fd.cFileName });
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    std::sort(runs.begin(), runs.end(), [](const LxRun& a, const LxRun& b) { return a.when > b.when; });
+    return runs;
+}
+static volatile LONG g_lx_cmp_busy = 0;
+struct LxCmpJob { std::string cl, html, log; };
+static DWORD WINAPI lx_compare_thread(LPVOID p)
+{
+    LxCmpJob* j = (LxCmpJob*)p;
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE lf = CreateFileA(j->log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi = {};
+    if (lf != INVALID_HANDLE_VALUE) { si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = si.hStdError = lf; }
+    bool ran = false;
+    if (CreateProcessA(NULL, &j->cl[0], NULL, NULL, lf != INVALID_HANDLE_VALUE, CREATE_NO_WINDOW, NULL, g_dir, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 15 * 60 * 1000);
+        CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+        ran = true;
+    }
+    if (lf != INVALID_HANDLE_VALUE) CloseHandle(lf);
+    if (GetFileAttributesA(j->html.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ShellExecuteA(NULL, "open", j->html.c_str(), NULL, NULL, SW_SHOWNORMAL);
+        CoUninitialize();
+    } else {
+        std::string msg;
+        if (FILE* f = fopen(j->log.c_str(), "r")) { char b[512]; while (fgets(b, sizeof b, f)) msg += b; fclose(f); }
+        if (msg.size() > 1200) msg = "..." + msg.substr(msg.size() - 1200);
+        MessageBoxA(NULL, ((ran ? "The comparison did not finish.\n\n" : "Could not start Windows PowerShell.\n\n") + msg).c_str(),
+                    "Compare last two runs", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+    }
+    delete j;
+    InterlockedExchange(&g_lx_cmp_busy, 0);
+    return 0;
+}
+static const char* lx_val(const char* key);
+static void lx_bench_compare()
+{
+    const std::vector<LxRun> runs = lx_bench_runs();
+    if (runs.size() < 2) {
+        MessageBoxA(g_hw, "Run the benchmark at least twice first. This compares your two newest results.",
+                    "Compare last two runs", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (InterlockedCompareExchange(&g_lx_cmp_busy, 1, 0)) { toast("Already comparing. The report opens when it is ready."); return; }
+    char root[MAX_PATH];
+    if (!GetEnvironmentVariableA("SystemRoot", root, MAX_PATH)) strcpy(root, "C:\\Windows");
+    const char* warm = lx_val("benchwarm");
+    LxCmpJob* j = new LxCmpJob;
+    j->html = path_of("logs\\bench\\compare_latest.html");
+    j->log = path_of("logs\\bench\\compare_latest.log");
+    DeleteFileA(j->html.c_str());
+    j->cl = "\"" + std::string(root) + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"" +
+            path_of("tools\\bench_compare.ps1") + "\" \"" + runs[1].path + "\" \"" + runs[0].path + "\" -WarmupSec " +
+            (*warm ? warm : "5") + " -Html \"" + j->html + "\"";
+    HANDLE t = CreateThread(NULL, 0, lx_compare_thread, j, 0, NULL);
+    if (!t) { delete j; InterlockedExchange(&g_lx_cmp_busy, 0); toast("Could not start the comparison."); return; }
+    CloseHandle(t);
+    toast("Comparing the last two benchmark runs. The report opens when it is ready.");
+}
+
 static std::string lx_last_bench()
 {
     WIN32_FIND_DATAA fd; std::string best; FILETIME bt = {};
@@ -1647,7 +1741,8 @@ static void lx_verify_gamefiles()
 
 enum { BT_X_BACKUP = 100, BT_X_OPEN_SAVES, BT_X_OPEN_BACKUPS, BT_X_BENCH, BT_X_BENCH_LOGS, BT_X_RESTORE, BT_X_DELETE,
        BT_X_IMPORT, BT_X_MOD_UP, BT_X_MOD_DOWN, BT_X_MOD_TOGGLE, BT_X_OPEN_MODS, BT_X_HDUI_MAKE, BT_X_HDUI_REMOVE,
-       BT_X_GF_PICK, BT_X_GF_DEFAULT, BT_X_GF_OPEN, BT_X_ONLINE_TXT, BT_X_HOSTS_TXT, BT_X_SEED_EXPORT, BT_X_GF_VERIFY };
+       BT_X_GF_PICK, BT_X_GF_DEFAULT, BT_X_GF_OPEN, BT_X_ONLINE_TXT, BT_X_HOSTS_TXT, BT_X_SEED_EXPORT, BT_X_GF_VERIFY,
+       BT_X_BENCH_CMP };
 
 static void lx_online_controls(float x, float& y, float w)
 {
@@ -1794,7 +1889,16 @@ static void lx_layout_tools(float x, float& y, float w)
                                           "campaign to continue (or set RFOM_BENCH_SCRIPT=none and start a level yourself).";
     Widget& b5 = add(W_BUTTON, RectF(x + SF(182), y, SF(170), SF(38)), BT_X_BENCH_LOGS);
     b5.title = "Open results"; b5.help = "logs\\bench\\: one report per run and bench_history.csv.";
-    y += SF(46);
+    {
+        const bool wrap = w < SF(600);              // narrow window: Compare goes on its own row
+        if (wrap) y += SF(46);
+        Widget& b6 = add(W_BUTTON, RectF(wrap ? x : x + SF(364), y, SF(230), SF(38)), BT_X_BENCH_CMP);
+        b6.title = "Compare last two runs"; b6.help = "Compares your two newest benchmark results and opens the report.";
+    }
+    y += SF(50);
+    for (const char* k : { "benchclock", "benchwarm" })
+        for (size_t i = 0; i < g_set.size(); i++) if (!strcmp(g_set[i].key, k)) layout_setting_row(x, y, w, (int)i);
+    y += SF(8);
     const std::string last = lx_last_bench();
     if (!last.empty()) { deco(D_LABEL_DIM, RectF(x, y, w, SF(28)), last); y += SF(30); }
 }
@@ -1861,6 +1965,8 @@ static bool lx_click(int id, int sub)
                         MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) return true;
         SetEnvironmentVariableA("RFOM_BENCH", "1");      // the game also turns pause-on-focus-loss off for the run
         play();
+    } else if (id == BT_X_BENCH_CMP) {
+        lx_bench_compare();
     } else if (id == BT_X_SEED_EXPORT) {
         lx_seed_export();
     } else if (id == BT_X_BENCH_LOGS) {

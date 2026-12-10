@@ -15,7 +15,7 @@ The options are sorted into pages (the same pages as the Resistance 2 / 3 launch
 | N | Page | What is on it |
 |---|---|---|
 | 0 | Display | Screen (mode, window size, monitor, resizable window, Alt+Enter, aspect ratio, seamless level loads), Frame rate (limit, menu frame rate, VSync, tearing), HDR |
-| 1 | Graphics | Resolution (render resolution, scaling), Quality (texture filtering, LOD bias, shadow maps, ambient occlusion), View (field of view), Accessibility (colour-blind filter), PC remaster (motion blur, colour grading LUT, benchmark fixed clock and warm-up; off = PS3 look) |
+| 1 | Graphics | Resolution (render resolution, scaling), Quality (texture filtering, LOD bias, shadow maps, ambient occlusion), View (field of view), Accessibility (colour-blind filter), PC remaster (motion blur, colour grading LUT; off = PS3 look) |
 | 2 | Upscaling & Frame Gen | Anti-aliasing and upscaling (DLSS / FSR / XeSS, DLSS model, sharpening, object motion vectors), Frame generation and latency (Frame Generation, Reflex) |
 | 3 | Performance | Shader cache (compile before playing, compile threads, **Rebuild shader cache**) |
 | 4 | Controls | Key bindings, Mouse, Controller, Gyro, PC remaster (Sixaxis motion, DualSense adaptive triggers), Controller buttons |
@@ -24,8 +24,9 @@ The options are sorted into pages (the same pages as the Resistance 2 / 3 launch
 | 7 | Interface & Notifications | Notifications (achievement pop-ups), Movies (hold to skip, skip hint), Overlays (F3 overlay and its corner), Photo mode and Discord |
 | 8 | Advanced | Start-up and quitting, Gameplay (gore, adaptive difficulty), Cheats (single player), Mods and textures, Saves (location, backups, **Open save folder**), Updates |
 | 9 | Achievements | Unofficial fan-made achievements read from your save (see *Achievements* under *Trophies*) |
-| 10 | Saves & tools | Save backups, the benchmark, **Game files folder** (game files on another drive) |
+| 10 | Saves & tools | Save backups, the benchmark (**Run benchmark**, **Compare last two runs**, benchmark fixed clock and warm-up), **Game files folder** (game files on another drive) |
 | 11 | About | Version, credits and licences, the key list, folder buttons, the project page, **Report a problem**, **Reset all to defaults** |
+| 12 | Home | The launcher opens here: **Play**, update status, what's new in this version, **Auto-detect** settings |
 
 Options that are empty by default write nothing to `settings.bat` until changed (the game's default is used).
 

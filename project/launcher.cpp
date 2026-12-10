@@ -584,7 +584,8 @@ static int S(double v) { return (int)lround(v * g_s); }
 static float SF(double v) { return (float)(v * g_s); }
 
 static ULONG_PTR g_gdip;
-static Font *f_title, *f_sub, *f_tiny, *f_h1, *f_h2, *f_body, *f_small, *f_btn, *f_play, *f_nav;
+static Font *f_title, *f_sub, *f_tiny, *f_h1, *f_h2, *f_body, *f_small, *f_btn, *f_play, *f_nav,
+            *f_hero, *f_hero_sub, *f_hero_play, *f_status;
 static std::wstring g_fam_ui = L"Segoe UI", g_fam_ui_semi = L"Segoe UI Semibold", g_fam_title = L"Segoe UI Semibold";
 
 static bool family_ok(const wchar_t* n) { FontFamily ff(n); return ff.IsAvailable() != FALSE; }
@@ -596,7 +597,8 @@ static Font* mkfont(const std::wstring& fam, double px, int style)
 }
 static void make_fonts()
 {
-    Font* all[] = { f_title, f_sub, f_tiny, f_h1, f_h2, f_body, f_small, f_btn, f_play, f_nav };
+    Font* all[] = { f_title, f_sub, f_tiny, f_h1, f_h2, f_body, f_small, f_btn, f_play, f_nav,
+                    f_hero, f_hero_sub, f_hero_play, f_status };
     for (Font* f : all) delete f;
     if (!family_ok(L"Segoe UI")) { g_fam_ui = L"Tahoma"; }
     if (family_ok(L"Segoe UI Semibold")) g_fam_ui_semi = L"Segoe UI Semibold"; else g_fam_ui_semi = g_fam_ui;
@@ -614,6 +616,10 @@ static void make_fonts()
     f_btn   = mkfont(g_fam_ui_semi, 14, semi ? FontStyleRegular : FontStyleBold);
     f_play  = mkfont(g_fam_title, 24, FontStyleRegular);
     f_nav   = mkfont(g_fam_ui, 15, FontStyleRegular);
+    f_hero      = mkfont(g_fam_title, 60, FontStyleBold * (g_fam_title == g_fam_ui));
+    f_hero_sub  = mkfont(g_fam_title, 18, FontStyleRegular);
+    f_hero_play = mkfont(g_fam_title, 30, FontStyleRegular);
+    f_status    = mkfont(g_fam_ui_semi, 17, semi ? FontStyleRegular : FontStyleBold);
 }
 
 static void round_rect(GraphicsPath& p, RectF r, float rad)
@@ -668,13 +674,17 @@ struct Widget {
     std::string title, help;     // for the help strip
     bool disabled = false;
 };
+// "Launcher.exe --page N" numbers (docs\SETTINGS.md). Home is listed first in the sidebar (g_nav_order) but numbered
+// last, so the older page numbers still work.
 enum Page { P_DISPLAY, P_GRAPHICS, P_UPSCALE, P_PERF, P_CONTROLS, P_ONLINE, P_AUDIO, P_UI, P_ADVANCED, P_TROPHIES,
-            P_TOOLS, P_ABOUT, P_COUNT };   // "Launcher.exe --page N" numbers (README)
+            P_TOOLS, P_ABOUT, P_HOME, P_COUNT };
 static const char* g_page_name[P_COUNT] = { "Display", "Graphics", "Upscaling & Frame Gen", "Performance", "Controls",
                                             "Multiplayer", "Audio", "Interface & Notifications", "Advanced",
-                                            "Achievements", "Saves & tools", "About" };
+                                            "Achievements", "Saves & tools", "About", "Home" };
+static const int g_nav_order[P_COUNT] = { P_HOME, P_DISPLAY, P_GRAPHICS, P_UPSCALE, P_PERF, P_CONTROLS, P_ONLINE, P_AUDIO,
+                                          P_UI, P_ADVANCED, P_TROPHIES, P_TOOLS, P_ABOUT };
 static float g_nav_end;   // bottom of the sidebar items (the art starts below them)
-static int g_page = P_DISPLAY;
+static int g_page = P_HOME;
 static std::vector<Widget> g_w;
 static float g_scroll[P_COUNT], g_content_h = 0;
 static int g_hot = -1, g_press = -1;
@@ -690,7 +700,8 @@ static int g_drag = 0;                   // slider being dragged
 // toggles
 enum { TG_INVERT = 1 };
 // buttons
-enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK, BT_HANDHELD };
+enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK, BT_HANDHELD,
+       BT_HOME_PLAY = 60, BT_HOME_UPDATE };
 // key capture
 static int g_cap_a = -1, g_cap_k = -1;   // action/slot being captured (-2 = mouse release key)
 static std::wstring g_toast; static DWORD g_toast_until = 0;
@@ -763,7 +774,8 @@ struct Lay { float x, y, w; };          // content coordinates (unscrolled), uns
 
 struct Deco { int kind; RectF r; std::string s; };      // labels and headings (painted, not hit)
 static std::vector<Deco> g_deco;
-enum { D_H1, D_INTRO, D_H2, D_LABEL, D_LABEL_DIM, D_GROUP, D_NOTE, D_ABOUT_TITLE, D_ABOUT_TEXT, D_KEYCOL, D_PANEL, D_REC, D_TROPHY };
+enum { D_H1, D_INTRO, D_H2, D_LABEL, D_LABEL_DIM, D_GROUP, D_NOTE, D_ABOUT_TITLE, D_ABOUT_TEXT, D_KEYCOL, D_PANEL, D_REC, D_TROPHY,
+       D_BANNER, D_HERO, D_HERO_SUB, D_STATUS, D_STATUS_WARN, D_BULLET };
 
 static void deco(int kind, RectF r, const std::string& s) { g_deco.push_back({ kind, r, s }); }
 
@@ -826,6 +838,126 @@ static void layout_recommend_panel(float x, float& y, float w)
 
 #include "launcher_cats.inc"              // which options each page lists
 
+// ---- Home page: banner (PIC1.PNG from the player's game files, else the built-in art), title, version, Play,
+// status, what's new, this PC ----------------------------------------------------------------------------------------
+#define PORT_RELEASE_VERSION "0.4.0-beta"
+// the version shown in the launcher: this build's release, or the VERSION file when an update made it newer
+static const std::string& port_version()
+{
+    static std::string v;
+    if (v.empty()) {
+        const std::string f = dist_read_line(path_of("VERSION"));
+        v = (!f.empty() && dist_newer(f.c_str(), PORT_RELEASE_VERSION)) ? f : PORT_RELEASE_VERSION;
+    }
+    return v;
+}
+static const char* const g_whats_new[] = {
+    "New launcher: a Home page and simpler, shorter settings.",
+    "Smoother frame rate and fewer shader stutters thanks to a shared shader list.",
+    "Grimsby Cathedral softlock fixed, plus fixes for walking into walls.",
+    "Optional PC remaster extras: motion blur, colour grading, 3D audio, adaptive triggers.",
+    "Modern aiming for controllers, Verify game files and automatic updates.",
+};
+static std::string game_files_missing();
+static const std::string& home_missing()     // game_files_missing(), re-checked at most every 2 s (layout runs often)
+{
+    static std::string m; static DWORD t = 0; static bool have = false;
+    if (!have || GetTickCount() - t > 2000) { m = game_files_missing(); t = GetTickCount(); have = true; }
+    return m;
+}
+// the update check (launcher_dist.inc) for the chip next to the version
+static std::string home_update_state()
+{
+    if (!g_dist_checking) return dist_updates_on() ? "" : "Update check off";
+    if (g_dist_upd_done != 2) return "Checking for updates...";
+    if (g_dist_upd_tag[0]) return std::string("Update available: ") + g_dist_upd_tag;
+    if (g_dist_upd_fail) return "Could not check for updates";
+    return "Up to date";
+}
+static float measure_h(const std::string& s, Font* f, float w)
+{
+    HDC dc = GetDC(g_hw);
+    float h;
+    { Graphics g(dc); h = text_h(g, W(s), f, w); }
+    ReleaseDC(g_hw, dc);
+    return h;
+}
+static void layout_home(float cw, float ch, float& y)
+{
+    const float bx = SF(SIDEBAR), bw = cw - bx;
+    const float bh = std::max(SF(250), std::min(SF(460), ch * 0.46f));
+    deco(D_BANNER, RectF(bx, 0, bw, bh), "");
+    const float x = bx + SF(48), w = std::min(bw - SF(96), SF(980));
+    deco(D_HERO, RectF(x, bh - SF(118), w, SF(70)), "FALL OF MAN");
+    { std::string v = port_version(); for (auto& c : v) c = (char)toupper((unsigned char)c);
+      deco(D_HERO_SUB, RectF(x + SF(3), bh - SF(50), w, SF(24)), "PC PORT  \xC2\xB7  " + v + "\t" + home_update_state()); }
+    y = bh + SF(22);
+
+    Widget& pb = add(W_BUTTON, RectF(x, y, SF(220), SF(58)), BT_HOME_PLAY);
+    pb.title = "Play"; pb.help = "Saves your settings and starts the game.";
+    const bool update = g_dist_upd_done == 2 && g_dist_upd_tag[0];
+    const std::string& missing = home_missing();
+    float sw = w - SF(244);
+    if (update) {
+        Widget& ub = add(W_BUTTON, RectF(x + w - SF(170), y + SF(11), SF(170), SF(36)), BT_HOME_UPDATE);
+        ub.title = "Update"; ub.help = "Shows what is new and installs the update. Your settings and saves are kept.";
+        sw -= SF(186);
+    }
+    std::string s1, s2;
+    if (!missing.empty()) {
+        s1 = "Setup needed";
+        size_t e = std::min(missing.find(". "), missing.find('\n'));
+        if (e != std::string::npos && missing[e] == '.') e++;
+        s2 = missing.substr(0, e);
+    } else if (update) {
+        s1 = std::string("Update available: ") + g_dist_upd_tag;
+        s2 = "You have " + port_version() + ".";
+    } else {
+        s1 = "Ready to play";
+        s2 = differs_from_recommended() ? "Custom settings (Auto-detect restores the recommended ones)."
+                                        : "Recommended settings for your PC.";
+    }
+    deco(missing.empty() ? D_STATUS : D_STATUS_WARN, RectF(x + SF(244), y + SF(4), sw, SF(26)), s1);
+    deco(D_LABEL_DIM, RectF(x + SF(244), y + SF(30), sw, SF(24)), s2);
+    y += SF(58) + SF(28);
+
+    // what's new (left) and this PC (right; below it in a narrow window)
+    char hwb[300], recb[200];
+    rfac::describe_hw(g_hwinfo, hwb, sizeof hwb);
+    rfac::describe(g_rec, recb, sizeof recb);
+    const std::string hw = hwb, rec = std::string("Recommended: ") + recb;
+    const bool cols = w >= SF(640);
+    const float pad = SF(20), gap = SF(20);
+    const float pw2 = cols ? SF(290) : w, pw1 = cols ? w - pw2 - gap : w;
+    float h1 = pad + SF(30);
+    std::vector<float> bh1;
+    for (const char* l : g_whats_new) { bh1.push_back(measure_h(l, f_body, pw1 - 2 * pad - SF(18))); h1 += bh1.back() + SF(8); }
+    h1 += pad - SF(8);
+    const float hw_h = measure_h(hw, f_small, pw2 - 2 * pad), rec_h = measure_h(rec, f_small, pw2 - 2 * pad);
+    float h2 = pad + SF(30) + hw_h + SF(6) + rec_h + SF(14) + SF(36) + pad;
+    if (cols) h1 = h2 = std::max(h1, h2);
+
+    deco(D_PANEL, RectF(x, y, pw1, h1), "");
+    float ty = y + pad;
+    std::string head = "WHAT'S NEW IN " PORT_RELEASE_VERSION;
+    for (auto& c : head) c = (char)toupper((unsigned char)c);
+    deco(D_H2, RectF(x + pad, ty, pw1 - 2 * pad, SF(22)), head);
+    ty += SF(30);
+    for (size_t i = 0; i < bh1.size(); i++) {
+        deco(D_BULLET, RectF(x + pad, ty, pw1 - 2 * pad, bh1[i]), g_whats_new[i]);
+        ty += bh1[i] + SF(8);
+    }
+    const float x2 = cols ? x + pw1 + gap : x, y2 = cols ? y : y + h1 + gap;
+    deco(D_PANEL, RectF(x2, y2, pw2, h2), "");
+    ty = y2 + pad;
+    deco(D_H2, RectF(x2 + pad, ty, pw2 - 2 * pad, SF(22)), "YOUR PC"); ty += SF(30);
+    deco(D_NOTE, RectF(x2 + pad, ty, pw2 - 2 * pad, hw_h + SF(2)), hw); ty += hw_h + SF(6);
+    deco(D_NOTE, RectF(x2 + pad, ty, pw2 - 2 * pad, rec_h + SF(2)), rec); ty += rec_h + SF(14);
+    Widget& ad = add(W_BUTTON, RectF(x2 + pad, ty, std::min(SF(200), pw2 - 2 * pad), SF(36)), BT_AUTO);
+    ad.title = "Auto-detect";
+    ad.help = "Sets every graphics option to the recommendation for this PC. Controls are not changed.";
+    y = y2 + h2;
+}
 // the launcher_cats.inc "@name" rows: controls that are not g_set options
 static void layout_special(int id, float x, float& y, float w)
 {
@@ -896,18 +1028,22 @@ static void layout()
     const float nav0 = SF(126);
     const float step = std::max(SF(30), std::min(SF(46), (ch - SF(108) - nav0) / P_COUNT));
     float ny = nav0;
-    for (int p = 0; p < P_COUNT; p++) {
+    for (int p : g_nav_order) {
         Widget& n = add(W_NAV, RectF(SF(14), ny, SF(SIDEBAR - 28), step - SF(4)), p, 0, false);
         n.title = g_page_name[p]; ny += step;
     }
     g_nav_end = ny;
-    Widget& play = add(W_PLAY, RectF(SF(20), ch - SF(96), SF(SIDEBAR - 40), SF(58)), 0, 0, false);
-    play.title = "Play"; play.help = "Saves everything and starts the game.";
+    if (g_page != P_HOME) {                 // Home has its own big Play button
+        Widget& play = add(W_PLAY, RectF(SF(20), ch - SF(96), SF(SIDEBAR - 40), SF(58)), 0, 0, false);
+        play.title = "Play"; play.help = "Saves everything and starts the game.";
+    }
 
-    g_view = RectF(SF(SIDEBAR), 0, cw - SF(SIDEBAR), ch - SF(FOOT));
+    g_view = RectF(SF(SIDEBAR), 0, cw - SF(SIDEBAR), ch - (g_page == P_HOME ? 0 : SF(FOOT)));
     const float x = SF(SIDEBAR + PAD), w = std::min(cw - SF(SIDEBAR + 2 * PAD) - SF(10), SF(720));
     float y = SF(34);
-    if (g_page != P_CONTROLS && g_page < P_TROPHIES) {
+    if (g_page == P_HOME) {
+        layout_home(cw, ch, y);
+    } else if (g_page != P_CONTROLS && g_page < P_TROPHIES) {
         deco(D_H1, RectF(x, y, w, SF(34)), g_page_title[g_page]); y += SF(36);
         deco(D_INTRO, RectF(x, y, w, SF(20)), g_page_intro[g_page]);
         y += SF(40);
@@ -1130,6 +1266,61 @@ static void draw_sidebar_art(Graphics& g, float sw, float top, float bottom)
     g.DrawImage(g_art_scaled, 0.f, top);
 }
 
+// The Home banner: PIC1.PNG from the player's own game files filling the area, or the built-in art on the right;
+// darkened towards the left for the title and faded into the page at the bottom. Cached per size.
+static Bitmap* g_key_art;
+static Bitmap* g_banner_scaled;
+static std::string g_key_art_from;
+static void draw_banner(Graphics& g, RectF r)
+{
+    const int bw = (int)r.Width, bh = (int)r.Height;
+    if (bw < 16 || bh < 16) return;
+    const std::string pic = gf_path("PS3_GAME\\PIC1.PNG");
+    if (pic != g_key_art_from) {           // first paint, or the Game files folder changed
+        g_key_art_from = pic;
+        delete g_key_art; g_key_art = nullptr;
+        delete g_banner_scaled; g_banner_scaled = nullptr;
+        Bitmap* b = getenv("LAUNCHER_SIM_NOART") ? nullptr : Bitmap::FromFile(W(pic).c_str());
+        if (b && b->GetLastStatus() == Ok && b->GetWidth() >= 1280 && b->GetHeight() >= 720) {
+            g_key_art = new Bitmap(b->GetWidth(), b->GetHeight(), PixelFormat32bppPARGB);   // decoded copy: no file lock
+            Graphics cg(g_key_art); cg.DrawImage(b, 0, 0, b->GetWidth(), b->GetHeight());
+        }
+        delete b;
+    }
+    if (!g_banner_scaled || (int)g_banner_scaled->GetWidth() != bw || (int)g_banner_scaled->GetHeight() != bh) {
+        delete g_banner_scaled;
+        g_banner_scaled = new Bitmap(bw, bh, PixelFormat32bppPARGB);
+        Graphics cg(g_banner_scaled);
+        cg.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        cg.SetPixelOffsetMode(PixelOffsetModeHalf);
+        { SolidBrush b(C_BG); cg.FillRectangle(&b, 0, 0, bw, bh); }
+        ImageAttributes ia; ia.SetWrapMode(WrapModeTileFlipXY);
+        if (g_key_art) {
+            const float iw = (float)g_key_art->GetWidth(), ih = (float)g_key_art->GetHeight();
+            const float s = std::max(bw / iw, bh / ih), vw = bw / s, vh = bh / s;
+            const float sx = std::max(0.f, std::min(iw - vw, iw * 0.6f - vw * 0.6f));
+            const float sy = std::max(0.f, std::min(ih - vh, (ih - vh) * 0.3f));
+            cg.DrawImage(g_key_art, RectF(0, 0, (REAL)bw, (REAL)bh), sx, sy, vw, vh, UnitPixel, &ia);
+        } else if (g_art) {                // the built-in art (480 x 1000 units), the tower (x = 307) on the right
+            const float iw = (float)g_art->GetWidth(), ih = (float)g_art->GetHeight();
+            const float dw = std::min((float)bw, std::max(bw * 0.58f, bh * iw / ih)), s = dw / iw, vh = std::min(ih, bh / s);
+            const float sy = std::max(0.f, std::min(ih - vh, ih * 0.36f - vh / 2));
+            cg.DrawImage(g_art, RectF(bw - dw, 0, dw, std::min((float)bh, ih * s)), 0, sy, iw, vh, UnitPixel, &ia);
+        }
+        {   // left: dark for the title
+            LinearGradientBrush lb(PointF(-1, 0), PointF(bw * 0.62f, 0), Color(235, C_BG.GetR(), C_BG.GetG(), C_BG.GetB()),
+                                   Color(0, C_BG.GetR(), C_BG.GetG(), C_BG.GetB()));
+            cg.FillRectangle(&lb, 0, 0, (int)(bw * 0.62f), bh);
+        }
+        {   // bottom: into the page
+            const float y0 = bh * 0.45f;
+            LinearGradientBrush bb(PointF(0, y0 - 1), PointF(0, (REAL)bh), Color(0, C_BG.GetR(), C_BG.GetG(), C_BG.GetB()), C_BG);
+            cg.FillRectangle(&bb, 0.f, y0, (REAL)bw, bh - y0);
+        }
+    }
+    g.DrawImage(g_banner_scaled, r.X, r.Y);
+}
+
 static void draw_chevron(Graphics& g, float cx, float cy, float sz, const Color& c, bool up = false)
 {
     Pen p(c, SF(1.8)); p.SetLineJoin(LineJoinRound); p.SetStartCap(LineCapRound); p.SetEndCap(LineCapRound);
@@ -1199,6 +1390,33 @@ static void paint(HDC hdc)
         case D_PANEL: fill_rr(g, r, SF(8), C_PANEL); break;
         case D_REC: text(g, W(d.s), f_body, C_TEXT, r, AL_L, true, false); break;
         case D_TROPHY: lt_paint(g, d.s, r); break;
+        case D_BANNER: draw_banner(g, r); break;
+        case D_HERO: {
+            RectF sh = r; sh.X += SF(2); sh.Y += SF(3);
+            text(g, W(d.s), f_hero, Color(150, 0, 0, 0), sh, AL_L, false);
+            text(g, W(d.s), f_hero, C_TEXT, r, AL_L, false);
+            break; }
+        case D_HERO_SUB: {   // "PC PORT · VERSION<tab>update state"
+            const size_t tab = d.s.find('\t');
+            const std::wstring a = W(d.s.substr(0, tab)), b = tab == std::string::npos ? L"" : W(d.s.substr(tab + 1));
+            text(g, a, f_hero_sub, C_ACCENT, r);
+            if (!b.empty()) {
+                RectF m; g.MeasureString(a.c_str(), -1, f_hero_sub, PointF(0, 0), &m);
+                const bool avail = d.s.find("available") != std::string::npos;
+                RectF tm; g.MeasureString(b.c_str(), -1, f_small, PointF(0, 0), &tm);
+                RectF chip(r.X + m.Width + SF(14), r.Y + (r.Height - SF(22)) / 2, tm.Width + SF(18), SF(22));
+                fill_rr(g, chip, SF(11), avail ? C_ACCENT_DIM : Color(200, 40, 43, 48));
+                text(g, b, f_small, avail ? C_ACCENT_HOT : C_DIM, chip, AL_C);
+            }
+            break; }
+        case D_STATUS: text(g, W(d.s), f_status, C_TEXT, r); break;
+        case D_STATUS_WARN: text(g, W(d.s), f_status, C_WARN, r); break;
+        case D_BULLET: {
+            SolidBrush dot(C_ACCENT);
+            g.FillEllipse(&dot, r.X + SF(1), r.Y + SF(8), SF(6), SF(6));
+            text(g, W(d.s), f_body, Color(255, 206, 209, 214), RectF(r.X + SF(18), r.Y, r.Width - SF(18), r.Height + SF(4)),
+                 AL_L, false, true);
+            break; }
         }
     }
     for (int i = 0; i < (int)g_w.size(); i++) {
@@ -1255,6 +1473,17 @@ static void paint(HDC hdc)
             else text(g, W(t), f_body, C_TEXT, r, AL_C);
             break; }
         case W_BUTTON: {
+            if (w.id == BT_HOME_PLAY) {
+                const bool down = i == g_press;
+                fill_rr(g, r, SF(8), down ? C_ACCENT : hot ? C_ACCENT_HOT : C_ACCENT);
+                text(g, L"PLAY", f_hero_play, C_ON_ACCENT, r, AL_C);
+                break;
+            }
+            if (w.id == BT_HOME_UPDATE) {
+                fill_rr(g, r, SF(6), hot ? C_ACCENT_HOT : C_ACCENT_DIM);
+                text(g, W(w.title), f_btn, hot ? C_ON_ACCENT : C_TEXT, r, AL_C);
+                break;
+            }
             fill_rr(g, r, SF(6), hot ? C_CTL_HOT : C_CTL);
             stroke_rr(g, r, SF(6), C_BORDER, SF(1));
             text(g, W(w.title), f_btn, C_TEXT, r, AL_C);
@@ -1272,8 +1501,8 @@ static void paint(HDC hdc)
         fill_rr(g, RectF(cw - SF(10), ty, SF(5), th), SF(2.5), Color(140, 120, 126, 134));
     }
 
-    // ---- help strip ----
-    {
+    // ---- help strip (not on Home) ----
+    if (g_page != P_HOME) {
         RectF fr(SF(SIDEBAR), ch - SF(FOOT), cw - SF(SIDEBAR), SF(FOOT));
         SolidBrush b(C_PANEL); g.FillRectangle(&b, fr);
         Pen ln(Color(255, 44, 47, 52), SF(1)); g.DrawLine(&ln, fr.X, fr.Y, fr.X + fr.Width, fr.Y);
@@ -1303,7 +1532,7 @@ static void paint(HDC hdc)
     // ---- sidebar ----
     {
         SolidBrush b(C_SIDEBAR); g.FillRectangle(&b, 0.f, 0.f, SF(SIDEBAR), ch);
-        draw_sidebar_art(g, SF(SIDEBAR), std::max(SF(285), g_nav_end - SF(40)), ch);
+        if (g_page != P_HOME) draw_sidebar_art(g, SF(SIDEBAR), std::max(SF(285), g_nav_end - SF(40)), ch);
         {   // the title, shrunk if the font is wider than the sidebar
             const float avail = SF(SIDEBAR - 46);
             RectF m; g.MeasureString(L"RESISTANCE", -1, f_title, PointF(0, 0), &m);
@@ -2036,7 +2265,9 @@ static void click(int i, float x, float y)
     case W_TOGGLE: if (w.id == TG_INVERT) { g_minv = !g_minv; ctl_save(); } break;
     case W_KEY: g_cap_a = w.id; g_cap_k = w.sub; break;
     case W_BUTTON:
-        if (lx_click(w.id, w.sub)) {}
+        if (w.id == BT_HOME_PLAY) { play(); return; }
+        else if (w.id == BT_HOME_UPDATE) dist_offer_update();
+        else if (lx_click(w.id, w.sub)) {}
         else if (w.id == BT_RESET_CTL) {
             if (MessageBoxA(g_hw, "Put every key, mouse and controller option back to its default?", "Controls",
                             MB_YESNO | MB_ICONQUESTION) == IDYES) {
@@ -2188,7 +2419,7 @@ static LRESULT CALLBACK wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
             ctl_save(); invalidate(); return 0;
         }
         if (msg == WM_LBUTTONDOWN && i >= 0) {
-            if (g_w[i].t == W_PLAY) { g_press = i; SetCapture(hw); invalidate(); return 0; }
+            if (g_w[i].t == W_PLAY || (g_w[i].t == W_BUTTON && g_w[i].id == BT_HOME_PLAY)) { g_press = i; SetCapture(hw); invalidate(); return 0; }
             click(i, x, y);
         }
         return 0; }
@@ -2324,7 +2555,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmd, int show)
 
     MSG m;
     while (GetMessageA(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageA(&m); }
-    delete g_art_scaled; delete g_art;   // GDI+ objects go before GDI+ shuts down
+    delete g_art_scaled; delete g_art; delete g_banner_scaled; delete g_key_art;   // GDI+ objects go before GDI+ shuts down
     GdiplusShutdown(g_gdip);
     return 0;
 }

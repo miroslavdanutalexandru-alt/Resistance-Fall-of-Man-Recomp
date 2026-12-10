@@ -23,6 +23,8 @@
 static bool g_dist_wine = false, g_dist_deck = false;
 static HWND g_dist_hw = NULL;
 static volatile LONG g_dist_upd_done = 0;       // 1: the check finished (g_dist_upd_tag set when newer)
+static bool g_dist_checking = false;            // dist_start started the check (updates on, VERSION, no PORT_NO_UPDATE_CHECK)
+static volatile LONG g_dist_upd_fail = 0;       // the check got no answer from GitHub (offline)
 static char g_dist_upd_tag[64] = "", g_dist_have[64] = "";
 static void play();
 
@@ -223,6 +225,7 @@ static DWORD WINAPI dist_update_thread(LPVOID)
         WinHttpCloseHandle(ses);
     }
     const std::string tag = dist_newest_tag(body);
+    if (tag.empty()) InterlockedExchange(&g_dist_upd_fail, 1);
     if (!tag.empty() && tag.size() < sizeof g_dist_upd_tag && dist_newer(tag.c_str(), g_dist_have) &&
         tag != dist_read_line(path_of("logs\\update_seen.txt")))
         strcpy_s(g_dist_upd_tag, tag.c_str());
@@ -373,6 +376,7 @@ static void CALLBACK dist_timer(HWND, UINT, UINT_PTR id, DWORD)
     }
     if (g_dist_upd_done == 1) {
         InterlockedExchange(&g_dist_upd_done, 2);
+        if (g_dist_hw && IsWindow(g_dist_hw)) InvalidateRect(g_dist_hw, NULL, FALSE);   // the Home page's update chip
         if (g_dist_upd_tag[0] && g_dist_hw && IsWindow(g_dist_hw)) dist_offer_update();
     }
     if (!g_dist_deck && g_dist_upd_done == 2) KillTimer(NULL, id);
@@ -393,7 +397,9 @@ static void dist_start(HWND hw)
     strcpy_s(g_dist_have, have.c_str());
     const bool check = dist_updates_on() && g_dist_have[0] && !getenv("PORT_NO_UPDATE_CHECK");
     if (check) {
+        g_dist_checking = true;
         if (HANDLE t = CreateThread(NULL, 0, dist_update_thread, NULL, 0, NULL)) CloseHandle(t);
+        else { g_dist_checking = false; g_dist_upd_done = 2; }
     } else {
         g_dist_upd_done = 2;
     }

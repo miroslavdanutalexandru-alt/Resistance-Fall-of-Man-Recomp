@@ -58,7 +58,7 @@ static const CatGroup g_cat[] = {
     { P_ADVANCED, "SAVES",                        "savedir savebackup", nullptr },
     { P_ADVANCED, "CPU THREADS",                  "pcores threadprio", nullptr },
     { P_ADVANCED, "UPDATES",                      "updates", nullptr },
-    { P_HIDDEN,   "TOOLS FOR TESTERS",            "net_trace benchclock benchwarm", nullptr },
+    { P_HIDDEN,   "TOOLS FOR TESTERS",            "net_trace benchclock benchwarm", nullptr },   // bench rows: Saves & tools (LX_TOOLS_KEYS)
 };
 static const char* g_page_title[P_COUNT] = { "Display", "Graphics", "Upscaling & Frame Generation", "Performance",
                                              "Controls", "Multiplayer", "Audio", "Interface & Notifications",
@@ -139,7 +139,7 @@ static void layout_cat_groups(float x, float& y, float w, int page, bool first =
 // logs, traces and tester tools: never written to settings.bat by the launcher
 static const char* const k_cat_nobat = "t_frametime t_statslog t_hitchlog t_hitchimports t_ppusample t_walkermeter "
                                        "t_fgdiag t_rtvtxdbg t_recprof t_mtreplayab t_spujobs t_pmstublog t_shaderrec "
-                                       "net_trace benchclock benchwarm";
+                                       "net_trace";
 // Setting::hidden for the options of the P_HIDDEN groups that no visible group also lists. Call once, after every
 // option is registered and before settings.ini is read.
 static void cat_mark_hidden()
@@ -148,5 +148,6 @@ static void cat_mark_hidden()
         if (g.page == P_HIDDEN) cat_each(g.keys, [&](int i) { if (i >= 0) g_set[i].hidden = true; });
     for (auto& g : g_cat)
         if (g.page != P_HIDDEN) cat_each(g.keys, [&](int i) { if (i >= 0) g_set[i].hidden = false; });
+    cat_each(LX_TOOLS_KEYS, [&](int i) { if (i >= 0) g_set[i].hidden = false; });   // rows on the Saves & tools page
     cat_each(k_cat_nobat, [&](int i) { if (i >= 0 && g_set[i].hidden) g_set[i].nobat = true; });
 }
