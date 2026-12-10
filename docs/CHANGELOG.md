@@ -4,6 +4,14 @@ Short, plain-language list of what changed in each release. The full technical n
 
 Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on. Items marked *(not yet tested in game)* were built and checked, but not yet played through; please report what you see.
 
+## 0.4.1-beta
+
+A small hotfix and extras update.
+
+- **Compendium**: Setup now builds a local page of the game's weapons, enemies and intel (text, pictures and stats) from *your own* game files. Open it with the new **Compendium** button in the launcher. Nothing from the game is shipped or downloaded.
+- **Clearer Setup**: the first-install time estimate now depends on your CPU, and Setup prints it at the start.
+- **Fewer antivirus false alarms**: developer-only scripts are no longer in the player zip, and the launcher and installer now carry proper version information.
+
 ## 0.4.0-beta
 
 ### Highlights
