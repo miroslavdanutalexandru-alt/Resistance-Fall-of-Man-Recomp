@@ -8,7 +8,7 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 A small hotfix and extras update.
 
-- **Compendium**: Setup now builds a local page of the game's weapons, enemies and intel (text, pictures and stats) from *your own* game files. Open it with the new **Compendium** button in the launcher. Nothing from the game is shipped or downloaded.
+- **Compendium**: Setup now builds a local page of the game's weapons, enemies and intel (text, pictures and stats) from *your own* game files. Open it from the launcher's new **Extras** page. Nothing from the game is shipped or downloaded.
 - **Clearer Setup**: the first-install time estimate now depends on your CPU, and Setup prints it at the start.
 - **Fewer antivirus false alarms**: developer-only scripts are no longer in the player zip, and the launcher and installer now carry proper version information.
 
