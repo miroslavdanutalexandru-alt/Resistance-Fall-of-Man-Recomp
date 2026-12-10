@@ -89,7 +89,11 @@ if errorlevel 1 (echo. & echo BUILD FAILED - see logs\build_game.log & goto fail
 
 echo Building the launcher...
 set "LRES="
-rc /nologo /i project /fo build\launcher.res project\launcher.rc > logs\build_launcher_rc.log 2>&1 && set "LRES=build\launcher.res"
+rem build\port_version.h: the version from VERSION for the launcher's version info (project\launcher.rc)
+if not exist build mkdir build
+(for /f "usebackq tokens=1 delims=-" %%v in ("VERSION") do for /f "tokens=1-3 delims=." %%a in ("%%v") do (echo #define PV_MAJ %%a& echo #define PV_MIN %%b& echo #define PV_PAT %%c)) > build\port_version.h 2>nul
+for /f "usebackq delims=" %%v in ("VERSION") do (echo #define PV_STR "%%v")>> build\port_version.h
+rc /nologo /i project /i build /d PV_HDR /fo build\launcher.res project\launcher.rc > logs\build_launcher_rc.log 2>&1 && set "LRES=build\launcher.res"
 clang-cl /nologo /O2 /EHsc /W0 project\launcher.cpp /Fo:build\launcher.obj /Fe:Launcher.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED %LRES% user32.lib gdi32.lib shell32.lib gdiplus.lib dwmapi.lib > logs\build_launcher.log 2>&1
 if errorlevel 1 (echo Launcher build failed - see logs\build_launcher.log) else (echo Launcher.exe built)
 rem RFoMSwitch.exe keeps a black cover over the game window while a level load switches programs

@@ -32,7 +32,10 @@ $block = @(
     '^project/spu/[^/]+/',
     '(^|/)(EBOOT\.BIN|PARAM\.SFO|PS3_DISC\.SFB)$',
     '\.(elf|self|sprx|iso|pkg|edat|sdat|pup|rap)$',
-    '(^|/)settings\.(bat|ini)$', '^gamefiles\.copying$'
+    '(^|/)settings\.(bat|ini)$', '^gamefiles\.copying$',
+    # developer-only tools (tests, diagnostics, CI, PGO training, packaging): players never run them, and every extra
+    # script makes antivirus heuristics more likely to flag the zip (Kaspersky's PowerShell 'stealer' guess on 0.3/0.4)
+    '^(\.github|tests|tools/(diag|qa|bench_data)|tools/installer/tests)/', '^tools/(pgo_[^/]*|test_[^/]*\.py)$', '^scripts/(?!export_pipeline_seed\.ps1$)'
 )
 function Is-Blocked([string]$rel) { foreach ($b in $block) { if ($rel -match $b) { return $true } }; return $false }
 

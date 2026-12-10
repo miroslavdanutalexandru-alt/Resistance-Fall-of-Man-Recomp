@@ -24,7 +24,23 @@ AppId={#PortAppId}
 AppName={#PortName}
 AppVersion={#Version}
 AppVerName={#PortName} {#Version}
+AppPublisher=Resistance PC port project (open source)
 AppPublisherURL={#PortUrl}
+; Version info on Setup.exe itself (Properties > Details); unsigned installers without it are flagged more often.
+; VersionInfoVersion must be numeric, so "0.4.1-beta" becomes 0.4.1.
+#if Pos("-", Version) > 0
+  #define VersionNum Copy(Version, 1, Pos("-", Version) - 1)
+#else
+  #define VersionNum Version
+#endif
+VersionInfoVersion={#VersionNum}
+VersionInfoTextVersion={#Version}
+VersionInfoProductTextVersion={#Version}
+VersionInfoProductVersion={#VersionNum}
+VersionInfoProductName={#PortName}
+VersionInfoDescription={#PortName} installer
+VersionInfoCompany=Resistance PC port project (open source)
+VersionInfoCopyright=Open source; no game files included
 AppSupportURL={#PortUrl}/issues
 AppUpdatesURL={#PortUrl}/releases
 DefaultDirName={sd}\Games\{#PortShort}

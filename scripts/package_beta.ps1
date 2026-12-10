@@ -194,7 +194,10 @@ foreach ($h in $Prof.Helpers) {
 $instBlock = @(
     '^(game|gamefiles|gamedata|recompiled[^/]*|build[^/]*|dist|logs|shadercache|rsxcap|scratch|cache|lle|fpval)/',
     '^tools/(key_vault\.cpp|ffmpeg_bin/|dlss/|xess/|shaderscan\.exe(\.download)?$)', '^project/spu/[^/]+/',
-    '(^|/)(EBOOT\.BIN|PARAM\.SFO|PS3_DISC\.SFB)$', '\.(elf|self|sprx|iso|pkg|edat|sdat|pup|rap)$', '(^|/)settings\.(bat|ini)$', '^gamefiles\.copying$'
+    '(^|/)(EBOOT\.BIN|PARAM\.SFO|PS3_DISC\.SFB)$', '\.(elf|self|sprx|iso|pkg|edat|sdat|pup|rap)$', '(^|/)settings\.(bat|ini)$', '^gamefiles\.copying$',
+    # developer-only tools (tests, diagnostics, CI, PGO training, packaging): players never run them, and every extra
+    # script makes antivirus heuristics more likely to flag the zip (Kaspersky's PowerShell 'stealer' guess on 0.3/0.4)
+    '^(\.github|tests|tools/(diag|qa|bench_data)|tools/installer/tests)/', '^tools/(pgo_[^/]*|test_[^/]*\.py)$', '^scripts/(?!export_pipeline_seed\.ps1$)'
 )
 $tracked = @(& git -C $Repo -c core.quotepath=off ls-files)
 $extra = @($untrackedList | Where-Object { $_ -match '^(project|tools|ps3recomp|docs)/' -or $_ -notmatch '/' } |
