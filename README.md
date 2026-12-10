@@ -88,6 +88,7 @@ A game like this has to prepare ("compile") a graphics shader the first time it 
 - Falling through the floor has been seen a few times (a safeguard tries to put you back).
 - Rare shadow flicker, rare FSR ghosting on the sky, stray triangles on out-of-bounds water.
 - Frame Generation is experimental and still shows some artifacts.
+- Cutscenes jitter slightly.
 - Levels after Cheddar Gorge (including the Rollers) are untested.
 - Many fixes in 0.4.0 are marked *not yet tested in game*; please tell me how they work.
 
@@ -147,5 +148,15 @@ If you enjoy it and feel like buying me a coffee, it's genuinely appreciated and
 
 A tip supports my own time and tools, such as [shaderscan](https://github.com/miroslavdanutalexandru-alt/shaderscan). It is not a payment for the game or this port, and nothing is unlocked by it. You still need your own copy of the game.
 This port is built on Psyykosis' original recomp and on ps3recomp; they deserve the credit (and any coffee) just as much.
+
+## Contact Psyykosis (original author)
+
+Instagram: @psyykosis
+
+Snapchat: @travisstodd2021
+
+## A note from Psyykosis
+
+I haven't been the most active lately on these recomp projects mainly because of price for the subscription to Claude, but I love seeing what the community has done with what I randomly decided to try and throw on Github one day. This project coincided within a month of the 20th anniversary of the game's release, which I only just now realized, and we've made more of a "remaster" at heart than Sony has. I have been considering getting back into these projects. I've added my Instagram and Snapchat to this repository so anyone can get into contact with me if needed. The reddit post I first posted this link at is my friend's profile, I had him post it for me as I don't have reddit anymore. I am excited to see what people do with Resistance 2 and 3!
 
 *Resistance: Fall of Man* is © Sony Interactive Entertainment, developed by Insomniac Games. This is an unofficial fan project, not affiliated with or endorsed by Sony or Insomniac. Please own the game you play.
