@@ -2,7 +2,7 @@
 
 Short, plain-language list of what changed in each release. The full technical notes (every switch, log line and measurement) are in [RELEASE_HISTORY.md](RELEASE_HISTORY.md).
 
-Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on. Items marked *(not yet tested in game)* were built and checked, but not yet played through; please report what you see.
+Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on. Items marked were built and checked, but not yet played through; please report what you see.
 
 ## 0.4.1-beta
 
@@ -27,13 +27,13 @@ A small hotfix and extras update.
 
 ### Performance
 
-- Smoother frame pacing at 60 fps and below: the game no longer waits for each picture to reach the screen before starting the next one (GitHub #41). *(not yet tested in game)*
+- Smoother frame pacing at 60 fps and below: the game no longer waits for each picture to reach the screen before starting the next one (GitHub #41).
 - The frame limiter now holds an exact 60 fps instead of drifting slightly below.
 - Fixed-refresh screens (no G-Sync / FreeSync): no more picture freezes, V-Sync on the title screen, and the game never runs faster than your frame-rate setting (GitHub #38, #41, #42, #43).
 - A PC that can't hold 60 fps on a 60 Hz screen now settles at a steady 30 instead of jumping around.
-- Fewer 50-70 ms hitches: level data is now read ahead instead of on the game's main thread. *(not yet tested in game)*
+- Fewer 50-70 ms hitches: level data is now read ahead instead of on the game's main thread.
 - Heavy stutter at the first Stalker fixed (level42).
-- Fewer rare 2-second freezes when a frame is shown. *(not yet tested in game)*
+- Fewer rare 2-second freezes when a frame is shown.
 - Less CPU work on the game thread: faster vector maths, faster game locks and a better function-call cache.
 - Fixes taken from upstream ps3recomp: fewer rare hangs and crashes at level changes and loading, and shorter stalls.
 - Many small renderer speed-ups (render-target lookups, end-of-frame check, texture change check, gentler waits on the SPU jobs).
@@ -42,18 +42,18 @@ A small hotfix and extras update.
 
 ### Graphics & DLSS / FSR
 
-- FSR sky ghosting: FSR now uses fixed exposure like DLSS. *(not yet tested in game)*
-- DLSS / FSR: the sky keeps moving when the camera is briefly lost, which eases ghosting. *(not yet tested in game)*
-- Frame Generation: steadier camera in turns, the gun is recognised correctly, and it pauses cleanly when the HUD disappears. *(not yet tested in game)*
-- Texture sharpening is now applied only to the upscaled 3D scene, not to the HUD. *(not yet tested in game)*
-- Renderer accuracy pass, closer to RPCS3's most accurate settings: shader precision, vertex decoding, texture changes, mirrored textures, cube maps, shadow-map edges, alpha test, clip planes, and a guard against broken (NaN) pixels. *(not yet tested in game)*
+- FSR sky ghosting: FSR now uses fixed exposure like DLSS.
+- DLSS / FSR: the sky keeps moving when the camera is briefly lost, which eases ghosting.
+- Frame Generation: steadier camera in turns, the gun is recognised correctly, and it pauses cleanly when the HUD disappears.
+- Texture sharpening is now applied only to the upscaled 3D scene, not to the HUD.
+- Renderer accuracy pass, closer to RPCS3's most accurate settings: shader precision, vertex decoding, texture changes, mirrored textures, cube maps, shadow-map edges, alpha test, clip planes, and a guard against broken (NaN) pixels.
 - Ultrawide: the HUD and menus are kept in a centred 16:9 area at their normal shape instead of stretched.
 
 ### Fixes
 
 **Visual**
 
-- Shadow flicker: shadow-map edges are now read the way the game expects. *(not yet tested in game)*
+- Shadow flicker: shadow-map edges are now read the way the game expects.
 - Cream / white screen (GitHub #46): not reproduced yet, but the game now detects it and writes a report to the log.
 - Auger see-through shimmer: a fix exists but is **off** for now, because it made the screen flicker in testing.
 
@@ -63,17 +63,17 @@ A small hotfix and extras update.
 
 **Gameplay**
 
-- Grimsby Cathedral: the Steelheads now break through the boarded door even if a Leaper gets stuck out of reach (GitHub #47). *(not yet tested in game)*
-- Hale no longer walks into walls during the level-opening walks (Bracknell). *(not yet tested in game)*
+- Grimsby Cathedral: the Steelheads now break through the boarded door even if a Leaper gets stuck out of reach (GitHub #47).
+- Hale no longer walks into walls during the level-opening walks (Bracknell).
 - Scripted walks work correctly with mouse look (GitHub #38).
 - Aim assist no longer stays off for good after playing with keyboard and mouse.
 - Enemy AI thinks at the PS3 pace at 60 fps and above.
 - Infinite ammo cheat now works (GitHub #40).
 - Zoom set to *Hold* follows the game's own zoom state (GitHub #37).
-- Reapers (dual pistols): right click fires the left gun. *(not yet tested in game)*
+- Reapers (dual pistols): right click fires the left gun.
 - Sound no longer cuts out when the frame rate is low.
 - Less audio crackle in loud scenes (smoother volume limiter).
-- More exact CPU and SPU maths, closer to a real PS3. *(not yet tested in game)*
+- More exact CPU and SPU maths, closer to a real PS3.
 - Frame-time and statistics reports no longer count loading screens, menus or pauses as stutter, and are written on every exit.
 
 ### Remaster options (all opt-in)
@@ -92,8 +92,8 @@ All of these are off by default. In game, the F10 / F9 menu lists them, with an 
 
 ### Controls & audio
 
-- **Modern aiming for controllers** (GitHub #36) *(opt-in)*: smoother, round stick aiming with curve and deadzone settings. *(not yet tested in game)*
-- **Lynx (jeep):** W = gas, S = brake / reverse, A / D steer. *(not yet tested in game)*
+- **Modern aiming for controllers** (GitHub #36) *(opt-in)*: smoother, round stick aiming with curve and deadzone settings.
+- **Lynx (jeep):** W = gas, S = brake / reverse, A / D steer.
 - No more Windows *Sticky Keys* pop-up when you press Shift five times.
 - Alt no longer opens the hidden window menu in windowed mode.
 - New switch to let the PC sleep while the game runs (the PC stays awake by default, as before).

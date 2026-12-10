@@ -677,12 +677,12 @@ struct Widget {
 // "Launcher.exe --page N" numbers (docs\SETTINGS.md). Home is listed first in the sidebar (g_nav_order) but numbered
 // last, so the older page numbers still work.
 enum Page { P_DISPLAY, P_GRAPHICS, P_UPSCALE, P_PERF, P_CONTROLS, P_ONLINE, P_AUDIO, P_UI, P_ADVANCED, P_TROPHIES,
-            P_TOOLS, P_ABOUT, P_HOME, P_COUNT };
+            P_TOOLS, P_ABOUT, P_HOME, P_EXTRAS, P_COUNT };
 static const char* g_page_name[P_COUNT] = { "Display", "Graphics", "Upscaling & Frame Gen", "Performance", "Controls",
                                             "Multiplayer", "Audio", "Interface & Notifications", "Advanced",
-                                            "Achievements", "Saves & tools", "About", "Home" };
+                                            "Achievements", "Saves & tools", "About", "Home", "Extras" };
 static const int g_nav_order[P_COUNT] = { P_HOME, P_DISPLAY, P_GRAPHICS, P_UPSCALE, P_PERF, P_CONTROLS, P_ONLINE, P_AUDIO,
-                                          P_UI, P_ADVANCED, P_TROPHIES, P_TOOLS, P_ABOUT };
+                                          P_UI, P_ADVANCED, P_TROPHIES, P_TOOLS, P_EXTRAS, P_ABOUT };
 static float g_nav_end;   // bottom of the sidebar items (the art starts below them)
 static int g_page = P_HOME;
 static std::vector<Widget> g_w;
@@ -1114,6 +1114,17 @@ static void layout()
         lt_layout(x, y, w);
     } else if (g_page == P_TOOLS) {
         lx_layout_tools(x, y, w);
+    } else if (g_page == P_EXTRAS) {
+        deco(D_H1, RectF(x, y, w, SF(34)), "Extras"); y += SF(44);
+        deco(D_H2, RectF(x, y, w, SF(22)), "COMPENDIUM"); y += SF(30);
+        deco(D_ABOUT_TEXT, RectF(x, y, w, SF(66)),
+             "Weapons, Chimera, vehicles and the intel documents, with their pictures and stats. Setup reads them from your own copy of the game and makes a "
+             "page on your PC; nothing is downloaded. It opens in your web browser and has a search box.");
+        y += SF(76);
+        Widget& bc = add(W_BUTTON, RectF(x, y, SF(210), SF(38)), BT_COMPENDIUM);
+        bc.title = "Open the Compendium";
+        bc.help = "Opens the Compendium in your web browser. If it is missing, run Setup again to make it.";
+        y += SF(38);
     } else {
         deco(D_H1, RectF(x, y, w, SF(34)), "About"); y += SF(44);
         deco(D_ABOUT_TITLE, RectF(x, y, w, SF(24)), "Resistance: Fall of Man \xE2\x80\x94 native PC port"); y += SF(30);
@@ -1166,10 +1177,6 @@ static void layout()
         Widget& br = add(W_BUTTON, RectF(x + SF(364), y, SF(190), SF(38)), BT_REPORT);
         br.title = "Report a problem";
         br.help = "Packs the last crash, logs, settings and PC info into a zip on your Desktop to attach to a bug report.";
-        y += SF(50);
-        Widget& bc = add(W_BUTTON, RectF(x, y, SF(170), SF(38)), BT_COMPENDIUM);
-        bc.title = "Compendium";
-        bc.help = "Weapons, enemies and intel, read from your own game files by Setup (opens in your web browser).";
         y += SF(38);
         y += SF(30);
         deco(D_H2, RectF(x, y, w, SF(22)), "RESET"); y += SF(30);

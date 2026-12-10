@@ -2,11 +2,13 @@
 
 A native Windows version of the PS3 game *Resistance: Fall of Man*. Nothing is emulated: the game's own code is translated and built into a real PC program, on your PC, from your own copy of the game. It has its own Direct3D 12 renderer with NVIDIA DLSS / DLAA, AMD FSR 3.1 and Intel XeSS, high frame rates, ultrawide, and real keyboard and mouse controls.
 
-> ⚠️ **Not perfect.** I have only tested it **on my own PC**, and I have played up to Cheddar Gorge. A player has reported finishing the whole campaign on 0.3.1 ([#48](https://github.com/miroslavdanutalexandru-alt/Resistance-Fall-of-Man-Recomp/issues/48)), but the later levels have had much less testing. Some crashes or freezes may happen. It is a **beta**.
+> ⚠️ **Beta.** Every chapter has been played on my PC, and a player finished the whole campaign on 0.3.1 ([#48](https://github.com/miroslavdanutalexandru-alt/Resistance-Fall-of-Man-Recomp/issues/48)), but I haven't completed it in one run yet. Some crashes or freezes may still happen: please [report them](docs/REPORTING.md).
+
+**Performance on my PC** (Ryzen 5 5600X, GeForce RTX 5070, 32 GB RAM, Windows 11, 1080p): about **52-59 fps** on average, close to the 60 fps target; the slowest 1% of frames are around 21-28 fps. Measured with the port's frame-time report (`PORT_FRAMETIME=1`, gameplay only) in short sessions across different levels; your numbers depend on your PC, the level and the settings.
 
 > **No game files and no translated game code are distributed**, in this repository or in the installer. You need your own copy of the game. Setup builds the game on your PC from that copy, and nothing it makes ever leaves your PC. ([Details](docs/TECHNICAL.md#how-it-works))
 
-**New in 0.4.0-beta:** smoother frame rate, fewer shader stutters, the Grimsby Cathedral softlock fixed, and new opt-in remaster options. See the [changelog](docs/CHANGELOG.md).
+**New in 0.4.1-beta:** the Compendium (weapons, enemies and intel from your own game files, on the launcher's Extras page), a Setup time estimate for your PC and fewer antivirus false alarms. See the [changelog](docs/CHANGELOG.md).
 
 ## What you need
 
@@ -82,6 +84,25 @@ A game like this has to prepare ("compile") a graphics shader the first time it 
 
 **You can help:** after playing, open the launcher's **Saves & tools** page and click **Export discovered shader pipelines**. It writes `shadercache\my_pso_seed_r1.txt` (nothing is uploaded); send me that file in a [GitHub issue](https://github.com/miroslavdanutalexandru-alt/Resistance-Fall-of-Man-Recomp/issues), and the shaders you found will be in the next release for everyone. Technical details: [docs/TECHNICAL.md](docs/TECHNICAL.md#shader-precompile-and-rebuilding-the-shader-cache).
 
+## How it works
+
+- Setup decrypts the game's program from your copy and translates its PowerPC (PPU) and SPU code into C/C++ (static recompilation), re-applies this port's own fixes to that code, and compiles it into a normal Windows program with clang. Nothing is emulated at run time.
+- [ps3recomp](https://github.com/sp00nznet/ps3recomp) (by sp00nznet, modified here) replaces the PS3 system: memory, threads, file system, audio, input and SPU scheduling.
+- Graphics: the game's RSX commands and shaders are translated to this port's own **Direct3D 12** renderer, with DLSS / DLAA, FSR 3.1 and XeSS.
+
+### Insomniac engine quirks
+
+- **Built around SPU jobs.** The main game thread hands collision, particles, animation and other work to the PS3's SPU co-processors and waits for the answers. On a PC those jobs run as translated code on ordinary CPU threads, so in heavy fights the frame rate is set by the main thread and those jobs, which is why a fast CPU helps most.
+- **Busy-wait loops.** The game's own loops that wait for SPU jobs call a "pause a moment" routine that did nothing once translated, so the main thread burned a CPU core flat out; the port gives it a real pause.
+- **Made for 30 fps.** The game clock has minimum frame times, and some movement code assumes a 30 fps step: above about 75 fps the hero could not start walking. The port patches these so 60 fps and higher work.
+- **Shaders are made on the fly.** Every PS3 shader has to be translated and compiled for your graphics card the first time it is seen, which causes stutters. A shared list of the shaders seen in full playthroughs, plus [shaderscan](https://github.com/miroslavdanutalexandru-alt/shaderscan), compiles them before you play.
+
+### Why not a native renderer?
+
+This port already has its own Direct3D 12 renderer. Most of the speed-ups since then came from the CPU side (SPU job waits, wait loops, thread placement), because that is where the heavy scenes spend their time. A renderer can't make the game's own code run faster.
+
+The full technical notes are in [docs/TECHNICAL.md](docs/TECHNICAL.md).
+
 ## Known issues
 
 - Frame rate drops in some heavy areas, sometimes with audio crackle.
@@ -90,22 +111,26 @@ A game like this has to prepare ("compile") a graphics shader the first time it 
 - Frame Generation is experimental and still shows some artifacts.
 - Cutscenes jitter slightly.
 - Levels after Cheddar Gorge (including the Rollers) have had little testing (one full playthrough reported on 0.3.1).
-- Many fixes in 0.4.0 are marked *not yet tested in game*; please tell me how they work.
 
 Full list with details: [docs/FAQ.md](docs/FAQ.md#known-issues).
 
 ## Future plans
 
-Planned or being looked into, no dates; some need a lot of research and may not turn out possible (details in [docs/ROADMAP.md](docs/ROADMAP.md)):
+No dates; priorities depend on what testers report (details in [docs/ROADMAP.md](docs/ROADMAP.md)).
+
+- Fix the remaining freezes, and falling through the floor in rare spots.
+- Fewer frame-rate drops in heavy areas.
+- **Online co-op** through community servers.
+- Possibly one launcher for all three Resistance ports.
+
+**PC remaster ideas** (optional, like the remaster options already in; some need a lot of research and may not turn out possible):
 
 - Free-camera **photo mode**.
-- **Contact shadows**, **volumetric fog / god rays**, and research into **ray-traced shadows and reflections**.
+- **Contact shadows** and **volumetric fog / god rays**; research into **ray-traced shadows and reflections**.
 - **1-9 number keys** to pick weapons directly.
-- Removing the **letterbox bars** in cutscenes, and a background box behind subtitles.
+- No **letterbox bars** in cutscenes, and a background box behind subtitles.
 - Full-rate animation for distant characters.
-- **Online co-op** through community servers, and **two-monitor split-screen** with keyboard + mouse for one player.
-- Fixing falling through the floor, testing the later levels, and fewer drops in heavy areas.
-- Possibly one launcher for all three Resistance ports.
+- **Two-monitor split-screen** with keyboard + mouse for one player.
 
 ## Reporting problems
 

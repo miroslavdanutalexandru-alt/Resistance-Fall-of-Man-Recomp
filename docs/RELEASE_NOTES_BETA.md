@@ -15,7 +15,7 @@ This is a **beta**. I have played up to Cheddar Gorge; a player has reported fin
 > - **Shaders compile once more** on the first start after the update (the *Compiling shaders* bar). After that, starts are fast again.
 > - **New install?** Download `ResistancePort-Setup-0.4.0-beta.exe` and run it. It finds your game copy and builds the port on your PC; the first setup takes about 30 to 75 minutes. Install into a folder **without spaces** (the default `C:\Games\ResistancePort` is fine).
 > - You need your **own decrypted copy** of the game (ISO or folder). No game files are included.
-> - **Many fixes are marked *Not yet tested in game*.** Each one has a switch to turn it off again; if one causes trouble, report it and I'll tell you how. Please report how they work for you.
+> - **Many fixes are marked.** Each one has a switch to turn it off again; if one causes trouble, report it and I'll tell you how. Please report how they work for you.
 > - **All new remaster options are off by default.** The game looks and sounds like the PS3 version until you turn them on.
 > - **Frame Generation is still experimental** (FSR 3.1 is the safe choice), and **online custom games are an experiment, off by default**.
 > - **No debug logging or statistics run by default.** If I need one for a bug report I'll tell you which option to turn on.

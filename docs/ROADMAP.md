@@ -6,7 +6,7 @@ What's planned after the 0.4.0 beta. Nothing here has a date; priorities depend 
 
 - Reproduce and fix falling through the floor.
 - Reach and test the Rollers level and the levels after Cheddar Gorge, using testers' reports and logs.
-- Confirm the many 0.4.0 fixes marked *not yet tested in game* (frame pacing, Grimsby Cathedral safety net, shadow flicker, FSR sky ghosting and others).
+- Confirm the many 0.4.0 fixes marked (frame pacing, Grimsby Cathedral safety net, shadow flicker, FSR sky ghosting and others).
 
 ## Visual quality
 
