@@ -18,7 +18,7 @@ The options are sorted into pages (the same pages as the Resistance 2 / 3 launch
 | 1 | Graphics | Resolution (render resolution, scaling), Quality (texture filtering, LOD bias, shadow maps, ambient occlusion), View (field of view), Accessibility (colour-blind filter), PC remaster (motion blur, colour grading LUT; off = PS3 look) |
 | 2 | Upscaling & Frame Gen | Anti-aliasing and upscaling (DLSS / FSR / XeSS, DLSS model, sharpening, object motion vectors), Frame generation and latency (Frame Generation, Reflex) |
 | 3 | Performance | Shader cache (compile before playing, compile threads, **Rebuild shader cache**) |
-| 4 | Controls | Key bindings, Mouse, Controller, Gyro, PC remaster (Sixaxis motion, DualSense adaptive triggers), Controller buttons |
+| 4 | Controls | Key bindings, Mouse, Controller, Gyro, PC remaster (Sixaxis motion, DualSense adaptive triggers, Number keys pick weapons), Controller buttons |
 | 5 | Multiplayer | Online play (off by default; the community server), pause menu keys in matches (experimental), network logging, **Edit online.txt**, **Edit net_hosts.txt** |
 | 6 | Audio | Sound (speaker layout, audio output, audio buffer), In the background, PC remaster (headphone 3D audio, full dynamic range) |
 | 7 | Interface & Notifications | Notifications (achievement pop-ups), Movies (hold to skip, skip hint), Overlays (F3 overlay and its corner), Photo mode and Discord |

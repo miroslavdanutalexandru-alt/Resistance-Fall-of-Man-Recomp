@@ -61,6 +61,7 @@ extern "C" {
 extern volatile int g_rfom_input_block;                      /* cellPad.c: the game sees neutral pads */
 extern volatile unsigned long long g_pad_inj_until;          /* cellPad.c: injected presses on port 0 */
 extern volatile uint32_t g_pad_inj_btn, g_pad_inj_sticks, g_pad_inj_clear;
+extern volatile int g_rfom_space_start;                      /* cellPad.c: a level card waits for Start */
 void cellpad_reload_controls(void);                          /* cellPad.c */
 extern void (*volatile g_port_xi_hook)(int port, void* gamepad);
 extern void (*volatile g_vfs_override_hook)(char* path, size_t cap, int writing);   /* sys_fs.c: every path the game opens */
@@ -569,8 +570,15 @@ static void bench_tick(HWND game)
         }
         return;
     }
+    /* the level program presses Start only while a "Press the SPACE bar" level card waits for it
+       (stubs.cpp sets g_rfom_space_start there), so the measurement is taken in play */
+    if (s_bench_state == 0 && g_rfom_space_start) {
+        static ULONGLONG next = 0; const ULONGLONG n = GetTickCount64();
+        if (n >= next) { next = n + 3000; g_pad_inj_sticks = 0x80808080u; g_pad_inj_clear = 0; g_pad_inj_btn = 8; g_pad_inj_until = n + 150;
+                         static int k = 0; if (k++ < 10) LOG("benchmark: Start on the level card"); }
+    }
     if (s_bench_state == 0) {
-        if (s_first_frame <= 0 || now_s() - s_first_frame < s_bench_settle || s_movie_on) return;
+        if (s_first_frame <= 0 || now_s() - s_first_frame < s_bench_settle || s_movie_on || g_rfom_space_start) return;
         if (s_cap_on) cap_stop_report();     /* a hotkey capture still running is saved first */
         s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin();
         s_bench_dpf_sum = s_bench_upd_sum = 0; s_bench_prof_n = 0;

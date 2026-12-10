@@ -2340,6 +2340,59 @@ static void dualpistol_watch(uint32_t hero)
         if (cls == 0x784u || cls == 0x788u) { g_rfom_dualpistol_ms = GetTickCount64(); return; }
     }
 }
+/* Remaster: weapon number keys (cellPad.c WEAPON1..9 / RFOM_WEAPON_KEYS).
+ * The hero carries up to 16 weapons as moby handles at +0x628 + 4*i
+ * (func_00296B0C); the game's next-weapon routine (func_0029DD68) walks those
+ * slots in order and asks for one through func_00291CC8, which only stores the
+ * weapon's handle (moby+0x64) at hero+0x3F68. func_00298B98 then equips it on
+ * the game thread with the game's own checks (not mid-reload / mid-throw: it
+ * keeps the request until they pass). So key N = the Nth filled slot,
+ * requested the same way. Split screen: the keyboard / mouse player only. */
+extern "C" volatile long g_rfom_weapon_req;
+static void weapon_key_apply(uint32_t hero)
+{
+    if (!hero || hero >= 0xF0000000u) return;
+    { static int test = -1; if (test < 0) { const char* e = getenv("RFOM_WEAPON_KEYS_TEST"); test = e ? atoi(e) : 0; }
+      if (test) {   /* diagnostic: request slot 1, 2, 3, ... every 4 s and log what is in hand */
+          static int first = 1;
+          if (first) { first = 0; fprintf(stderr, "[weaponkey] test: hero %08X, in hand %08X, slots %08X %08X %08X\n", hero,
+                                          vm_read32(hero + 0x600u), vm_read32(hero + 0x628u), vm_read32(hero + 0x62Cu), vm_read32(hero + 0x630u)); }
+          static ULONGLONG t0 = 0; static long nx = 0; static uint32_t held = 0;
+          const ULONGLONG t = GetTickCount64();
+          const uint32_t w = vm_read32(hero + 0x600u);
+          if (w != held) { fprintf(stderr, "[weaponkey] test: in hand %08X -> %08X\n", held, w); held = w; }
+          if (!t0) t0 = t;
+          if (t - t0 > 4000) { t0 = t; nx = nx % 3 + 1; InterlockedExchange(&g_rfom_weapon_req, nx); }
+      } }
+    if (!g_rfom_weapon_req) return;
+    if (g_rfom_split) {
+        if (!s_ml_owner_scored || s_ml_owner != hero) return;
+    }
+    const long n = InterlockedExchange(&g_rfom_weapon_req, 0);
+    if (n < 1 || n > 9) return;
+    const uint32_t tbl = vm_read32(0x0067C340u);
+    if (!tbl || tbl >= 0xF0000000u) return;
+    const uint32_t base = vm_read32(tbl), cnt = vm_read32(tbl + 0x10);
+    if (!base || base >= 0xF0000000u) return;
+    int k = 0;
+    for (uint32_t i = 0; i < 16; i++) {
+        const uint32_t h = vm_read32(hero + 0x628u + 4u * i), idx = h & 0xFFFFu;
+        if (!h || idx > cnt) continue;
+        const uint32_t moby = base + idx * 0x180u;
+        if (vm_read32(moby + 0x64) != h) continue;
+        if (++k != n) continue;
+        static int logs = 0;
+        if (vm_read32(hero + 0x600u) == h) {
+            if (logs++ < 20) fprintf(stderr, "[weaponkey] %ld: slot %u (class 0x%X) is already in hand\n", n, i, vm_read16(moby + 0x52));
+            return;
+        }
+        vm_write32(hero + 0x3F68u, h);
+        if (logs++ < 20) fprintf(stderr, "[weaponkey] %ld: slot %u, class 0x%X, handle %08X requested\n", n, i, vm_read16(moby + 0x52), h);
+        return;
+    }
+    static int none = 0;
+    if (none++ < 10) fprintf(stderr, "[weaponkey] %ld: the hero carries only %d weapon(s)\n", n, k);
+}
 /* #47 RFOM_CATHEDRAL_ASSIST (default 1; 0 = off): softlock safety net, not a
  * PS3 behaviour. Grimsby Cathedral (level41): script #29 reveals 30 Leapers
  * (group 0x36, "Swarmer Follow Path") in batches gated by Is Dead(group 0x36)
@@ -2466,6 +2519,7 @@ extern "C" void rfom_mouselook_pre(uint32_t player)
     fall_watch(player);   /* v168 */
     rfom_cheats_player(player);   /* local hero for the cheats; God mode top-up */
     dualpistol_watch(player);
+    weapon_key_apply(player);
     aim_assist_apply(player);
     { const int en = rfom_script30_on();
       const int sc = en && player && vm_read8(player + 0x3F07) == 1;

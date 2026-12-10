@@ -59,6 +59,7 @@ More input options (launcher → Controls page, written to `settings.bat`; log l
 | Gyro calibration | **On connect**, Off | `PAD_GYRO_CALIBRATE=0` | Off: no 1 s still-calibration. |
 | Sixaxis motion (remaster) | **Off**, On | `PAD_SIXAXIS=1` | Launcher *Controls › PC remaster*. The pad's real accelerometer / gyro go to the game's Sixaxis words (tilt / shake prompts); SDL3 controllers only. |
 | DualSense adaptive triggers (remaster) | **Off**, On | `PAD_ADAPTIVE_TRIGGERS=1` | Launcher *Controls › PC remaster*. PS5 controller only: R2 resistance wall, light L2 during play; cleared in menus / pause / exit |
+| Number keys pick weapons (remaster) | **Off**, On | `RFOM_WEAPON_KEYS=1` | Launcher *Controls › PC remaster*. Keys 1-9 pick the 1st-9th weapon you carry (in inventory order) through the game's own weapon switch, so the normal switch animation and rules apply. Other bindings on 1-9 are dropped while it is on: the default *Find partner* key 1 needs a new key in *Key bindings*. `WEAPON1`..`WEAPON9` can also be bound in `controls.txt`. |
 | Light bar | **Player colour** (blue), Off | `PAD_LIGHTBAR=0` | DualShock 4 / DualSense light bar. |
 | Nintendo button layout | **By position**, Nintendo style | `PAD_NINTENDO_SWAP=1` | Switch controllers: A confirms, B cancels. |
 | (none) | **Automatic** (the one used last) | `PAD_P1_CONTROLLER=1..8` | Which controller (SDL3: in connection order) is the player's while it is connected; otherwise the controller used last (SDL3; with XInput or local co-op on, the first connected one). |

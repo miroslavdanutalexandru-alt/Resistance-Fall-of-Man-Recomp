@@ -299,7 +299,12 @@ volatile int  g_kbm_capture = 1;          /* read by the window's WM_SETCURSOR *
 void*         g_kbm_hwnd = NULL;          /* set by the window owner */
 
 enum { KA_NONE = 0, KA_BTN, KA_LS_UP, KA_LS_DOWN, KA_LS_LEFT, KA_LS_RIGHT,
-       KA_RS_UP, KA_RS_DOWN, KA_RS_LEFT, KA_RS_RIGHT, KA_INTERACT };
+       KA_RS_UP, KA_RS_DOWN, KA_RS_LEFT, KA_RS_RIGHT, KA_INTERACT, KA_WEAPON };
+/* Remaster: WEAPON1..WEAPON9 pick the Nth weapon the hero carries (in the
+ * game's own next-weapon order). A press stores N here; project/stubs.cpp
+ * (rfom_weapon_key_apply) takes it on the game thread. RFOM_WEAPON_KEYS=1
+ * binds the number keys 1-9 to them, replacing what controls.txt puts there. */
+volatile long g_rfom_weapon_req = 0;
 typedef struct { int vk; int act; u16 btn; } KbmBind;
 static KbmBind s_kbm[96]; static int s_kbm_n = 0;
 static double s_kbm_sens = 1.0, s_kbm_dz = 0.28, s_kbm_smooth = 0.03;
@@ -347,6 +352,7 @@ static int kbm_action(const char* a, u16* btn)
     };
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++)
         if (!_stricmp(a, t[i].n)) { *btn = t[i].btn; return t[i].act; }
+    if (!_strnicmp(a, "WEAPON", 6) && a[6] >= '1' && a[6] <= '9' && !a[7]) { *btn = (u16)(a[6] - '0'); return KA_WEAPON; }
     return KA_NONE;
 }
 
@@ -358,6 +364,7 @@ static const char* s_kbm_default =
     "# ACTIONS: LS_UP LS_DOWN LS_LEFT LS_RIGHT (move)  RS_UP RS_DOWN RS_LEFT RS_RIGHT (look)\n"
     "#          CROSS CIRCLE SQUARE TRIANGLE L1 R1 L2 R2 L3 R3 START SELECT\n"
     "#          DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT\n"
+    "#          WEAPON1-WEAPON9 (pick the 1st..9th weapon you carry)\n"
     "# A key may be listed more than once to press several things.\n"
     "\n"
     "# Movement\n"
@@ -679,6 +686,21 @@ static void kbm_load(void)
         if (s_kbm_n < (int)(sizeof s_kbm / sizeof s_kbm[0])) { s_kbm[s_kbm_n].vk = vk; s_kbm[s_kbm_n].act = act; s_kbm[s_kbm_n].btn = btn; s_kbm_n++; }
     }
     if (f) fclose(f);
+    { const char* e = getenv("RFOM_WEAPON_KEYS");
+      if (e && atoi(e) > 0) {
+          int out = 0, dropped = 0;
+          for (int i = 0; i < s_kbm_n; i++) {
+              if (s_kbm[i].vk >= '1' && s_kbm[i].vk <= '9' && s_kbm[i].act != KA_WEAPON) { dropped++; continue; }
+              s_kbm[out++] = s_kbm[i];
+          }
+          s_kbm_n = out;
+          for (int d = 1; d <= 9 && s_kbm_n < (int)(sizeof s_kbm / sizeof s_kbm[0]); d++) {
+              int dup = 0;
+              for (int i = 0; i < s_kbm_n; i++) if (s_kbm[i].vk == '0' + d) dup = 1;
+              if (!dup) { s_kbm[s_kbm_n].vk = '0' + d; s_kbm[s_kbm_n].act = KA_WEAPON; s_kbm[s_kbm_n].btn = (u16)d; s_kbm_n++; }
+          }
+          printf("[controls] number keys 1-9 pick weapons (RFOM_WEAPON_KEYS); %d other binding(s) on 1-9 replaced\n", dropped);
+      } }
     g_ml_deg_per_count = s_ml_deg * s_kbm_sens;
     g_ml_invert_y = s_kbm_invert;
     printf("[controls] %d bindings loaded from controls.txt (sens %.2f, deadzone %.2f, mouse look %s, %.3f deg/count)\n",
@@ -847,6 +869,7 @@ static void pad_poll_keyboard(void)
      * working. No middle-button binding = no change. Other weapons and vehicles
      * keep the right button's binding. */
     int dual_rmb = 0; u16 dual_mmb_btns = 0;
+    unsigned weapon_down = 0;
     { static int en = -1;
       if (en < 0) { const char* e = getenv("RFOM_KBM_DUAL_PISTOL_RMB"); en = (e && atoi(e) == 0) ? 0 : 1; }
       const ULONGLONG tn = GetTickCount64();
@@ -876,8 +899,11 @@ static void pad_poll_keyboard(void)
         case KA_RS_UP: kry -= 1; break;   case KA_RS_DOWN: kry += 1; break;
         case KA_RS_LEFT: krx -= 1; break; case KA_RS_RIGHT: krx += 1; break;
         case KA_INTERACT: interact = 1; break;
+        case KA_WEAPON: weapon_down |= 1u << s_kbm[i].btn; break;
         }
     }
+    { static unsigned prev = 0; const unsigned pressed = weapon_down & ~prev; prev = weapon_down;
+      for (int d = 1; d <= 9; d++) if (pressed & (1u << d)) { InterlockedExchange(&g_rfom_weapon_req, d); break; } }
     if (dual_rmb && (GetAsyncKeyState(VK_RBUTTON) & 0x8000)) btns |= dual_mmb_btns;
     if (wheel_up_frames > 0) wheel_up_frames--;
     if (wheel_dn_frames > 0) wheel_dn_frames--;

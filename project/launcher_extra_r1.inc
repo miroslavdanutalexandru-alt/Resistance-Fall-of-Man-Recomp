@@ -891,6 +891,12 @@ static void lx_register()
            "play R2 (fire) gets a resistance wall halfway down and L2 (zoom / alt-fire) a light resistance. "
            "Menus, pause, photo mode, loading and leaving the game clear it within a quarter second; other "
            "controllers are not touched. Off = normal triggers.", "PAD_ADAPTIVE_TRIGGERS", { {"Off", ""}, {"On", "1"} });
+    lx_add(7, "weaponkeys", "Number keys pick weapons",
+           "Remaster option, off by default. The keys 1-9 pick the 1st to 9th weapon you carry, in the order the "
+           "weapon wheel cycles through them, the way PC shooters do. The game does the switch itself, so it waits "
+           "for a reload or throw to finish like a wheel pick. Replaces what controls.txt puts on 1-9 (by default "
+           "1 = Find partner: give that another key in Controls). The wheel keeps working.",
+           "RFOM_WEAPON_KEYS", { {"Off", ""}, {"On", "1"} });
     lx_add(0, "ovgraph", "Frame-time graph",
            "Adds a graph of the last 120 frame times under the F3 performance overlay's numbers. Tall yellow or red "
            "bars are slow frames (stutter).", "PORT_OVERLAY_GRAPH", { {"On", ""}, {"Off", "0"} });
