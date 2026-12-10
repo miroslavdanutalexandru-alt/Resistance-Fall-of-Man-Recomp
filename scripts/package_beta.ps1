@@ -191,14 +191,15 @@ foreach ($h in $Prof.Helpers) {
 # ---------------------------------------------------------------- installer file set
 # Same selection as tools\installer\build_installer.ps1 (tracked + new not-ignored files under
 # project/, tools/, ps3recomp/, docs/ and the root, minus its own block list) ...
+# developer-only tools (tests, diagnostics, CI, PGO training, packaging): players never run them, and every extra
+# script makes antivirus heuristics more likely to flag the download (Kaspersky's PowerShell 'stealer' guess on
+# 0.3/0.4). Left out of the installer and of the release zip; they stay in the source (GitHub's tag archive).
+$devBlock = @('^(\.github|tests|tools/(diag|qa|bench_data)|tools/installer/tests)/', '^tools/(pgo_[^/]*|test_[^/]*\.py)$', '^scripts/(?!export_pipeline_seed\.ps1$)')
 $instBlock = @(
     '^(game|gamefiles|gamedata|recompiled[^/]*|build[^/]*|dist|logs|shadercache|rsxcap|scratch|cache|lle|fpval)/',
     '^tools/(key_vault\.cpp|ffmpeg_bin/|dlss/|xess/|shaderscan\.exe(\.download)?$)', '^project/spu/[^/]+/',
-    '(^|/)(EBOOT\.BIN|PARAM\.SFO|PS3_DISC\.SFB)$', '\.(elf|self|sprx|iso|pkg|edat|sdat|pup|rap)$', '(^|/)settings\.(bat|ini)$', '^gamefiles\.copying$',
-    # developer-only tools (tests, diagnostics, CI, PGO training, packaging): players never run them, and every extra
-    # script makes antivirus heuristics more likely to flag the zip (Kaspersky's PowerShell 'stealer' guess on 0.3/0.4)
-    '^(\.github|tests|tools/(diag|qa|bench_data)|tools/installer/tests)/', '^tools/(pgo_[^/]*|test_[^/]*\.py)$', '^scripts/(?!export_pipeline_seed\.ps1$)'
-)
+    '(^|/)(EBOOT\.BIN|PARAM\.SFO|PS3_DISC\.SFB)$', '\.(elf|self|sprx|iso|pkg|edat|sdat|pup|rap)$', '(^|/)settings\.(bat|ini)$', '^gamefiles\.copying$'
+) + $devBlock
 $tracked = @(& git -C $Repo -c core.quotepath=off ls-files)
 $extra = @($untrackedList | Where-Object { $_ -match '^(project|tools|ps3recomp|docs)/' -or $_ -notmatch '/' } |
     Where-Object { $_ -notmatch '(^|/)(out|output|captures?|screenshots?)/' -and $_ -notmatch '\.(png|jpe?g|bmp|dds|tga|gif|webp|mp4|wav|log)$' })
@@ -297,6 +298,12 @@ if (Test-Path -LiteralPath $setupExe) {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $z = [System.IO.Compression.ZipFile]::Open($relZip, 'Update')
     try {
+        $zpre = "$($Prof.Short)-$ver/"
+        foreach ($e in @($z.Entries)) {
+            if (-not $e.FullName.StartsWith($zpre)) { continue }
+            $rel = $e.FullName.Substring($zpre.Length)
+            if ($rel -and ($devBlock | Where-Object { $rel -match $_ })) { $e.Delete() }
+        }
         [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $setupExe, "$($Prof.Short)-$ver/Setup.exe")
         # install_manifest.txt: "<sha256> <path>" of every shipped file. tools\update.ps1 deletes a file that a later
         # version no longer ships only if it is listed here and unchanged, so nothing of the player's is ever deleted.
