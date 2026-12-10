@@ -671,6 +671,7 @@ function Get-RfomGenWhy {
     elseif ($env:RFOM_REGEN) { 'forced' } else { Test-GenStale $Port $GenScript }
 }
 Initialize-SpProgress $Port -Unattended:$Unattended
+Write-SpFirstEstimate
 if (Get-RfomGenWhy) { Set-SpGenPlan $GenStages -Full } else { Set-SpGenPlan @() }
 if ($GetSdks) {
     # The optional SDKs after the install: download what is missing, then build again. build.bat builds the DLSS and

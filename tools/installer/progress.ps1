@@ -35,6 +35,17 @@ $script:SpDefaults = @{
     speed = 1.0                   # real / predicted compile time on this PC (measured by the last build)
     build_other_sec = 240         # the rest of a first game build (runtime, SPU modules, link) beyond the PPU files
 }
+# The defaults come from a 16-thread PC. The steps that use every core (code generation, RPCS3's renderer, the rest of
+# the game build) are scaled to this PC's threads, gently (not all of them is parallel): 4 threads x2, 8 x1.4, 32 x0.7.
+# The big PPU files compile 2 at a time and are not scaled; times measured on this PC are used as they are.
+# PORT_SETUP_THREADS overrides the thread count.
+$script:SpCpuScale = 1.0
+$script:SpCpuKeys = @{ steps = @('gen', 'rpcs3'); build = @('build_other_sec') }   # and every regen stage
+function Get-SpThreads {
+    $t = 0; if (-not [int]::TryParse("$env:PORT_SETUP_THREADS", [ref]$t) -or $t -lt 1) { $t = [Environment]::ProcessorCount }
+    [math]::Max(1, $t)
+}
+function Get-SpCpuScale([int]$Threads) { [math]::Min(2.0, [math]::Max(0.7, [math]::Sqrt(16.0 / [math]::Max(1, $Threads)))) }
 
 function Format-SpDuration([double]$Sec) {
     if ($Sec -lt 0 -or [double]::IsNaN($Sec) -or [double]::IsInfinity($Sec)) { return '?' }
@@ -86,10 +97,17 @@ function Get-SpTime([string]$Group, [string]$Key) {
     if ($script:SpOld -and $script:SpOld[$Group] -and $null -ne $script:SpOld[$Group][$Key]) {
         $v = ConvertTo-SpNumber $script:SpOld[$Group][$Key]; if ($null -ne $v -and $v -gt 0) { return $v }
     }
-    if ($Group -eq 'build') { return [double]$script:SpDefaults[$Key] }
-    $d = $script:SpDefaults[$Group][$Key]
+    $d = if ($Group -eq 'build') { $script:SpDefaults[$Key] } else { $script:SpDefaults[$Group][$Key] }
     if ($null -eq $d) { return 0.0 }
+    if ($Group -eq 'regen' -or $script:SpCpuKeys[$Group] -contains $Key) { return [double]$d * $script:SpCpuScale }
     [double]$d
+}
+# Before the first install on this PC: one line with the whole estimate, so the player knows what to expect.
+function Write-SpFirstEstimate {
+    if ($script:SpOld -and $script:SpOld['steps'] -is [System.Collections.IDictionary] -and $script:SpOld['steps'].Contains('game_build')) { return }
+    $tot = 0.0; foreach ($v in $script:SpSteps.Values) { $tot += [double]$v }
+    if ($tot -lt 600) { return }
+    Write-Host ('   Estimated time for the first install on this PC: about {0} ({1} CPU threads). Updates later only rebuild what changed.' -f (Format-SpDuration $tot), (Get-SpThreads))
 }
 # Only what really ran this time replaces the old values (a skipped step keeps last time's duration).
 function Save-SpTimings {
@@ -139,6 +157,7 @@ function Initialize-SpProgress([string]$Port, [switch]$Unattended) {
     $script:SpGenStages = @(); $script:SpGenFull = $false
     $script:SpLog = Join-Path $Port 'logs\setup_timings.json'
     $script:SpOld = Read-SpTimings $script:SpLog
+    $script:SpCpuScale = Get-SpCpuScale (Get-SpThreads)
     foreach ($k in 'check', 'tools', 'game', 'decrypt', 'gen', 'build') { $script:SpSteps[$k] = (Get-SpTime 'steps' $k) }
     $measured = $script:SpOld -and $script:SpOld['steps'] -is [System.Collections.IDictionary] -and $script:SpOld['steps'].Contains('game_build')
     $def = Join-Path $Port 'tools\installer\ppu_compile_times.txt'
@@ -146,7 +165,7 @@ function Initialize-SpProgress([string]$Port, [switch]$Unattended) {
         # first install on this PC: the port's own build time (its PPU files on 2 jobs, plus the rest) beats one default for all ports
         $sum = 0.0
         foreach ($l in [IO.File]::ReadAllLines($def)) { if ($l -match '^\s*[^#\s]\S*\s+([\d\.]+)') { $sum += [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) } }
-        if ($sum -gt 0) { $script:SpDefaults['steps']['game_build'] = [math]::Round($sum / 2 + $script:SpDefaults['build_other_sec']) }
+        if ($sum -gt 0) { $script:SpDefaults['steps']['game_build'] = [math]::Round($sum / 2 + (Get-SpTime 'build' 'build_other_sec')) }
     }
     if (-not (Test-SpHasRpcs3 $Port)) { $script:SpDefaults['steps']['rpcs3'] = 0 }
     $script:SpSteps['build'] = (Get-SpTime 'steps' 'deps') + (Get-SpTime 'steps' 'rpcs3') + (Get-SpTime 'steps' 'game_build') + (Get-SpTime 'steps' 'finish')

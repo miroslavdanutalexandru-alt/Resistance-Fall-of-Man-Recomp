@@ -2,6 +2,7 @@
 # fake generator output, fake Ninja lines and fake build folders in build_test_setup\ (git-ignored).
 # Run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\installer\tests\test_progress.ps1
 $ErrorActionPreference = 'Stop'
+$env:PORT_SETUP_THREADS = '16'   # the defaults below are for 16 threads (the scaling has its own checks)
 $Port = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $Root = Join-Path $Port 'build_test_setup\progress'
 if (Test-Path $Root) { Remove-Item $Root -Recurse -Force }
@@ -112,6 +113,16 @@ Check ((Get-SpTime 'steps' 'rpcs3') -eq 0 -and -not (Test-SpHasRpcs3 $fp)) 'a po
 $script:SpDefaults['steps']['rpcs3'] = 600
 Initialize-SpProgress $fp -Unattended
 Check ((Get-SpTime 'steps' 'rpcs3') -eq 600 -and (Test-SpHasRpcs3 $fp)) 'with it (R2, R3): its default'
+$env:PORT_SETUP_THREADS = '4'
+Initialize-SpProgress $fp -Unattended
+Check ((Near (Get-SpTime 'steps' 'gen') 2000) -and (Near (Get-SpTime 'steps' 'rpcs3') 1200) -and (Near (Get-SpTime 'regen' 'ppu_lift') 600) -and (Near (Get-SpTime 'build' 'build_other_sec') 480)) 'first install on 4 threads: the all-core steps take twice as long'
+Check ((Get-SpTime 'steps' 'game_build') -eq 805 -and (Get-SpTime 'steps' 'tools') -eq 60 -and (Near (Get-SpTime 'build' 'speed') 1.0)) '... the PPU files (2 at a time), downloads and the speed factor are not scaled'
+$env:PORT_SETUP_THREADS = '64'
+Initialize-SpProgress $fp -Unattended
+Check (Near (Get-SpTime 'steps' 'gen') 700) 'many threads: at most 30% faster than the 16-thread defaults'
+$env:PORT_SETUP_THREADS = '16'
+$script:SpDefaults['steps']['game_build'] = 2700
+Initialize-SpProgress $fp -Unattended
 $script:SpGenFull = $true
 $script:SpRun.steps['gen'] = 432.1; $script:SpRun.regen['ppu_lift'] = 250; $script:SpRun.build['speed'] = 1.5
 $script:SpRun['files'] = @{ 'recompiled\ppu_recomp_000.cpp' = '321.5 1000' }
