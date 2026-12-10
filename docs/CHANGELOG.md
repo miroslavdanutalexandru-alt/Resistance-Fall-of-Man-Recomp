@@ -2,7 +2,7 @@
 
 Short, plain-language list of what changed in each release. The full technical notes (every switch, log line and measurement) are in [RELEASE_HISTORY.md](RELEASE_HISTORY.md).
 
-Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on. Items marked were built and checked, but not yet played through; please report what you see.
+Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on.
 
 ## 0.4.1-beta
 

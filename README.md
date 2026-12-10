@@ -110,7 +110,7 @@ The full technical notes are in [docs/TECHNICAL.md](docs/TECHNICAL.md).
 - Rare shadow flicker, rare FSR ghosting on the sky, stray triangles on out-of-bounds water.
 - Frame Generation is experimental and still shows some artifacts.
 - Cutscenes jitter slightly.
-- Levels after Cheddar Gorge (including the Rollers) have had little testing (one full playthrough reported on 0.3.1).
+- Every chapter has been played, but not the whole campaign in one run, so a few bugs may still be waiting in places nobody has reported yet.
 
 Full list with details: [docs/FAQ.md](docs/FAQ.md#known-issues).
 
