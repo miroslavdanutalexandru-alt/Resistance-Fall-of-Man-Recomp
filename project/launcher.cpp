@@ -390,6 +390,8 @@ static const Act g_acts[] = {
     { "Reload",              "SQUARE",     "Combat", "", false },
     { "Melee",               "TRIANGLE",   "Combat", "Melee attack. Using switches and doors is a separate key below.", false },
     { "Weapon wheel",        "R2",         "Combat", "Hold to pick a weapon.", false },
+    { "Last weapon",         "WEAPON_LAST","Combat", "Swaps back to the weapon you held before, like Q in PC shooters. The game "
+                                                       "does the switch, so it waits for a reload or throw to finish.", false },
     { "Throw grenade",       "CIRCLE",     "Combat", "", false },
     { "Next grenade type",   "DPAD_UP",    "Combat", "", false },
     { "Previous grenade type","DPAD_DOWN",  "Combat", "", false },
@@ -426,7 +428,7 @@ static const char* g_default_binds[][2] = {
     {"W","LS_UP"},{"S","LS_DOWN"},{"A","LS_LEFT"},{"D","LS_RIGHT"},
     {"SPACE","CROSS"},{"SHIFT","L2"},{"C","L2"},
     {"MOUSE1","R1"},{"MOUSE3","L1"},{"MOUSE2","R3"},{"R","SQUARE"},{"MOUSE4","SQUARE"},{"MOUSE5","TRIANGLE"},
-    {"E","R2"},{"G","CIRCLE"},{"WHEELUP","DPAD_UP"},{"WHEELDOWN","DPAD_DOWN"},
+    {"E","R2"},{"Q","WEAPON_LAST"},{"G","CIRCLE"},{"WHEELUP","DPAD_UP"},{"WHEELDOWN","DPAD_DOWN"},
     {"F","INTERACT"},{"1","DPAD_LEFT"},{"T","DPAD_RIGHT"},
     {"ESC","START"},{"TAB","SELECT"},
     {"UP","RS_UP"},{"DOWN","RS_DOWN"},{"LEFT","RS_LEFT"},{"RIGHT","RS_RIGHT"},
@@ -512,6 +514,7 @@ static bool ctl_save()
                "#          CROSS CIRCLE SQUARE TRIANGLE L1 R1 L2 R2 L3 R3 START SELECT\n"
                "#          DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT\n"
                "#          INTERACT (use switches/doors/vehicles; TRIANGLE then only melees)\n"
+               "#          WEAPON1-WEAPON9 (the 1st..9th weapon you carry)  WEAPON_LAST (the weapon you held before)\n"
                "# A key may be listed more than once to press several things.\n\n");
     for (int a = 0; a < NACT; a++)
         for (int k = 0; k < NSLOT; k++)

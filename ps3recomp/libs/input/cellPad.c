@@ -301,7 +301,7 @@ void*         g_kbm_hwnd = NULL;          /* set by the window owner */
 enum { KA_NONE = 0, KA_BTN, KA_LS_UP, KA_LS_DOWN, KA_LS_LEFT, KA_LS_RIGHT,
        KA_RS_UP, KA_RS_DOWN, KA_RS_LEFT, KA_RS_RIGHT, KA_INTERACT, KA_WEAPON };
 /* Remaster: WEAPON1..WEAPON9 pick the Nth weapon the hero carries (in the
- * game's own next-weapon order). A press stores N here; project/stubs.cpp
+ * game's own next-weapon order), WEAPON_LAST the one held before (10). A press stores N here; project/stubs.cpp
  * (rfom_weapon_key_apply) takes it on the game thread. RFOM_WEAPON_KEYS=1
  * binds the number keys 1-9 to them, replacing what controls.txt puts there. */
 volatile long g_rfom_weapon_req = 0;
@@ -353,6 +353,7 @@ static int kbm_action(const char* a, u16* btn)
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++)
         if (!_stricmp(a, t[i].n)) { *btn = t[i].btn; return t[i].act; }
     if (!_strnicmp(a, "WEAPON", 6) && a[6] >= '1' && a[6] <= '9' && !a[7]) { *btn = (u16)(a[6] - '0'); return KA_WEAPON; }
+    if (!_stricmp(a, "WEAPON_LAST")) { *btn = 10; return KA_WEAPON; }   /* the weapon held before this one */
     return KA_NONE;
 }
 
@@ -364,7 +365,7 @@ static const char* s_kbm_default =
     "# ACTIONS: LS_UP LS_DOWN LS_LEFT LS_RIGHT (move)  RS_UP RS_DOWN RS_LEFT RS_RIGHT (look)\n"
     "#          CROSS CIRCLE SQUARE TRIANGLE L1 R1 L2 R2 L3 R3 START SELECT\n"
     "#          DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT\n"
-    "#          WEAPON1-WEAPON9 (pick the 1st..9th weapon you carry)\n"
+    "#          WEAPON1-WEAPON9 (pick the 1st..9th weapon you carry)  WEAPON_LAST (the weapon you held before)\n"
     "# A key may be listed more than once to press several things.\n"
     "\n"
     "# Movement\n"
@@ -903,7 +904,7 @@ static void pad_poll_keyboard(void)
         }
     }
     { static unsigned prev = 0; const unsigned pressed = weapon_down & ~prev; prev = weapon_down;
-      for (int d = 1; d <= 9; d++) if (pressed & (1u << d)) { InterlockedExchange(&g_rfom_weapon_req, d); break; } }
+      for (int d = 1; d <= 10; d++) if (pressed & (1u << d)) { InterlockedExchange(&g_rfom_weapon_req, d); break; } }
     if (dual_rmb && (GetAsyncKeyState(VK_RBUTTON) & 0x8000)) btns |= dual_mmb_btns;
     if (wheel_up_frames > 0) wheel_up_frames--;
     if (wheel_dn_frames > 0) wheel_dn_frames--;

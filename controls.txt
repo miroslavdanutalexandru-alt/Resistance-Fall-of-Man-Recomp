@@ -24,6 +24,7 @@ R          = SQUARE     # Reload
 MOUSE4     = SQUARE     # Reload
 MOUSE5     = TRIANGLE   # Melee
 E          = R2         # Weapon wheel
+Q          = WEAPON_LAST # Last weapon
 G          = CIRCLE     # Throw grenade
 WHEELUP    = DPAD_UP    # Next grenade type
 WHEELDOWN  = DPAD_DOWN  # Previous grenade type

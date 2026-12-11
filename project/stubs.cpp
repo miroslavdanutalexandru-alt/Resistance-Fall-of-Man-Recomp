@@ -2353,7 +2353,7 @@ static void weapon_key_apply(uint32_t hero)
 {
     if (!hero || hero >= 0xF0000000u) return;
     { static int test = -1; if (test < 0) { const char* e = getenv("RFOM_WEAPON_KEYS_TEST"); test = e ? atoi(e) : 0; }
-      if (test) {   /* diagnostic: request slot 1, 2, 3, ... every 4 s and log what is in hand */
+      if (test) {   /* diagnostic: request slot 1, 2, 3, ... (2: 1, 2, last, last) every 4 s and log what is in hand */
           static int first = 1;
           if (first) { first = 0; fprintf(stderr, "[weaponkey] test: hero %08X, in hand %08X, slots %08X %08X %08X\n", hero,
                                           vm_read32(hero + 0x600u), vm_read32(hero + 0x628u), vm_read32(hero + 0x62Cu), vm_read32(hero + 0x630u)); }
@@ -2362,14 +2362,23 @@ static void weapon_key_apply(uint32_t hero)
           const uint32_t w = vm_read32(hero + 0x600u);
           if (w != held) { fprintf(stderr, "[weaponkey] test: in hand %08X -> %08X\n", held, w); held = w; }
           if (!t0) t0 = t;
-          if (t - t0 > 4000) { t0 = t; nx = nx % 3 + 1; InterlockedExchange(&g_rfom_weapon_req, nx); }
+          if (t - t0 > 4000) { t0 = t; static const long seq2[4] = { 1, 2, 10, 10 };   /* 2: WEAPON_LAST after 1, 2 */
+              nx = test == 2 ? nx + 1 : nx % 3 + 1; InterlockedExchange(&g_rfom_weapon_req, test == 2 ? seq2[(nx - 1) & 3] : nx); }
       } }
+    /* WEAPON_LAST: per hero, the weapon held before the one in hand (a 0 in between, e.g. on a ladder, is not a weapon) */
+    static uint32_t s_wl_hero[4], s_wl_cur[4], s_wl_prev[4];
+    int wl = 0;
+    for (; wl < 4 && s_wl_hero[wl] != hero; wl++) {}
+    if (wl == 4) { for (wl = 0; wl < 4 && s_wl_hero[wl]; wl++) {} if (wl == 4) wl = 0;
+                   s_wl_hero[wl] = hero; s_wl_cur[wl] = s_wl_prev[wl] = 0; }
+    { const uint32_t w = vm_read32(hero + 0x600u);
+      if (w && w != s_wl_cur[wl]) { if (s_wl_cur[wl]) s_wl_prev[wl] = s_wl_cur[wl]; s_wl_cur[wl] = w; } }
     if (!g_rfom_weapon_req) return;
     if (g_rfom_split) {
         if (!s_ml_owner_scored || s_ml_owner != hero) return;
     }
     const long n = InterlockedExchange(&g_rfom_weapon_req, 0);
-    if (n < 1 || n > 9) return;
+    if (n < 1 || n > 10) return;
     const uint32_t tbl = vm_read32(0x0067C340u);
     if (!tbl || tbl >= 0xF0000000u) return;
     const uint32_t base = vm_read32(tbl), cnt = vm_read32(tbl + 0x10);
@@ -2380,7 +2389,7 @@ static void weapon_key_apply(uint32_t hero)
         if (!h || idx > cnt) continue;
         const uint32_t moby = base + idx * 0x180u;
         if (vm_read32(moby + 0x64) != h) continue;
-        if (++k != n) continue;
+        if (n == 10 ? h != s_wl_prev[wl] : ++k != n) continue;   /* 10: the previous weapon, if still carried */
         static int logs = 0;
         if (vm_read32(hero + 0x600u) == h) {
             if (logs++ < 20) fprintf(stderr, "[weaponkey] %ld: slot %u (class 0x%X) is already in hand\n", n, i, vm_read16(moby + 0x52));
@@ -2391,7 +2400,10 @@ static void weapon_key_apply(uint32_t hero)
         return;
     }
     static int none = 0;
-    if (none++ < 10) fprintf(stderr, "[weaponkey] %ld: the hero carries only %d weapon(s)\n", n, k);
+    if (none++ < 10) {
+        if (n == 10) fprintf(stderr, "[weaponkey] last weapon: none to go back to (handle %08X not carried)\n", s_wl_prev[wl]);
+        else fprintf(stderr, "[weaponkey] %ld: the hero carries only %d weapon(s)\n", n, k);
+    }
 }
 /* #47 RFOM_CATHEDRAL_ASSIST (default 1; 0 = off): softlock safety net, not a
  * PS3 behaviour. Grimsby Cathedral (level41): script #29 reveals 30 Leapers
