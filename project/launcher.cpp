@@ -700,7 +700,7 @@ static int g_drag = 0;                   // slider being dragged
 // toggles
 enum { TG_INVERT = 1 };
 // buttons
-enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK, BT_HANDHELD, BT_COMPENDIUM,
+enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK, BT_HANDHELD, BT_COMPENDIUM, BT_ADD_STEAM,
        BT_HOME_PLAY = 60, BT_HOME_UPDATE };
 // key capture
 static int g_cap_a = -1, g_cap_k = -1;   // action/slot being captured (-2 = mouse release key)
@@ -837,6 +837,7 @@ static void layout_recommend_panel(float x, float& y, float w)
 #include "launcher_extra_r1.inc"          // PC extras: options, Saves & tools page, benchmark
 
 #include "launcher_cats.inc"              // which options each page lists
+#include "launcher_steam.inc"               // Extras: Add to Steam
 
 // ---- Home page: banner (PIC1.PNG from the player's game files, else the built-in art), title, version, Play,
 // status, what's new, this PC ----------------------------------------------------------------------------------------
@@ -1124,6 +1125,16 @@ static void layout()
         Widget& bc = add(W_BUTTON, RectF(x, y, SF(210), SF(38)), BT_COMPENDIUM);
         bc.title = "Open the Compendium";
         bc.help = "Opens the Compendium in your web browser. If it is missing, run Setup again to make it.";
+        y += SF(38);
+        y += SF(30);
+        deco(D_H2, RectF(x, y, w, SF(22)), "STEAM"); y += SF(30);
+        deco(D_ABOUT_TEXT, RectF(x, y, w, SF(48)),
+             "Adds the game to your Steam library as a non-Steam game, with the game's own artwork, so you can start it from Steam, "
+             "Big Picture or a Steam Deck. Close Steam first.");
+        y += SF(58);
+        Widget& bs = add(W_BUTTON, RectF(x, y, SF(210), SF(38)), BT_ADD_STEAM);
+        bs.title = "Add to Steam";
+        bs.help = "Adds this launcher to Steam (all Steam users on this PC). Steam's list is backed up first (shortcuts.vdf.bak_port).";
         y += SF(38);
     } else {
         deco(D_H1, RectF(x, y, w, SF(34)), "About"); y += SF(44);
@@ -2319,6 +2330,10 @@ static void click(int i, float x, float y)
         else if (w.id == BT_REBUILD_SHADERS) rebuild_shader_cache();
         else if (w.id == BT_FOLDER) ShellExecuteA(g_hw, "open", g_dir, NULL, NULL, SW_SHOWNORMAL);
         else if (w.id == BT_REPORT) port_report_ui(g_hw);
+        else if (w.id == BT_ADD_STEAM) {
+            const std::string m = steamsc::add("Resistance: Fall of Man");
+            MessageBoxA(g_hw, m.c_str(), "Add to Steam", MB_OK | MB_ICONINFORMATION);
+        }
         else if (w.id == BT_COMPENDIUM) {
             const std::string c = path_of("compendium\\index.html");
             if (GetFileAttributesA(c.c_str()) != INVALID_FILE_ATTRIBUTES) ShellExecuteA(g_hw, "open", c.c_str(), NULL, NULL, SW_SHOWNORMAL);

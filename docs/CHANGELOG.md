@@ -6,6 +6,7 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **Add to Steam** (launcher, Extras page): adds the game to your Steam library as a non-Steam game, with the game's own PS3 artwork as the library picture and background, so it starts from Steam, Big Picture or Steam Input. Close Steam first; Steam's list is backed up (`shortcuts.vdf.bak_port`) and is left alone if it can't be read. Windows only (on Linux / Steam Deck add it by hand, see INSTALL).
 - **Fewer antivirus false alarms**: Setup no longer includes a prebuilt `RFoMSwitch.exe` (the small black-screen helper for level loads). Several antivirus programs, Microsoft Defender among them, guessed it was malware. Setup still builds it on your PC together with the game, so nothing changes in play.
 
 ## 0.4.1-beta
