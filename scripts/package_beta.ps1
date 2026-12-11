@@ -7,7 +7,8 @@
   Distribution model (0.2.0-beta on): players get the port's source and Setup, supply their own copy of
   the game, and Setup builds the game on their PC. The release assets are therefore:
     * <PortShort>-Setup-<VERSION>.exe  built by tools\installer\build_installer.ps1 (Inno Setup): the
-      port's files (git-tracked + new not-ignored files) plus Launcher.exe (R1 also RFoMSwitch.exe).
+      port's files (git-tracked + new not-ignored files) plus Launcher.exe (R1's RFoMSwitch.exe is built by build.bat on the player's PC;
+      a prebuilt copy was flagged by antivirus machine-learning scanners).
     * <PortShort>-<VERSION>-Windows-x64.zip, the release zip: git archive of HEAD (with recomplauncher.json on top) plus Setup.exe (the one-click
       setup, gitignored) at its root. docs\INSTALL.md and the README tell players to download this.
     * the source archive, which GitHub generates from the tag (or -SourceZip: git archive of HEAD).
@@ -112,7 +113,7 @@ $setupText = Get-Content -Raw -LiteralPath (Join-Path $Repo 'setup.ps1')
 if ($setupText -notmatch "\`$TitleId\s*=\s*'([A-Z]{4}\d{5})'") { throw "Can't find `$TitleId in setup.ps1" }
 $TitleId = $Matches[1]
 switch ($TitleId) {
-    'BCUS98107' { $Prof = @{ Game = 'Resistance: Fall of Man'; Short = 'ResistancePort';  Helpers = @('RFoMSwitch.exe');
+    'BCUS98107' { $Prof = @{ Game = 'Resistance: Fall of Man'; Short = 'ResistancePort';  Helpers = @();
                              FfxDlls = '^tools/ffx_bin/amd_fidelityfx_(loader|upscaler)_dx12\.dll$' } }
     'BCES00226' { $Prof = @{ Game = 'Resistance 2';            Short = 'Resistance2Port'; Helpers = @();
                              FfxDlls = '^tools/ffx_vk/amd_fidelityfx_vk\.dll$' } }

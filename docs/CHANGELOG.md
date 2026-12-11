@@ -4,6 +4,10 @@ Short, plain-language list of what changed in each release. The full technical n
 
 Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on.
 
+## Next release
+
+- **Fewer antivirus false alarms**: Setup no longer includes a prebuilt `RFoMSwitch.exe` (the small black-screen helper for level loads). Several antivirus programs, Microsoft Defender among them, guessed it was malware. Setup still builds it on your PC together with the game, so nothing changes in play.
+
 ## 0.4.1-beta
 
 A small hotfix and extras update.

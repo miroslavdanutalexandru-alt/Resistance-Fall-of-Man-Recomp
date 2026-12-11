@@ -63,8 +63,9 @@ foreach ($f in $files) {
     Copy-Item -LiteralPath (Join-Path $Repo $f) -Destination $dst -Force
 }
 
-# Prebuilt launcher (and R1's level-switch helper), so the shortcuts work
-# before the first build. build.bat rebuilds them later.
+# Prebuilt launcher, so the shortcuts work before the first build. build.bat rebuilds it later.
+# RFoMSwitch.exe is not shipped: only the built game starts it and build.bat builds it next to the
+# game (a prebuilt copy was flagged by antivirus machine-learning scanners).
 if (-not $Launcher) {
     $Launcher = @("$Repo\build_dist\Launcher.exe", "$Repo\Launcher.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
@@ -73,10 +74,6 @@ Copy-Item $Launcher "$Stage\Launcher.exe" -Force
 # Setup.exe (the window with the progress bar) is what the installer opens after installing.
 if (-not (Test-Path "$Repo\Setup.exe")) { throw "No Setup.exe found. Build it first: tools\installer\setup_exe\build_setup.bat" }
 Copy-Item "$Repo\Setup.exe" "$Stage\Setup.exe" -Force
-foreach ($h in 'RFoMSwitch.exe') {
-    $src = @("$Repo\build_dist\$h", "$Repo\build\$h") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($src) { Copy-Item $src "$Stage\$h" -Force }
-}
 
 # Final guard over everything staged, including the copied exes.
 $bad = @(Get-ChildItem $Stage -Recurse -File | ForEach-Object { $_.FullName.Substring($Stage.Length + 1).Replace('\', '/') } | Where-Object { Is-Blocked $_ })
