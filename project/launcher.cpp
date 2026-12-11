@@ -700,7 +700,7 @@ static int g_drag = 0;                   // slider being dragged
 // toggles
 enum { TG_INVERT = 1 };
 // buttons
-enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK, BT_HANDHELD, BT_COMPENDIUM, BT_ADD_STEAM,
+enum { BT_RESET_CTL = 1, BT_RESET_GFX, BT_FOLDER, BT_LOGS, BT_WEB, BT_CONTROLS_TXT, BT_AUTO, BT_SAVES, BT_SHOTS, BT_REBUILD_SHADERS, BT_REPORT, BT_RESET_ALL, BT_DECK, BT_HANDHELD, BT_COMPENDIUM, BT_ADD_STEAM, BT_SHARE_COPY, BT_SHARE_PASTE,
        BT_HOME_PLAY = 60, BT_HOME_UPDATE };
 // key capture
 static int g_cap_a = -1, g_cap_k = -1;   // action/slot being captured (-2 = mouse release key)
@@ -838,6 +838,9 @@ static void layout_recommend_panel(float x, float& y, float w)
 
 #include "launcher_cats.inc"              // which options each page lists
 #include "launcher_steam.inc"               // Extras: Add to Steam
+#define SHARE_GAME_TAG "R1"
+#define SHARE_HAS_FOV 1
+#include "launcher_share.inc"               // Extras: settings share code
 
 // ---- Home page: banner (PIC1.PNG from the player's game files, else the built-in art), title, version, Play,
 // status, what's new, this PC ----------------------------------------------------------------------------------------
@@ -1135,6 +1138,19 @@ static void layout()
         Widget& bs = add(W_BUTTON, RectF(x, y, SF(210), SF(38)), BT_ADD_STEAM);
         bs.title = "Add to Steam";
         bs.help = "Adds this launcher to Steam (all Steam users on this PC). Steam's list is backed up first (shortcuts.vdf.bak_port).";
+        y += SF(38);
+        y += SF(30);
+        deco(D_H2, RectF(x, y, w, SF(22)), "SHARE YOUR SETTINGS"); y += SF(30);
+        deco(D_ABOUT_TEXT, RectF(x, y, w, SF(48)),
+             "Copies every option you changed as one line of text, to post for others or to use on another PC. "
+             "Your monitor, language, save and game folders are not included.");
+        y += SF(58);
+        Widget& sc = add(W_BUTTON, RectF(x, y, SF(210), SF(38)), BT_SHARE_COPY);
+        sc.title = "Copy settings code";
+        sc.help = "Puts a settings code (it starts with R1-SET1:) on the clipboard.";
+        Widget& sp = add(W_BUTTON, RectF(x + SF(222), y, SF(210), SF(38)), BT_SHARE_PASTE);
+        sp.title = "Paste settings code";
+        sp.help = "Uses the settings code on the clipboard. Only the options in the code change; settings.ini is backed up first.";
         y += SF(38);
     } else {
         deco(D_H1, RectF(x, y, w, SF(34)), "About"); y += SF(44);
@@ -2330,6 +2346,8 @@ static void click(int i, float x, float y)
         else if (w.id == BT_REBUILD_SHADERS) rebuild_shader_cache();
         else if (w.id == BT_FOLDER) ShellExecuteA(g_hw, "open", g_dir, NULL, NULL, SW_SHOWNORMAL);
         else if (w.id == BT_REPORT) port_report_ui(g_hw);
+        else if (w.id == BT_SHARE_COPY) sharecode::copy_ui();
+        else if (w.id == BT_SHARE_PASTE) sharecode::paste_ui();
         else if (w.id == BT_ADD_STEAM) {
             const std::string m = steamsc::add("Resistance: Fall of Man");
             MessageBoxA(g_hw, m.c_str(), "Add to Steam", MB_OK | MB_ICONINFORMATION);

@@ -6,6 +6,7 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **Settings share code** (launcher, Extras page): *Copy settings code* puts every option you changed on the clipboard as one line of text, to post for others or use on another PC; *Paste settings code* applies one (only the options in the code change, `settings.ini` is backed up first). Your monitor, language, save and game folders are never included.
 - **Add to Steam** (launcher, Extras page): adds the game to your Steam library as a non-Steam game, with the game's own PS3 artwork as the library picture and background, so it starts from Steam, Big Picture or Steam Input. Close Steam first; Steam's list is backed up (`shortcuts.vdf.bak_port`) and is left alone if it can't be read. Windows only (on Linux / Steam Deck add it by hand, see INSTALL).
 - **Fewer antivirus false alarms**: Setup no longer includes a prebuilt `RFoMSwitch.exe` (the small black-screen helper for level loads). Several antivirus programs, Microsoft Defender among them, guessed it was malware. Setup still builds it on your PC together with the game, so nothing changes in play.
 

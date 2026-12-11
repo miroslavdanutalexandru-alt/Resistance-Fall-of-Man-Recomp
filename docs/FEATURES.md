@@ -7,6 +7,10 @@
 Setup reads the game's own weapon, enemy and intel entries (text, pictures and stat sheets) from your copy of the game and makes a local page, `compendium\index.html`. The launcher's **Extras** page has a button that opens it in your web browser; it has a search box. Nothing is downloaded or shipped with the port: the page is made on your PC in a few seconds, and only made again when the game files change. To make it by hand: `python tools\compendium\build_compendium.py` (`--force` makes it again).
 
 Resistance: Fall of Man: weapons, Chimera and vehicles with their intel pictures, and the intel documents by chapter. The game data has no weapon stat numbers, so there are none.
+## Settings share code
+
+The launcher's **Extras** page has **Copy settings code** and **Paste settings code**. Copy puts every launcher option you changed from its default on the clipboard as one line of text (it starts with `R1-SET1:`), for a forum post, a bug report or another PC. Paste applies a code from the clipboard after asking: only the options in the code change, and the old `settings.ini` is kept as `settings.ini.bak_code`. The monitor, language, save location, game files folder, update check and benchmark clock are never shared. Options this version doesn't know are skipped, and codes from the other Resistance ports are refused.
+
 ## Add to Steam
 
 The launcher's **Extras** page has an **Add to Steam** button. It adds `Launcher.exe` to Steam as a non-Steam game for every Steam user on the PC, and uses the game's own key art (`PS3_GAME\PIC1.PNG` as the library background, `ICON0.PNG` as the library picture; pictures you already set are kept). Steam must be closed, because it writes its own list back when it exits. The previous `shortcuts.vdf` is kept as `shortcuts.vdf.bak_port`; if the file can't be read, nothing is changed. Pressing it again doesn't add a second copy. Windows only; on Linux and the Steam Deck add the game by hand (see [INSTALL.md](INSTALL.md)).
