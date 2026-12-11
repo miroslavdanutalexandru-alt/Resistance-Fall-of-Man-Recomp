@@ -210,7 +210,7 @@ static bool make_report(std::string& zip_path)
     static const char* logs[] = { "logs\\run.log", "logs\\out.log", "logs\\rpcs3_rsx.log", "logs\\launcher.log", "logs\\update.log" };
     for (const char* l : logs)
         if (read_file(at(l), data, mt, 16ull << 20)) z.add((std::string("logs/") + (strrchr(l, '\\') + 1)).c_str(), data, mt);
-    static const char* cfg[] = { "settings.bat", "rpcs3_config.yml", "controls.txt", "run.bat" };
+    static const char* cfg[] = { "settings.ini", "settings.bat", "rpcs3_config.yml", "controls.txt", "run.bat" };
     for (const char* c : cfg)
         if (read_file(at(c), data, mt, 4ull << 20)) z.add((std::string("settings/") + c).c_str(), data, mt);
     z.add("system.txt", sysinfo(ds) + notes, now);
