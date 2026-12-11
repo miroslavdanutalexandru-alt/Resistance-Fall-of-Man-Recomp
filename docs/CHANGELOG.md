@@ -6,6 +6,7 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **Main menu flicker and slowdown fixed (issue #50)**: with *GPU upload* left Off (the default) the main menu ran at ~4 fps and flickered. The menu's button-picture atlas is uploaded again every frame, and checking it read back from slow graphics-upload memory (~220 ms per frame). It now reads the game's own copy instead: the menu runs at its normal 30 fps on every setting.
 - **Taskbar progress**: while the launcher builds shaders or the HD UI pack, its taskbar button shows the progress too, so you can see it from another window.
 - **Bug reports include launcher settings**: the "Make bug report" zip now also has settings.ini, so I can see every launcher option you picked.
 - **Sound fades when you alt-tab**: when the game mutes in the background it now fades out and back in over 150 ms instead of cutting (`PORT_AUDIO_FADE=0` = old).

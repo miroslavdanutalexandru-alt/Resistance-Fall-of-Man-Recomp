@@ -10214,12 +10214,20 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
       if (((fe && (s_fe_dump || tdo)) || ptex || (dxt && w == 512 && h == 256 && tl.fmt == RSX_TEXFMT_BC3)) && (argb || dxt || (!dxt && tl.bytes_per_texel == 1 && dxfmt == DXGI_FORMAT_R8_UNORM)) && _nfaces == 1 && w >= 8 && h >= 8 && w <= 1024 && h <= 1024 && !(w & 3) && !(h & 3)) {   /* v160j: up to 1024 -- the X/O are in an atlas */
           /* RGBA view of the upload (DXT decoded) */
           static u8 rgba[1024 * 1024 * 4];
-          if (argb) { for (u32 y = 0; y < h; y++) memcpy(rgba + y * w * 4, _map0 + (u64)y * pitch, w * 4); }
-          else if (!dxt) { for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x++) { const u8 v = _map0[(u64)y * pitch + x]; u8* d = rgba + (y * w + x) * 4; d[0] = d[1] = d[2] = 255; d[3] = v; } }
+          /* Issue #50: _map0 is the mapped UPLOAD heap (write-combined, uncached):
+           * reading the staged texels back -- scattered or even as one copy --
+           * cost 8-220 ms for the 512x256 menu atlas, which the front end
+           * re-uploads every frame (a ~4 fps main menu). Decode the guest bytes
+           * again into cached memory instead. */
+          static u8 stg[1024 * 1024 * 4];
+          const u32 srow = tl.dst_row_bytes;
+          rsx_texture_decode(stg, srow, vm_base + off, w, h, &tl, rsx_texture_argb_is_rgba());
+          if (argb) { for (u32 y = 0; y < h; y++) memcpy(rgba + y * w * 4, stg + (u64)y * srow, w * 4); }
+          else if (!dxt) { for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x++) { const u8 v = stg[(u64)y * srow + x]; u8* d = rgba + (y * w + x) * 4; d[0] = d[1] = d[2] = 255; d[3] = v; } }
           else {
               const int bc = tl.fmt == RSX_TEXFMT_BC1 ? 1 : tl.fmt == RSX_TEXFMT_BC2 ? 2 : 3, bs = bc == 1 ? 8 : 16;
               for (u32 by = 0; by < h / 4; by++) for (u32 bx = 0; bx < w / 4; bx++) {
-                  const u8* b = _map0 + (u64)by * pitch + bx * bs;
+                  const u8* b = stg + (u64)by * srow + bx * bs;
                   const u8* cb = bc == 1 ? b : b + 8;
                   const u32 c0 = cb[0] | (cb[1] << 8), c1 = cb[2] | (cb[3] << 8);
                   u8 pal[4][4];
