@@ -130,6 +130,104 @@ static float up_cfg(void)
     }
     return v;
 }
+/* RSX_DYN_RES=1 (default off; launcher "Dynamic resolution"): the upscaler's render share follows the GPU load. The
+ * scene already renders into a corner of its surface and the upscaler reads that corner, so a step only moves the
+ * corner: no surface, shader or pipeline is rebuilt and DLSS / FSR / XeSS keep their history (DLSS through
+ * rfom_dlss_subrect, its feature made for the configured share; XeSS while its preset's input range holds the size).
+ * Needs an upscaler (RSX_FSR 1-3); without one it stays off. Signal: GPU busy time per frame from the timestamps
+ * (the [gputime] ones, on with RSX_DYN_RES), over ~1.5 s windows. GPU bound = busy >= 85% of the frame time, above 90%
+ * of the budget, and under 95% of the frame-rate target; two such windows step down one level. Headroom = busy under
+ * 70% of the budget and the predicted time one level up (only the scene and motion passes grow with the share; the
+ * upscaler works at the output size) under 90%: RSX_DYN_RES_UP windows of it (3; doubled up to 32 when a step up is
+ * undone within 15 s, back to 3 after 60 s without a change) step up, never above the configured share.
+ * Target: the frame-rate setting, at most the refresh rate (/ frames generated per frame) and at most
+ * RSX_DYN_RES_MAX_FPS (default 72, 0 = no cap): an uncapped 240 setting does not shrink the budget to 4 ms.
+ * Windows with a frame gap over 250 ms (loading), under 10 frames, a switch, or the front end in them do not vote.
+ * Levels: 100, 87.5, 75, 62.5, 50 ... % of the configured share, down to RSX_DYN_RES_FLOOR (0.25-0.95, default 0.75)
+ * and never under a 33% share. RSX_DYN_RES=2: the GPU over 105% of the budget counts as bound even when the CPU side
+ * is the longer one. No effect stages as in Resistance 3: Fall of Man's offscreen effect / shadow passes are ~0.05 ms a
+ * frame. "[dynres]" lines in run.log. */
+static volatile float g_up_next = 1.0f;   /* render thread's pick; the FIFO thread applies it between frames */
+static float s_up_base;                   /* render thread: the configured share (snapped), what DLSS is made for */
+static int dynres_on(void) { return dynres_env() && fsr_mode() > 0; }
+static struct {
+    int init, n, idx, skip, down, up, up_need;
+    float lv[8];
+    u32 frames;
+    ULONGLONG t0, last_change, last_up;
+    LARGE_INTEGER prev;
+} s_dyn;
+static float dynres_tick(float base, u32 ow, u32 oh)
+{
+    if (!dynres_on()) return 1.0f;
+    const ULONGLONG now = GetTickCount64();
+    LARGE_INTEGER qn, qf; QueryPerformanceCounter(&qn); QueryPerformanceFrequency(&qf);
+    if (!s_dyn.init) {
+        s_dyn.init = 1;
+        float fl = 0.75f;
+        { const char* e = getenv("RSX_DYN_RES_FLOOR"); if (e && *e) { const float v = (float)atof(e); if (v >= 0.25f && v <= 0.95f) fl = v; } }
+        static const float steps[8] = { 1.0f, 0.875f, 0.75f, 0.625f, 0.5f, 0.375f, 0.25f, 0.0f };
+        for (int i = 0; i < 7; i++)
+            if (steps[i] >= fl - 1e-4f && (i == 0 || (base < 0.999f && base * steps[i] >= 0.33f - 1e-4f))) s_dyn.lv[s_dyn.n++] = steps[i];
+        { const char* e = getenv("RSX_DYN_RES_UP"); s_dyn.up_need = e && atoi(e) >= 1 ? atoi(e) : 3; if (s_dyn.up_need > 32) s_dyn.up_need = 32; }
+        char b[128]; int k = 0;
+        for (int i = 0; i < s_dyn.n && k < (int)sizeof b - 12; i++) k += snprintf(b + k, sizeof b - k, "%s%.1f", i ? " / " : "", base * s_dyn.lv[i] * 100.0f);
+        if (s_dyn.n < 2) fprintf(stderr, "[dynres] off: no level under the configured render share (%.1f%%, floor %.2f, at least 33%%)%c", base * 100.0f, fl, 10);
+        else fprintf(stderr, "[dynres] on: the render share follows the GPU load, levels %s %% of output (floor %.2f of the configured share)%c", b, fl, 10);
+        s_dyn.t0 = s_dyn.last_change = s_dyn.last_up = now;
+        s_dyn.prev = qn;
+        s_gpt_dyn_busy = s_gpt_dyn_scene = 0.0; s_gpt_dyn_n = 0;
+    }
+    if (s_dyn.n < 2) return 1.0f;
+    const double gap = (double)(qn.QuadPart - s_dyn.prev.QuadPart) * 1000.0 / (double)qf.QuadPart;
+    s_dyn.prev = qn;
+    if (gap > 250.0 || !rfom_pacing_limiter_live()) s_dyn.skip = 1;   /* loading, front end */
+    s_dyn.frames++;
+    const double el = (double)(now - s_dyn.t0);
+    if (el < 1500.0) return s_dyn.lv[s_dyn.idx];
+    const u32 frames = s_dyn.frames, tn = s_gpt_dyn_n;
+    const double busy = tn ? s_gpt_dyn_busy / tn : 0.0, scene = tn ? s_gpt_dyn_scene / tn : 0.0;
+    s_gpt_dyn_busy = s_gpt_dyn_scene = 0.0; s_gpt_dyn_n = 0;
+    s_dyn.frames = 0; s_dyn.t0 = now;
+    if (s_dyn.skip || frames < 10 || tn < frames / 2u) {
+        s_dyn.skip = 0; s_dyn.down = s_dyn.up = 0;
+        return s_dyn.lv[s_dyn.idx];
+    }
+    { const char* e = getenv("RSX_DYN_RES_UP"); const int u0 = e && atoi(e) >= 1 ? atoi(e) : 3;
+      if (s_dyn.up_need > u0 && now - s_dyn.last_change > 60000u) s_dyn.up_need = u0; }
+    double target = rfom_fps_target();
+    if (!(target > 1.0)) target = 30.0;   /* RFOM_FPS=orig: the game's own 30 */
+    { const double hz = pds_hz(); if (hz > 20.0) { const double t = hz / (double)fg_out_mult(); if (t < target) target = t; } }
+    { static double cap = -1.0;
+      if (cap < 0.0) { const char* e = getenv("RSX_DYN_RES_MAX_FPS"); cap = e && *e ? atof(e) : 72.0; if (!(cap >= 0.0)) cap = 72.0; }
+      if (cap > 1.0 && target > cap) target = cap; }
+    const double budget = 1000.0 / target, wall = el / frames, fps = 1000.0 / wall;
+    static int over = -1; if (over < 0) { const char* e = getenv("RSX_DYN_RES"); over = e && atoi(e) == 2; }
+    const int bound = (busy >= 0.85 * wall || (over && busy > 1.05 * budget)) && busy > 0.9 * budget && fps < 0.95 * target;
+    int headroom = 0;
+    if (s_dyn.idx > 0) {
+        const double r = (double)s_dyn.lv[s_dyn.idx - 1] / (double)s_dyn.lv[s_dyn.idx];
+        headroom = busy < 0.7 * budget && busy - scene + scene * r * r < 0.9 * budget;
+    }
+    s_dyn.down = bound ? s_dyn.down + 1 : 0;
+    s_dyn.up = headroom ? s_dyn.up + 1 : 0;
+    int next = s_dyn.idx;
+    if (s_dyn.down >= 2 && s_dyn.idx + 1 < s_dyn.n) {
+        next = s_dyn.idx + 1;
+        if (now - s_dyn.last_up < 15000u) { s_dyn.up_need *= 2; if (s_dyn.up_need > 32) s_dyn.up_need = 32; }   /* the last step up did not hold */
+    } else if (s_dyn.up >= s_dyn.up_need && s_dyn.idx > 0) {
+        next = s_dyn.idx - 1;
+        s_dyn.last_up = now;
+    }
+    if (next != s_dyn.idx) {
+        const float a = base * s_dyn.lv[s_dyn.idx], b = base * s_dyn.lv[next];
+        fprintf(stderr, "[dynres] render %.1f%% -> %.1f%% of output (%ux%u -> %ux%u; gpu %.1f ms/f, scene %.1f, budget %.1f ms, %.1f fps)%c",
+                a * 100.0f, b * 100.0f, (u32)(ow * a + 0.5f), (u32)(oh * a + 0.5f), (u32)(ow * b + 0.5f), (u32)(oh * b + 0.5f),
+                busy, scene, budget, fps, 10);
+        s_dyn.idx = next; s_dyn.down = s_dyn.up = 0; s_dyn.last_change = now; s_dyn.skip = 1;
+    }
+    return s_dyn.lv[s_dyn.idx];
+}
 static volatile LONG g_fsr_live;          /* render thread has a context: record side jitters */
 static volatile u32  g_fsr_scene_off;     /* render thread's pick of the scene colour surface */
 static u32 s_fsr_rec_frame = 1;           /* FIFO thread: presented frames */
@@ -199,12 +297,13 @@ static void fsr_camera(float* n, float* f, float* fov)
     const float cn = g_rfom_cam_near, cf = g_rfom_cam_far, cv = g_rfom_cam_vfov;
     if (on && cn > 0.0f && cf > cn && cv > 0.0f) { *n = cn; *f = cf; *fov = cv; }
 }
-static void fsr_jitter(u32 frame, float* jx, float* jy)
+/* uf: the render share the frame was recorded with (RSX_DYN_RES changes it between frames) */
+static void fsr_jitter(u32 frame, float uf, float* jx, float* jy)
 {
     static int jon = -1; if (jon < 0) { const char* e = getenv("RSX_FSR_JITTER"); jon = e ? atoi(e) : 1; }
     if (!jon || s_fsr_ab >= 2 || R1L('h')) { *jx = *jy = 0.0f; return; }   /* 4 too */   /* v184 diag: RSX_FSR_JITTER=0 / Home modes 2,3 */
     /* 8 phases at 1x, 8 x (output/render)^2 when upscaling (NVIDIA's guidance) */
-    const float f = g_up_frac;
+    const float f = uf > 0.0f && uf <= 1.0f ? uf : 1.0f;
     u32 ph = (u32)(8.0f / (f * f) + 0.5f); if (ph < 8u) ph = 8u; if (ph > 72u) ph = 72u;
     const u32 i = (frame % ph) + 1u;
     *jx = fsr_halton(i, 2u) - 0.5f;
@@ -1211,7 +1310,7 @@ static void mmd_push(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csr
         if (!s_fsr_hist_mapped) return;
         const u32 fr = s_fsr_rec_frame; const float uf = g_up_frac;
         dr->fsr_up = uf; dr->fsr_frame = fr;
-        float jx, jy; fsr_jitter(fr, &jx, &jy);
+        float jx, jy; fsr_jitter(fr, uf, &jx, &jy);
         const float nx = 2.0f * jx / ((float)SC(s_d3d.width) * uf), ny = -2.0f * jy / ((float)SC(s_d3d.height) * uf);
         float* vpx = (float*)(dst + 8192);
         vpx[4] = epi[4] + nx; vpx[5] = epi[5] + ny;
@@ -1314,7 +1413,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
          * jitter it -- an un-jittered draw among jittered ones z-fights its
          * own light passes and shakes against the rest. No motion for it. */
         s_fsr_st_over++;
-        float jx, jy; fsr_jitter(fr, &jx, &jy);
+        float jx, jy; fsr_jitter(fr, uf, &jx, &jy);
         const float nx = 2.0f * jx / ((float)SC(s_d3d.width) * uf), ny = -2.0f * jy / ((float)SC(s_d3d.height) * uf);
         float* vpx = (float*)(dst + 8192);
         vpx[4] = epi[4] + nx; vpx[5] = epi[5] + ny;
@@ -1656,7 +1755,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
         else s_fsr_lnext[ring][slot] = 0xFFFFFFFFu;
     }
 
-    float jx, jy; fsr_jitter(fr, &jx, &jy);
+    float jx, jy; fsr_jitter(fr, uf, &jx, &jy);
     const float nx = 2.0f * jx / ((float)SC(s_d3d.width) * uf), ny = -2.0f * jy / ((float)SC(s_d3d.height) * uf);
     float* vpx = (float*)(dst + 8192);
     vpx[4] = epi[4] + nx; vpx[5] = epi[5] + ny;   /* v181: write only (dst is write-combined) */
@@ -1675,6 +1774,7 @@ static void fsr_record_frame_end(void)
     FsrMmd* e = mm_rt_on() ? mmd_new(0) : NULL;   /* R1_MM_RENDER_THREAD: in order, on the render thread */
     if (e) { e->kind = 1; e->fr = s_fsr_rec_frame; }
     else fsr_fm_frame_end(s_fsr_rec_frame);
+    { const float n = g_up_next; if (n > 0.0f && n <= 1.0f && n != g_up_frac) g_up_frac = n; }   /* between frames: one share per frame */
     s_fsr_rec_frame++;
 }
 
@@ -1752,6 +1852,8 @@ static int  (*p_dlss_eval)(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Re
 static int  (*p_dlss_eval2)(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*,
                             float, float, float, float, int, float, ID3D12Resource*);
 static void (*p_dlss_release)(void);
+static int  (*p_dlss_subrect)(unsigned, unsigned);   /* optional (RSX_DYN_RES): evaluate a smaller corner, same feature */
+static u32 s_dlss_sw, s_dlss_sh;                     /* the sub-rect last set */
 static void dlss_log(const char* m) { fprintf(stderr, "[DLSS] %s%c", m, 10); }
 static int dlss_load_impl(void);
 /* NGX initialisation takes ~5 s on a cold start (driver feature discovery).
@@ -1919,6 +2021,7 @@ static int dlss_load_impl(void)
         p_dlss_eval2   = (int (*)(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*,
                                   float, float, float, float, int, float, ID3D12Resource*))(void*)GetProcAddress(m, "rfom_dlss_eval2");
         p_dlss_release = (void (*)(void))(void*)GetProcAddress(m, "rfom_dlss_release");
+        p_dlss_subrect = (int (*)(unsigned, unsigned))(void*)GetProcAddress(m, "rfom_dlss_subrect");
     }
     if (!m || !p_dlss_init || !p_dlss_create || !p_dlss_eval || !p_dlss_release) {
         fprintf(stderr, "[DLSS] rfom_dlss.dll not found next to the exe (or incomplete) -- using FSR 3.1%c", 10);
@@ -1936,6 +2039,7 @@ static int dlss_load_impl(void)
 /* ---- Intel XeSS through libxess.dll (RSX_FSR=3) ---- */
 static int s_xess_on, s_xess_need, s_xess_bad;
 static u32 s_xess_rw, s_xess_rh;     /* render size the XeSS context was initialised for */
+static int s_xess_q;                 /* its preset (RSX_DYN_RES keeps it while the size fits) */
 #if RSX_HAVE_XESS
 typedef xess_result_t (*PfnXessD3D12CreateContext)(ID3D12Device*, xess_context_handle_t*);
 typedef xess_result_t (*PfnXessD3D12Init)(xess_context_handle_t, const xess_d3d12_init_params_t*);
@@ -2083,7 +2187,7 @@ static int xess_init(u32 rw, u32 rh, u32 w, u32 h)
         p_xessSetJitterScale(s_xess_ctx, js, js);
     }
     if (p_xessSetMaxResponsiveMaskValue) p_xessSetMaxResponsiveMaskValue(s_xess_ctx, 1.0f);
-    s_xess_rw = rw; s_xess_rh = rh;
+    s_xess_rw = rw; s_xess_rh = rh; s_xess_q = q;
     fprintf(stderr, "[XeSS] %s at %ux%u -> %ux%u%c", xess_qname(q), rw, rh, w, h, 10);
     return 1;
 }
@@ -2306,6 +2410,7 @@ static int fsr_ensure(u32 w, u32 h, DXGI_FORMAT colour_fmt)
     s_fsr_ab_ctx = s_fsr_ab == 1;
     { const char* e = getenv("RSX_FSR_LINEAR"); if (!(e && atoi(e))) cd.flags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE; }
     { const char* e = getenv("RSX_FSR_DEBUG"); if (e && atoi(e)) cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING; }
+    if (dynres_on()) cd.flags |= FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
     cd.fpMessage = fsr_msg;
     ffxReturnCode_t rc = p_ffxCreateContext(&s_fsr_ctx, &cd.header, NULL);
     if (rc != FFX_API_RETURN_OK || !s_fsr_ctx) {
@@ -3803,7 +3908,7 @@ static void fsr_dispatch(void)
         { static u32 run;   /* fallback streak lengths: why the hold (max hold_max frames) leaves frames uncovered */
           if (cs == 2) run++;
           else if (run) { s_cf_run[run <= 3 ? 0 : run <= 10 ? 1 : run <= 30 ? 2 : 3]++; run = 0; } }
-        if (cs == 3) { float jx0, jy0; fsr_jitter(s_fsr_frame_r, &jx0, &jy0);
+        if (cs == 3) { float jx0, jy0; fsr_jitter(s_fsr_frame_r, uf, &jx0, &jy0);
                        j[0] = 2.0f * jx0 / ((float)w * uf); j[1] = -2.0f * jy0 / ((float)h * uf); }
         s_cf_st[cs]++;
         if (cam_cut) s_cf_cut++;
@@ -3830,7 +3935,7 @@ static void fsr_dispatch(void)
     if (mvd) {   /* RSX_MV_DUMP: what the upscaler / frame generation are handed */
         fsr_mvd_copy(0, rt->res, &rt->st); fsr_mvd_copy(1, s_fsr_z, &s_fsr_z_st); fsr_mvd_copy(3, s_fsr_mv, &s_fsr_mv_st);
         off_rt_transition(slot, rd); fsr_barrier(s_fsr_mv, &s_fsr_mv_st, rd); fsr_barrier(s_fsr_z, &s_fsr_z_st, rd);
-        float jx = 0.0f, jy = 0.0f; fsr_jitter(s_fsr_frame_r, &jx, &jy);
+        float jx = 0.0f, jy = 0.0f; fsr_jitter(s_fsr_frame_r, uf, &jx, &jy);
         int n = snprintf(s_mvd_meta, sizeof s_mvd_meta, "\"frame\": %u, \"w\": %u, \"h\": %u, \"rw\": %u, \"rh\": %u, \"col_dxgi\": %u, \"jit_px\": [%.6f, %.6f], "
                          "\"fill\": %d, \"fill_jit_ndc\": [%.8f, %.8f], \"cut\": %d, \"fg\": %d, \"t_ms\": %llu, \"M\": ",
                          s_fsr_frame_r, w, h, rw, rh, (u32)rt->dxgi, jx, jy, s_cf_armed, fg_j[0], fg_j[1], cam_cut, s_fg_on, (unsigned long long)GetTickCount64());
@@ -3850,7 +3955,7 @@ static void fsr_dispatch(void)
     if (fsr_rx_val() > 0.0f)
         dd.reactive = fsr_res(s_fsr_rx, DXGI_FORMAT_R8_UNORM, w, h, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
     dd.output = fsr_res(s_fsr_out, (DXGI_FORMAT)rt->dxgi, w, h, FFX_API_RESOURCE_USAGE_UAV, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
-    float jx, jy; fsr_jitter(s_fsr_frame_r, &jx, &jy);
+    float jx, jy; fsr_jitter(s_fsr_frame_r, uf, &jx, &jy);
     dd.jitterOffset.x = jx; dd.jitterOffset.y = jy;
     dd.motionVectorScale.x = (float)rw; dd.motionVectorScale.y = (float)rh;
     dd.renderSize.width = rw; dd.renderSize.height = rh;
@@ -3877,6 +3982,7 @@ static void fsr_dispatch(void)
           pdq_reset_in ri; memset(&ri, 0, sizeof ri);
           ri.raw_dt_ms = pdq_pause_gap(s_fsr_last_frame ? dt_raw : 0.0f, &pgen, (uint32_t)rsx_pause_gen);   /* gap spans a pause: not a hitch */
           ri.rw = rw; ri.rh = rh; ri.ow = w; ri.oh = h; ri.prw = prs[0]; ri.prh = prs[1]; ri.pow_ = prs[2]; ri.poh = prs[3];
+          if (dynres_on() && prs[2] == w && prs[3] == h) { ri.prw = rw; ri.prh = rh; }   /* RSX_DYN_RES steps keep the history */
           const unsigned why = pdq_reset_reasons(&rqc, &ri);
           prs[0] = rw; prs[1] = rh; prs[2] = w; prs[3] = h;
           if (why && !dd.reset && nlog++ < 32)
@@ -3903,23 +4009,29 @@ static void fsr_dispatch(void)
         fsr_barrier(s_fsr_out, &s_fsr_out_st, D3D12_RESOURCE_STATE_COPY_DEST);
         cl->lpVtbl->CopyResource(cl, s_fsr_out, rt->res);
     } else if (s_dlss_on) {
-        if (s_dlss_on && (s_dlss_rw != rw || s_dlss_rh != rh)) s_dlss_need = 1;   /* render size changed: new feature */
+        /* RSX_DYN_RES: the feature is made for the configured share and evaluates a smaller corner when the share drops */
+        u32 frw = rw, frh = rh;
+        if (dynres_on() && p_dlss_subrect && s_up_base > 0.0f) {
+            const u32 bw = s_up_base < 1.0f ? (u32)((float)w * s_up_base + 0.5f) : w, bh = s_up_base < 1.0f ? (u32)((float)h * s_up_base + 0.5f) : h;
+            if (bw >= rw && bh >= rh) { frw = bw; frh = bh; }
+        } else if (dynres_on()) { static int said = 0; if (!said++) fprintf(stderr, "[dynres] rfom_dlss.dll has no rfom_dlss_subrect (old build): every step makes a new DLSS feature%c", 10); }
+        if (s_dlss_on && (s_dlss_rw != frw || s_dlss_rh != frh)) s_dlss_need = 1;   /* render size changed: new feature */
         if (s_dlss_need) {
             const int pr = dlss_preset_once();
             s_dlss_need = 0;
-            const int pre = s_dlss_pre_ok && s_dlss_pre[0] == rw && s_dlss_pre[1] == rh && s_dlss_pre[2] == w &&
+            const int pre = s_dlss_pre_ok && s_dlss_pre[0] == frw && s_dlss_pre[1] == frh && s_dlss_pre[2] == w &&
                             s_dlss_pre[3] == h && s_dlss_pre[4] == (u32)pr;
             if (s_dlss_pre_ok) {
                 if (!pre) fprintf(stderr, "[DLSS] pre-created feature %ux%u -> %ux%u does not match %ux%u -> %ux%u: creating a new one%c",
-                                  s_dlss_pre[0], s_dlss_pre[1], s_dlss_pre[2], s_dlss_pre[3], rw, rh, w, h, 10);
-                else fprintf(stderr, "[DLSS] using the pre-created feature (%ux%u -> %ux%u)%c", rw, rh, w, h, 10);
+                                  s_dlss_pre[0], s_dlss_pre[1], s_dlss_pre[2], s_dlss_pre[3], frw, frh, w, h, 10);
+                else fprintf(stderr, "[DLSS] using the pre-created feature (%ux%u -> %ux%u)%c", frw, frh, w, h, 10);
                 s_dlss_pre_ok = 0;
             }
             if (s_dlss_rw) wait_for_gpu();   /* the old feature may still be in flight */
-            s_dlss_rw = rw; s_dlss_rh = rh;
+            s_dlss_rw = frw; s_dlss_rh = frh; s_dlss_sw = frw; s_dlss_sh = frh;   /* a new feature evaluates its full size */
             LARGE_INTEGER qa, qb; QueryPerformanceCounter(&qa);
             if (pre) { /* created and executed on the early-init thread */ }
-            else if (!p_dlss_create(cl, rw, rh, w, h, 0, (unsigned)pr)) {
+            else if (!p_dlss_create(cl, frw, frh, w, h, 0, (unsigned)pr)) {
                 fprintf(stderr, "[DLSS] feature creation failed -- switching to FSR 3.1%c", 10);
                 s_dlss_bad = 1; s_dlss_on = 0; fsr_release();   /* fsr_ensure makes an FSR context next frame */
                 rc = FFX_API_RETURN_ERROR;
@@ -3927,9 +4039,10 @@ static void fsr_dispatch(void)
                 QueryPerformanceCounter(&qb);
                 fprintf(stderr, "[DLSS] feature creation on the render thread took %.0f ms%c",
                         (double)(qb.QuadPart - qa.QuadPart) * 1000.0 / (double)qf.QuadPart, 10);
-                dlss_hist_save(rw, rh, w, h, (u32)pr);
+                dlss_hist_save(frw, frh, w, h, (u32)pr);
             }
         }
+        if (s_dlss_on && p_dlss_subrect && (s_dlss_sw != rw || s_dlss_sh != rh) && p_dlss_subrect(rw, rh)) { s_dlss_sw = rw; s_dlss_sh = rh; }
         if (s_dlss_on) {
             static float js = 0.0f; if (js == 0.0f) { const char* e = getenv("RSX_DLSS_JITTER_SIGN"); js = (e && atoi(e) < 0) ? -1.0f : 1.0f; }
             /* RFOM_DLSS_REACTIVE (default 1): hand DLSS the reactive mask the
@@ -3956,7 +4069,13 @@ static void fsr_dispatch(void)
         }
     } else if (s_xess_on) {
 #if RSX_HAVE_XESS
-        if (s_xess_rw != rw || s_xess_rh != rh) s_xess_need = 1;   /* render size changed: re-initialise */
+        if (s_xess_rw != rw || s_xess_rh != rh) {
+            /* RSX_DYN_RES: inside the preset's input range only the motion-vector scale changes */
+            if (dynres_on() && s_xess_rw && !s_xess_need && s_xess_q && xess_fits(s_xess_q, rw, rh, w, h)) {
+                p_xessSetVelocityScale(s_xess_ctx, (float)rw, (float)rh);
+                s_xess_rw = rw; s_xess_rh = rh;
+            } else s_xess_need = 1;   /* render size changed: re-initialise */
+        }
         if (s_xess_need) {
             s_xess_need = 0;
             if (s_xess_rw) wait_for_gpu();   /* the old setup may still be in flight */
@@ -4168,24 +4287,29 @@ static void fsr_frame_end(void)
                 fprintf(stderr, "[FSR] scene surface 0x%08X (%ux%u, %u draws)%c", r->off, r->w, r->h, bn, 10);
                 g_fsr_scene_off = r->off;
             }
-            { float u = up_cfg();
+            { const u32 ow = SC(r->w), oh = SC(r->h);
               /* RFOM_DLSS_SNAP=1 (default): a share that gives a whole-pixel render size in
                * both axes (u = k / gcd(w, h), within 2%). The scene viewport is w * u
                * exactly while the upscaler is told round(w * u): 1278.72 px drawn into a
                * 1279 px input at 3840 x 33.3% -- the image 0.28 px off the jitter /
                * motion grid DLSS reprojects with (soft, slightly swimming edges). */
-              { static int sn = -1; if (sn < 0) sn = dlss_env_i("RFOM_DLSS_SNAP", 1, 0, 1);
-                if (sn && u < 1.0f) {
-                    u32 a = SC(r->w), b = SC(r->h); while (b) { const u32 t = a % b; a = b; b = t; }
-                    if (a >= 8u) {
-                        const float us = floorf(u * (float)a + 0.5f) / (float)a;
-                        if (us > 0.0f && us <= 1.0f && fabsf(us - u) <= 0.02f * u) u = us;
-                    }
-                } }
-              if (u != g_up_frac) { g_up_frac = u;
+              static int sn = -1; if (sn < 0) sn = dlss_env_i("RFOM_DLSS_SNAP", 1, 0, 1);
+              u32 g = ow, t2 = oh; while (t2) { const u32 t = g % t2; g = t2; t2 = t; }
+              #define FSR_SNAP(x) ((sn && (x) < 1.0f && g >= 8u && fabsf(floorf((x) * (float)g + 0.5f) / (float)g - (x)) <= 0.02f * (x) && \
+                                    floorf((x) * (float)g + 0.5f) > 0.0f) ? floorf((x) * (float)g + 0.5f) / (float)g : (x))
+              const float base = FSR_SNAP(up_cfg());
+              s_up_base = base;
+              float u = base * dynres_tick(base, ow, oh);   /* RSX_DYN_RES: 1 = the configured share */
+              if (u < 0.33f) u = 0.33f;
+              u = FSR_SNAP(u);
+              #undef FSR_SNAP
+              static float logged = -1.0f; static int nlog = 0;
+              if (u != g_up_next) g_up_next = u;   /* the FIFO thread applies it at its next frame boundary */
+              if (!g_fsr_live) g_up_frac = u;      /* nothing records with it yet: the first upscaled frame has it */
+              if (u != logged && (logged < 0.0f || !dynres_on() || nlog < 64)) { logged = u; nlog++;
                   fprintf(stderr, "[FSR] render resolution %.2f%% of output (%ux%u -> %ux%u, %.2f x %.2f px)%c", u * 100.0f,
-                          (u32)(SC(r->w) * u + 0.5f), (u32)(SC(r->h) * u + 0.5f), SC(r->w), SC(r->h),
-                          (double)((float)SC(r->w) * u), (double)((float)SC(r->h) * u), 10); } }
+                          (u32)(ow * u + 0.5f), (u32)(oh * u + 0.5f), ow, oh,
+                          (double)((float)ow * u), (double)((float)oh * u), 10); } }
             InterlockedExchange(&g_fsr_live, 1);
             return;
         }

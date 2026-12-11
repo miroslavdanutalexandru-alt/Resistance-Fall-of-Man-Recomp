@@ -6,6 +6,7 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **Dynamic resolution (remaster option, off by default)**: Upscaling › *Dynamic resolution*. With FSR 3.1, DLSS or XeSS and Upscaling below Native, the render share steps down when the GPU can't hold your frame rate and back up when there is room, by moving the corner the scene draws into, so nothing is rebuilt and the upscaler keeps its history (no hitch). *Dynamic resolution floor* sets how low it may go (75% of your share by default). Most PCs never need it in this game: the 3D scene is only ~2 ms of GPU time at 4K with DLSS Quality.
 - **Main menu flicker and slowdown fixed (issue #50)**: with *GPU upload* left Off (the default) the main menu ran at ~4 fps and flickered. The menu's button-picture atlas is uploaded again every frame, and checking it read back from slow graphics-upload memory (~220 ms per frame). It now reads the game's own copy instead: the menu runs at its normal 30 fps on every setting.
 - **Taskbar progress**: while the launcher builds shaders or the HD UI pack, its taskbar button shows the progress too, so you can see it from another window.
 - **Bug reports include launcher settings**: the "Make bug report" zip now also has settings.ini, so I can see every launcher option you picked.

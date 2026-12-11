@@ -723,6 +723,16 @@ static void lx_register()
            "RSX_DLSS_PRESET", { {"Auto (NVIDIA default)", ""}, {"K  (transformer)", "11"}, {"J  (transformer)", "10"},
                                 {"M  (transformer, Performance)", "13"}, {"L  (transformer, Ultra Performance)", "12"},
                                 {"E  (CNN)", "5"}, {"F  (CNN, Ultra Performance)", "6"} });
+    lx_add(4, "dynres", "Dynamic resolution",
+           "Remaster option. Only with an upscaler (Anti-aliasing = FSR 3.1 / NVIDIA DLSS / XeSS) and a render share "
+           "below 100%. On: when the GPU can't hold the frame rate, the render share steps down (in 1/8 steps of the "
+           "configured share) and back up when there is room again. No reloads or hitches: the upscaler keeps its "
+           "history. Most PCs never need it in this game; it helps on slower GPUs at 4K.",
+           "RSX_DYN_RES", { {"Off", ""}, {"On", "1"} });
+    lx_add(4, "dynres_floor", "Dynamic resolution floor",
+           "How far Dynamic resolution may go below the configured render share. 75% keeps textures at full "
+           "sharpness; lower keeps the frame rate under heavier load at the cost of a softer picture.",
+           "RSX_DYN_RES_FLOOR", { {"75% of the render share", ""}, {"62.5%", "0.625"}, {"50%", "0.5"} });
     lx_add(4, "dlss_fg", "Frame Generation",
            "Frame generation: raises smoothness when the CPU is the limit, adds a little input latency, needs an "
            "RTX 40/50; 4x is for high-refresh displays. DLSS choices need Anti-aliasing = NVIDIA DLSS (turns Reflex on; "

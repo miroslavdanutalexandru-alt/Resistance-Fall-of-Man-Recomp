@@ -29,7 +29,8 @@ bool g_init;
 NVSDK_NGX_Parameter* g_caps;
 NVSDK_NGX_Parameter* g_params;
 NVSDK_NGX_Handle* g_feature;
-unsigned g_w, g_h;
+unsigned g_w, g_h;     // render size the feature was created for (the largest it takes)
+unsigned g_sw, g_sh;   // render sub-rect evaluated (rfom_dlss_subrect; = g_w x g_h after creation)
 std::wstring g_dir;
 
 void Log(const char* fmt, ...) {
@@ -159,7 +160,7 @@ __declspec(dllexport) int rfom_dlss_create(ID3D12GraphicsCommandList* cl, unsign
     if (!Ok("DLSS feature creation", NGX_D3D12_CREATE_DLSS_EXT(cl, 1, 1, &g_feature, g_params, &cp)) || !g_feature) {
         g_feature = nullptr; return 0;
     }
-    g_w = w; g_h = h;
+    g_w = w; g_h = h; g_sw = w; g_sh = h;
     Log("DLSS feature %ux%u -> %ux%u (%s), preset %u", w, h, ow, oh, (unsigned)q < 6 ? qn[q] : "?", preset);
     LogDllAndPreset(preset, (unsigned)q < 6 ? qn[q] : "?");
     return 1;
@@ -178,7 +179,7 @@ __declspec(dllexport) int rfom_dlss_eval(ID3D12GraphicsCommandList* cl, ID3D12Re
     ep.pInDepth = depth;
     ep.pInMotionVectors = mv;
     ep.InJitterOffsetX = jx; ep.InJitterOffsetY = jy;
-    ep.InRenderSubrectDimensions.Width = g_w; ep.InRenderSubrectDimensions.Height = g_h;
+    ep.InRenderSubrectDimensions.Width = g_sw; ep.InRenderSubrectDimensions.Height = g_sh;
     ep.InReset = reset;
     ep.InMVScaleX = mvsx; ep.InMVScaleY = mvsy;
     ep.InPreExposure = 1.0f; ep.InExposureScale = 1.0f;
@@ -202,12 +203,21 @@ __declspec(dllexport) int rfom_dlss_eval2(ID3D12GraphicsCommandList* cl, ID3D12R
     ep.pInBiasCurrentColorMask = bias_mask;
     ep.InBiasCurrentColorSubrectBase.X = 0; ep.InBiasCurrentColorSubrectBase.Y = 0;
     ep.InJitterOffsetX = jx; ep.InJitterOffsetY = jy;
-    ep.InRenderSubrectDimensions.Width = g_w; ep.InRenderSubrectDimensions.Height = g_h;
+    ep.InRenderSubrectDimensions.Width = g_sw; ep.InRenderSubrectDimensions.Height = g_sh;
     ep.InReset = reset;
     ep.InMVScaleX = mvsx; ep.InMVScaleY = mvsy;
     ep.InPreExposure = 1.0f; ep.InExposureScale = 1.0f;
     ep.InFrameTimeDeltaInMsec = frame_ms;
     return Ok("DLSS evaluation", NGX_D3D12_EVALUATE_DLSS_EXT(cl, g_feature, g_params, &ep)) ? 1 : 0;
+}
+
+// Dynamic resolution (RSX_DYN_RES): the next evaluations read only the top-left w x h of the colour / depth / motion
+// inputs, within the size the feature was created for; DLSS keeps its history across the change. 1 = accepted.
+__declspec(dllexport) int rfom_dlss_subrect(unsigned w, unsigned h)
+{
+    if (!g_feature || !w || !h || w > g_w || h > g_h) return 0;
+    g_sw = w; g_sh = h;
+    return 1;
 }
 
 __declspec(dllexport) void rfom_dlss_shutdown(void)

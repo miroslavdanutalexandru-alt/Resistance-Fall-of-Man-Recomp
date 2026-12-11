@@ -2677,10 +2677,25 @@ static double s_gpt_ms[GPT_NCAT], s_gpt_busy_ms, s_gpt_busy_max; static u32 s_gp
 static double s_gpt_idle_ms, s_gpt_gap_max, s_gpt_span_ms;   /* gaps between this frame's command lists; first..last stamp */
 static double s_gpt_cpu_rec, s_gpt_cpu_fence, s_gpt_cpu_sc, s_gpt_cpu_rec_max, s_gpt_cpu_rec_frame; static u32 s_gpt_cpu_frames, s_gpt_cpu_batches;
 static LARGE_INTEGER s_gpt_qf;
+/* RSX_DYN_RES (rsx_fsr.inc dynres_tick): the controller's own sums, taken and cleared by it */
+static double s_gpt_dyn_busy, s_gpt_dyn_scene; static u32 s_gpt_dyn_n;
+static int dynres_env(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("RSX_DYN_RES"); v = (e && atoi(e) > 0) ? 1 : 0; }
+    return v;
+}
+/* the "[gputime]" lines: RFOM_GPU_TIMING only (RSX_DYN_RES turns the timestamps on without them) */
+static int gpt_log_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RFOM_GPU_TIMING"); on = (e && atoi(e) > 0) ? 1 : 0; }
+    return on;
+}
 static int gpt_enabled(void)
 {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("RFOM_GPU_TIMING"); QueryPerformanceFrequency(&s_gpt_qf); on = e ? atoi(e) : 0; }
+    if (on < 0) { QueryPerformanceFrequency(&s_gpt_qf); on = gpt_log_on() || dynres_env(); }
     return on > 0;
 }
 static int gpt_on(void)
@@ -2703,8 +2718,9 @@ static int gpt_on(void)
         fprintf(stderr, "[gputime] GPU timing unavailable%c", 10); on = 0; return 0;
     }
     s_gpt_tick = 1000.0 / (double)freq; s_gpt_map = (const u64*)m;
-    fprintf(stderr, "[gputime] on: per-pass GPU time, render-thread CPU time, every %d s%c",
-            getenv("RFOM_GPU_TIMING_SEC") ? atoi(getenv("RFOM_GPU_TIMING_SEC")) : 5, 10);
+    if (gpt_log_on())
+        fprintf(stderr, "[gputime] on: per-pass GPU time, render-thread CPU time, every %d s%c",
+                getenv("RFOM_GPU_TIMING_SEC") ? atoi(getenv("RFOM_GPU_TIMING_SEC")) : 5, 10);
     return 1;
 }
 static double gpt_now_ms(void)
@@ -2736,6 +2752,7 @@ static void gpt_harvest(u32 fi)
     s_gpt_idle_ms += idle; if (gap_max > s_gpt_gap_max) s_gpt_gap_max = gap_max;
     s_gpt_span_ms += (double)(ts[n - 1] - ts[0]) * s_gpt_tick;
     s_gpt_frames++;
+    s_gpt_dyn_busy += busy; s_gpt_dyn_scene += ms[GPT_SCENE] + ms[GPT_MOTION]; s_gpt_dyn_n++;
 }
 static void gpt_stamp(ID3D12GraphicsCommandList* cl, int cat)
 {
@@ -2778,6 +2795,7 @@ static void gpt_frame_end(void)
     s_gpt_cpu_rec += s_gpt_cpu_rec_frame;
     if (s_gpt_cpu_rec_frame > s_gpt_cpu_rec_max) s_gpt_cpu_rec_max = s_gpt_cpu_rec_frame;
     s_gpt_cpu_rec_frame = 0.0;
+    if (!gpt_log_on()) { if (s_gpt_frames > 100000u) { for (int c = 0; c < GPT_NCAT; c++) s_gpt_ms[c] = 0.0; s_gpt_frames = 0; } return; }
     static ULONGLONG t0 = 0; static int sec = -1;
     if (sec < 0) { const char* e = getenv("RFOM_GPU_TIMING_SEC"); sec = e ? atoi(e) : 5; if (sec < 1) sec = 1; }
     const ULONGLONG now = GetTickCount64();
@@ -15041,8 +15059,8 @@ static void render_frame_impl(void)
                     if (!rt_blit_on()) { gpu_blit_replay(dr, 1.0f); cur_rt = -3; om_ok = 0; continue; }
                     /* R1_RT_BLIT: before this frame's upscale the scene is in its
                      * render-resolution corner (as the scissored clear above) */
-                    const float corner = (fsr_mode() && g_up_frac < 1.0f && g_fsr_live &&
-                                          dr->bl_src == g_fsr_scene_off && !s_fsr_done) ? g_up_frac : 1.0f;
+                    const float corner = (fsr_mode() && s_fsr_up_r > 0.0f && s_fsr_up_r < 1.0f && g_fsr_live &&
+                                          dr->bl_src == g_fsr_scene_off && !s_fsr_done) ? s_fsr_up_r : 1.0f;
                     gpu_blit_replay(dr, corner);
                     if (!om_ok) { cur_rt = -3; continue; }
                     /* put back exactly the targets that were bound: no re-resolve, no depth clear */
@@ -15235,8 +15253,8 @@ static void render_frame_impl(void)
                         if (k < 0) { s_cp_acc.sk_clrect++; continue; }
                         if (k > 0) {
                             float s = rs_scale() != 1.0f ? rt_sc(cur_rt) : 1.0f;
-                            if (fsr_mode() && g_up_frac < 1.0f && g_fsr_live && dr->rt_off == g_fsr_scene_off && !s_fsr_done)
-                                s *= g_up_frac;
+                            if (fsr_mode() && s_fsr_up_r > 0.0f && s_fsr_up_r < 1.0f && g_fsr_live && dr->rt_off == g_fsr_scene_off && !s_fsr_done)
+                                s *= s_fsr_up_r;   /* this frame's share (its scene draws'), not the FIFO thread's latest */
                             crc.left = (LONG)(cr[0] * s + 0.5f); crc.top = (LONG)(cr[1] * s + 0.5f);
                             crc.right = (LONG)(cr[2] * s + 0.5f); crc.bottom = (LONG)(cr[3] * s + 0.5f);
                             if (crc.right <= crc.left || crc.bottom <= crc.top) { s_cp_acc.sk_clrect++; continue; }

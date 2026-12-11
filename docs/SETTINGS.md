@@ -75,6 +75,8 @@ Button: **Reset to defaults** (asks first; also on the Graphics and Upscaling & 
 | Sharpening | Off, **Low**, Medium, High | `RSX_SHARPEN=0\|0.25\|0.5\|0.8` | |
 | FSR 3.1 sharpening | Off, **0.25**, 0.5, 0.75, 1.0 | `RSX_FSR_SHARP` | |
 | Object motion vectors | **On**, Off | `RSX_DLSS_OBJMV=1\|0` | |
+| Dynamic resolution | **Off**, On | `RSX_DYN_RES=1` (`2` = also when the CPU side is slower) | Only with an upscaler and Upscaling below Native. When the GPU can't hold the frame-rate target (at most the refresh rate, capped at `RSX_DYN_RES_MAX_FPS`, default 72) the render share steps down in 1/8 steps and back up when there is room; the upscaler keeps its history (no recreation). `[dynres]` lines in run.log. |
+| Dynamic resolution floor | **75%**, 62.5%, 50% of the render share | `RSX_DYN_RES_FLOOR=0.25..0.95` | `RSX_DYN_RES_UP` = headroom windows needed to step up (3). |
 | Frame Generation | **Off**, DLSS 2x, DLSS 3x, DLSS 4x (needs Anti-aliasing = NVIDIA DLSS on an RTX 40 / 50), FSR 3 2x (any GPU, any temporal anti-aliasing) | `RFOM_DLSS_FG=0\|2\|3\|4\|fsr3`, `RFOM_FG_BACKEND=auto\|dlss\|fsr3` | See *Frame Generation*. |
 | NVIDIA Reflex / low latency | **Off**, On, On + Boost | `RFOM_REFLEX=1\|2` | See *PC features*. |
 | Latency reduction | **Default**, Off, NVIDIA Reflex, AMD Anti-Lag 2, Auto | `PORT_LATENCY=off\|reflex\|antilag\|auto` | Default = the row above alone decides. See *PC features*. |
