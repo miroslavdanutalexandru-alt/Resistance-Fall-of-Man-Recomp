@@ -1,0 +1,31 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Resistance: Fall of Man",
+  "wikidata": "Q370549",
+  "system": "PS3",
+  "type": "recomp",
+  "original": {
+    "region": "USA",
+    "revision": "1.00",
+    "serial": "BCUS98107"
+  },
+  "project": "Resistance: Fall of Man Recomp",
+  "status": "released",
+  "targets": [
+    "Windows"
+  ],
+  "toolchain": "Ps3recomp",
+  "approach": "Static recompilation of the PPU and SPU code, Direct3D 12 renderer",
+  "maintainers": [
+    {
+      "name": "miroslavdanutalexandru-alt",
+      "link": "https://github.com/miroslavdanutalexandru-alt"
+    }
+  ],
+  "launchers": [
+    {
+      "path": "recomplauncher.json"
+    }
+  ],
+  "notes": "Beta releases, playable start to finish. You need your own copy of the game (the disc version above, unpatched)."
+}
