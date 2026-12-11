@@ -235,6 +235,7 @@ The scene is drawn at 1920x1080, DLSS (Performance) rebuilds it at 3840x2160, an
 | `RFOM_KEY_PROMPTS` | `1` | `0` = no keyboard / Xbox prompt text (PlayStation prompts always). |
 | `RFOM_PC_TEXT` | `1` | PC wording in the game's text, all languages: "PLAYSTATION®3" → "PC", "PLAYSTATION®Network" → "online service", HDD / save-icon / power-off warnings and "press and hold the PS button" → PC wording ("Press F10 to quit the game."), "wireless controller" → "controller". Only the text in memory changes (the game files aren't touched). Log: `[prompts] text file: N console wording(s) -> PC wording`. `0` = the original console wording. |
 | `RFOM_SPEAKERS` | auto | Speaker layout: 6 = 5.1, 8 = 7.1, 2 = the game's stereo layout. Unset: 8 when the host output is 7.1, else 6. |
+| `RFOM_SURROUND_INIT_FIX` | 1 | With a 5.1 / 7.1 layout, the sound engine's first (stereo) bus count is set to the surround one, so a launch can't come up in stereo (GitHub #39, #52). `0` = old behaviour. |
 | `PORT_AUDIO_CHANNELS` | auto | Host output channels: 2 / 6 / 8 (`stereo` / `5.1` / `7.1`). Unset: the Windows default device's mix format; a 5.1 / 7.1 device gets every PS3 channel on its own speaker (L R C LFE, Ls/Rs on the side pair, Lb/Rb on the back pair). The `[audio] host output:` log line shows what was opened. |
 | `PORT_AUDIO_SWAP_SURROUND` | `0` | `1`: PS3 Ls/Rs to the back speakers and Lb/Rb to the sides (if 7.1 surrounds sound swapped). |
 | `RFOM_GORE` | `1` | Full gore (as the US release); `0` = the console setting, `-1` = reduced. |

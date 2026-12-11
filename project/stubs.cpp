@@ -1173,13 +1173,19 @@ extern "C" void rfom_fov_lod_fix(uint32_t cam, double f, double aspect)
  * channel discretely on a 5.1 / 7.1 device). An explicit value also wins over
  * the audio-out setup's own value. */
 extern "C" int cellAudio_host_channels(void);
+static int s_spk = -1, s_spk_forced = 0;
+static int rfom_speaker_layout(void)
+{
+    if (s_spk < 0) { const char* e = getenv("RFOM_SPEAKERS"); int sp = (e && *e) ? atoi(e) : 0;
+                     s_spk_forced = sp == 2 || sp == 6 || sp == 8;
+                     if (!s_spk_forced) sp = cellAudio_host_channels() >= 8 ? 8 : 6;
+                     fprintf(stderr, "[audio] game speaker layout %d ch%s%c", sp, s_spk_forced ? " (RFOM_SPEAKERS)" : "", 10);
+                     s_spk = sp; }
+    return s_spk;
+}
 extern "C" uint32_t rfom_speakers(uint32_t v)
 {
-    static int sp = -1, forced = 0;
-    if (sp < 0) { const char* e = getenv("RFOM_SPEAKERS"); sp = (e && *e) ? atoi(e) : 0;
-                  forced = sp == 2 || sp == 6 || sp == 8;
-                  if (!forced) sp = cellAudio_host_channels() >= 8 ? 8 : 6;
-                  fprintf(stderr, "[audio] game speaker layout %d ch%s%c", sp, forced ? " (RFOM_SPEAKERS)" : "", 10); }
+    const int sp = rfom_speaker_layout(), forced = s_spk_forced;
     if (sp == 2) return 2;
     if (forced && v != (uint32_t)sp) return (uint32_t)sp;
     if (v == 2) {
@@ -1613,6 +1619,25 @@ extern "C" void rfom_snd_note(int kind, uint32_t v, uint32_t lr, uint32_t extra)
 {
     static volatile LONG cnt[8];
     if (kind == 2) s_snd_slot = extra;
+    /* GitHub R1 #39 / #52: surround came up as plain stereo at random (about 1 launch in 4 under
+     * CPU load). The sound engine's init sets a stereo bus count (2) before the sound setup sets the
+     * real one, and a stale copy of the mixer's channel-mask block taken in that window can be written
+     * back after the surround setup -- the session then mixes L/R only. With a surround layout
+     * configured, that first stereo bus count is set to the surround one instead, so no stereo state
+     * ever exists to be written back. RFOM_SURROUND_INIT_FIX=0 turns this off. */
+    if (kind == 1) {
+        static volatile LONG first = 0;
+        static int on = -1;
+        if (on < 0) { const char* e = getenv("RFOM_SURROUND_INIT_FIX"); on = (e && *e) ? atoi(e) != 0 : 1; }
+        const bool is_first = InterlockedExchange(&first, 1) == 0;
+        const int sp = (on && is_first && v == 2 && extra) ? rfom_speaker_layout() : 0;
+        if (sp == 6 || sp == 8) {
+            const uint32_t nb = sp == 8 ? 0x10u : 0x8u;
+            vm_write16(extra, (uint16_t)nb);
+            fprintf(stderr, "[audio] early stereo bus count -> %u ch (surround init fix)%c", (unsigned)sp, 10);
+            v = nb;
+        }
+    }
     if (InterlockedIncrement(&cnt[kind & 7]) > 24) return;
     char line[160], nm[32] = "";
     static const char* const kn[8] = { "?", "busCount(515E4C)", "selectLayout(51E738)", "speakerGetter(D316C) raw",

@@ -2858,8 +2858,11 @@ static float present_aspect_mul(void)
                      e = getenv("RFOM_MENU_ASPECT"); if (e && *e && !atoi(e)) rearm = 0;     /* RFOM_MENU_ASPECT=0: 0.3.1 */
                      if (!aspect_scene_draws()) rearm = 0; }   /* no scene stamps to re-arm from: 0.3.1 */
     extern volatile unsigned long long g_rfom_play_ms;   /* cellPad.c / project/stubs.cpp: the on-foot look code last ran */
+    extern volatile int g_rfom_pause_ui;   /* cellPad.c: the pause menu loaded its text; cleared when play resumes */
     const unsigned long long now = GetTickCount64(), cam = g_rsx_aspect_ms, scene = s_aspect_scene_ms;
-    const float m0 = rfom_aspect_present_mul(g_rsx_aspect_mul, cam, scene, now, (unsigned)hold, (unsigned)shold,
+    /* Issue #2: the pause menu ends the stretch at once instead of after the camera / scene holds */
+    const float m0 = (rearm && g_rfom_pause_ui) ? 1.0f
+                   : rfom_aspect_present_mul(g_rsx_aspect_mul, cam, scene, now, (unsigned)hold, (unsigned)shold,
                                              cellGcm_get_flip_mode() == 2);
     const float m = rfom_aspect_gate(&held, m0, g_rfom_play_ms, scene, s_aspect_scene_run0, now, (unsigned)rearm);
     { static float said = 1.0f; static int n = 0;   /* the first changes, for reports */
