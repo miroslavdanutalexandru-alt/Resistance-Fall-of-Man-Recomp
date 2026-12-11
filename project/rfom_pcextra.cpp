@@ -415,7 +415,9 @@ static uint32_t btn_named(const std::string& n)
  * still starts in the level. */
 static void bench_parse(void)
 {
-    std::string sc = envs("BENCH_SCRIPT", "120:START,8:CROSS,8:CROSS,8:CROSS,8:CROSS");
+    /* Campaign menu: NEW GAME first, CONTINUE GAME second (a profile with progress), so DOWN before Cross;
+       Cross on NEW GAME only reaches its "progress will be lost" prompt (No preselected) */
+    std::string sc = envs("BENCH_SCRIPT", "120:START,8:CROSS,6:DOWN,6:CROSS,8:CROSS,8:CROSS");
     if (!_stricmp(sc.c_str(), "none")) return;
     double t = 0; size_t i = 0;
     while (i < sc.size()) {
