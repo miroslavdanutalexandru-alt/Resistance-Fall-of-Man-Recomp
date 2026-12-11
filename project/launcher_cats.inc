@@ -39,7 +39,7 @@ static const CatGroup g_cat[] = {
       "Single player is the same either way." },
     { P_AUDIO,    "SOUND",                        "speakers audio_channels audio_buffer volume audio_mono", nullptr },
     { P_AUDIO,    "IN THE BACKGROUND",            "background", nullptr },
-    { P_AUDIO,    "PC REMASTER (OFF = PS3 LOOK)", "spatial fullrange", nullptr },
+    { P_AUDIO,    "PC REMASTER (OFF = PS3 LOOK)", "spatial fullrange hfcut", nullptr },
     { P_UI,       "NOTIFICATIONS",                "trophytoast trophystyle", nullptr },
     { P_UI,       "MOVIES",                       "cutscene_skip cutscene_skip_all skiphint", nullptr },
     { P_UI,       "OVERLAYS",                     "overlay overlay_pos ovgraph uiscale benchkey", nullptr },
