@@ -113,6 +113,8 @@ Privacy: the server sees your IP address and player name, and may log the lobby 
 | Audio buffer | **Auto** (100 ms; 150 ms under 12 CPU threads), 80, 100, 150, 200 ms | `PORT_AUDIO_BUFFER_MS` | See *Audio*. |
 | Headphone 3D audio (remaster) | **Off**, On | `PORT_SPATIAL_AUDIO=1` | Launcher *Audio › PC remaster*. 7.1 mix through Windows Spatial Sound (Windows Sonic / Dolby Atmos / DTS Headphone:X must be chosen in Windows); falls back to the normal output |
 | Full dynamic range (remaster) | **Off**, On | `PORT_AUDIO_FULL_RANGE=1` | Launcher *Audio › PC remaster*. Fixed -6 dB headroom before the port's peak limiter (the games have no compressor), so loud scenes stop pumping; quieter overall |
+| Soften high sounds (accessibility) | **Off**, Gentle (8 kHz), Strong (5 kHz) | `PORT_AUDIO_HFCUT` | Launcher *Audio › PC remaster*. Accessibility low-pass on the final mix (12 dB per octave above the cutoff) for tinnitus or sensitive hearing; softens hiss, whistles and gunfire crack. At the next start. |
+| Audio fade on focus loss (no launcher row) | **On**, Off | `PORT_AUDIO_FADE=0` | When the game mutes in the background (focus lost, quit prompt), the sound fades out over 150 ms and back in when you return, instead of cutting. `0` = old instant cut. |
 | In the background | **Pause and mute**, Mute only, Keep running | `RSX_FOCUS_PAUSE=0\|1`, `RSX_FOCUS_MUTE=0\|1` | What happens on Alt+Tab or a click on another window. Pausing frees the CPU/GPU, releases the mouse and resumes exactly where you were. |
 
 **Interface & Notifications**

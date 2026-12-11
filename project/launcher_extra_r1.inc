@@ -191,6 +191,9 @@ static void lx_register()
            "big explosions pump. On gives the whole mix 6 dB of headroom first, so loud and quiet parts keep "
            "their original distance and the limiter only catches rare peaks. Sound is quieter overall: turn "
            "Windows or your amplifier up to match.", "PORT_AUDIO_FULL_RANGE", { {"Off", ""}, {"On", "1"} });
+    lx_add(5, "hfcut", "Soften high sounds",
+           "Accessibility, off by default. Softens high sounds (hiss, whistles, glass, gunfire crack) for tinnitus or "
+           "sensitive hearing: everything above the chosen pitch fades out gradually. Applies at the next start.", "PORT_AUDIO_HFCUT", { {"Off", ""}, {"Gentle (8 kHz)", "8000"}, {"Strong (5 kHz)", "5000"} });
     // "GAMEPLAY" options (stubs.cpp)
     lx_add(0, "gamma", "Brightness",
            "Picture gamma on the final image: lower is brighter, higher is darker (1.0 = as the game). SDR only; in HDR "

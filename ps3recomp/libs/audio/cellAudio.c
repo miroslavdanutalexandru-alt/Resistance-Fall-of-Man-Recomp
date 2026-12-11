@@ -28,6 +28,12 @@
 #include "audio_decomb.h"
 #include "audio_chmap.h"
 #include "audio_limit.h"
+#include "audio_post.h"
+/* PC port: the background mute fades (audio_post.h, PORT_AUDIO_FADE, default on); the device is told
+ * "silent" only once the mix has faded out. */
+extern volatile long g_ps3_audio_mute_rt;
+static volatile int s_audio_fade = -1, s_audio_fade_silent = 0;
+static int port_mute_now(void) { return s_audio_fade > 0 ? s_audio_fade_silent : (g_ps3_audio_mute_rt != 0); }
 
 /* PORT_AUDIO_LOG (or R2_RSX_PROF) set and not 0: the periodic audio statistics
  * lines. Off by default. */
@@ -480,7 +486,7 @@ static unsigned __stdcall sp_pump(void* arg)
         const UINT32 n = avail < (LONG64)fc ? (UINT32)avail : fc;
         static int mute = -1;
         if (mute < 0) mute = getenv("PS3_MUTE") ? 1 : 0;
-        const int silent = mute || g_ps3_audio_mute_rt;   /* R1's runtime mute (focus lost, quit prompt) */
+        const int silent = mute || port_mute_now();   /* R1's runtime mute (focus lost, quit prompt) */
         for (int k = 0; k < SP_CH; k++) {
             if (!s_sp_obj[k] && FAILED(s_sp_stream->lpVtbl->ActivateSpatialAudioObject(s_sp_stream, types[k], &s_sp_obj[k])))
                 s_sp_obj[k] = NULL;
@@ -785,7 +791,7 @@ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
         extern volatile long g_ps3_audio_mute_rt;   /* runtime mute (window focus lost, quit prompt) */
         memcpy(buf, stereo_samples, (size_t)num_samples * s_out_ch * sizeof(float));
         s_wasapi_render->lpVtbl->ReleaseBuffer(s_wasapi_render, num_samples,
-                                               (mute || g_ps3_audio_mute_rt) ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
+                                               (mute || port_mute_now()) ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
     }
 }
 
@@ -1373,6 +1379,20 @@ static void audio_mix_one_block(void)
     }
     if (oc > 2) audio_chmap_apply_volume(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES, &s_chmap, g_port_volume_pct / 100.0f, g_port_audio_mono);
     else pcx_audio_apply(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES, g_port_volume_pct / 100.0f, g_port_audio_mono);
+    /* PC remaster: high-frequency cut for tinnitus / sensitive hearing (PORT_AUDIO_HFCUT = cutoff in Hz,
+     * e.g. 8000 or 5000; default off), audio_post.h. */
+    { static int hz = -1; static unsigned hf_oc = 0; static AudioHfCut hf;
+      if (hz < 0) { const char* e = getenv("PORT_AUDIO_HFCUT"); hz = e ? atoi(e) : 0; if (hz < 0) hz = 0;
+                    if (hz) fprintf(stderr, "[audio] high-frequency cut above %d Hz (PORT_AUDIO_HFCUT)%c", hz, 10); }
+      if (hz) { if (hf_oc != oc) { audio_hfcut_init(&hf, (float)hz, 48000.0f); hf_oc = oc; }
+                audio_hfcut_block(&hf, s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES, oc); } }
+    /* PC port: fade the background mute in / out over 150 ms (PORT_AUDIO_FADE=0 = old: cut at the device) */
+    { static float fade_g = 1.0f;
+      if (s_audio_fade < 0) { const char* e = getenv("PORT_AUDIO_FADE"); s_audio_fade = !(e && e[0] == '0' && !e[1]); }
+      if (s_audio_fade) s_audio_fade_silent = audio_fade_block(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES, oc, &fade_g, g_ps3_audio_mute_rt != 0);
+      { static int was = 0, n = 0;
+        if (s_audio_fade_silent != was && n++ < 20) fprintf(stderr, "[audio] background mute: %s%c", s_audio_fade_silent ? "faded out" : "back, fading in", 10);
+        was = s_audio_fade_silent; } }
     /* Clip to [-1.0, 1.0] */
     for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * oc; i++) {
         if (s_mix_buffer[i] > 1.0f) s_mix_buffer[i] = 1.0f;
