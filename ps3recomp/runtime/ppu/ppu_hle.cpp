@@ -333,6 +333,7 @@ extern "C" double rfom_mw_begin(void)
 /* The longest single import / syscall since the last rfom_mw_take_longest, with
  * its guest caller (lr) and first argument (r3 before the call: the object id
  * for most of lv2), so PORT_HITCH_LOG can say WHAT a long wait waited on. */
+extern "C" void ppu_log_host_chain(const char* tag);
 static struct { double ms; uint32_t key, lr, arg; const char* name; } s_rfom_mw_long;
 extern "C" void rfom_mw_end_ex(double t0, uint32_t key, const char* name, uint32_t lr, uint32_t arg)
 {
@@ -343,6 +344,14 @@ extern "C" void rfom_mw_end_ex(double t0, uint32_t key, const char* name, uint32
         rfom_mw_add(key, name, ms);
         if (ms > s_rfom_mw_long.ms) { s_rfom_mw_long.ms = ms; s_rfom_mw_long.key = key; s_rfom_mw_long.name = name;
                                       s_rfom_mw_long.lr = lr; s_rfom_mw_long.arg = arg; }
+        /* PORT_HITCH_CHAIN=<ms> (diagnostic, off by default): a main-thread call this long prints its
+         * guest call chain, to find what a long wait belongs to. */
+        static double chain_ms = -1.0;
+        if (chain_ms < 0.0) { const char* e = getenv("PORT_HITCH_CHAIN"); chain_ms = (e && *e) ? atof(e) : 0.0; }
+        if (chain_ms > 0.0 && ms >= chain_ms) {
+            fprintf(stderr, "[hitch] %.1f ms call 0x%08X (arg 0x%08X, caller 0x%08X):\n", ms, key, arg, lr);
+            ppu_log_host_chain("hitch");
+        }
     }
 }
 extern "C" void rfom_mw_end(double t0, uint32_t key, const char* name) { rfom_mw_end_ex(t0, key, name, 0, 0); }

@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>   /* SRWLOCK / CONDITION_VARIABLE: RFOM_MOVIE_TEX_WAIT */
 #include "vdec_ffmpeg.h"
 #include "../guest_struct.h"   /* GUEST_EA, vm_read/vm_write: guest EA -> host */
 #include "ps3emu/guest_call.h" /* g_ps3_guest_caller -- cbFunc is a GUEST OPD */
@@ -115,6 +117,95 @@ void cellVdec_movie_stats(unsigned* taken, unsigned* skipped, unsigned* dec_max_
     *skipped = s_vdec_st_skipped; s_vdec_st_skipped = 0;
     *dec_max_us = s_vdec_st_dec_us; s_vdec_st_dec_us = 0;
     *out_max_us = s_vdec_st_out_us; s_vdec_st_out_us = 0;
+}
+/* RFOM_MOVIE_TRACE=1 (diagnostic): "[mtr]" lines for every picture the title takes and every movie
+ * present (rsx_d3d12_backend.c), on one microsecond clock -- shows pictures taken in bursts or skipped
+ * against the presents. */
+static volatile unsigned s_vdec_tr_seq, s_vdec_tr_dst;
+static volatile unsigned long long s_vdec_tr_pts;
+int cellVdec_movie_trace(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RFOM_MOVIE_TRACE"); on = (e && *e && atoi(e) != 0); }
+    return on;
+}
+void cellVdec_trace_present(const char* what)
+{
+    fprintf(stderr, "[mtr] %s t=%llu seq=%u pts=%llu dst=0x%08X%c", what, vdec_us_now(), s_vdec_tr_seq,
+            s_vdec_tr_pts, s_vdec_tr_dst, 10);
+}
+/* the last pictures' buffers and the picture now held in each, for cellVdec_trace_tex */
+static volatile unsigned s_vdec_tr_buf[8], s_vdec_tr_bufseq[8];
+static volatile unsigned s_last_drawn;   /* newest picture a movie draw has read (cellVdec_movie_tex_wait) */
+static SRWLOCK s_vdec_tw_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE s_vdec_tw_cv = CONDITION_VARIABLE_INIT;
+static void vdec_tr_note(unsigned dst, unsigned seq)
+{
+    AcquireSRWLockExclusive(&s_vdec_tw_lock);
+    int i, done = 0;
+    for (i = 0; i < 8 && !done; i++) if (s_vdec_tr_buf[i] == dst) { s_vdec_tr_bufseq[i] = seq; done = 1; }
+    for (i = 0; i < 8 && !done; i++) if (!s_vdec_tr_buf[i]) { s_vdec_tr_buf[i] = dst; s_vdec_tr_bufseq[i] = seq; done = 1; }
+    if (!done) { memset((void*)s_vdec_tr_buf, 0, sizeof s_vdec_tr_buf); s_vdec_tr_buf[0] = dst; s_vdec_tr_bufseq[0] = seq; }
+    ReleaseSRWLockExclusive(&s_vdec_tw_lock);
+    WakeAllConditionVariable(&s_vdec_tw_cv);
+}
+static void vdec_tr_reset(void)
+{
+    AcquireSRWLockExclusive(&s_vdec_tw_lock);
+    memset((void*)s_vdec_tr_buf, 0, sizeof s_vdec_tr_buf);
+    s_last_drawn = 0;
+    ReleaseSRWLockExclusive(&s_vdec_tw_lock);
+    WakeAllConditionVariable(&s_vdec_tw_cv);
+}
+/* RFOM_MOVIE_TEX_WAIT (default on, 0 = off): Resistance takes each movie picture into a ring of 3 buffers
+ * on its player thread while the main thread draws the previous one; now and then the take slips a frame
+ * and the main thread already draws the buffer it is about to fill. On a PS3 the RSX runs about a frame
+ * behind the CPU, so the copy still lands first; the port's renderer reads at once and showed the picture
+ * from 3 frames back (the movie jerked back 2 and on 4 frames). A movie draw that reads a picture buffer
+ * holding a picture 2+ older than the newest one taken waits (at most 50 ms) for that buffer's copy.
+ * Called from the renderer's texture upload (rsx_d3d12_backend.c); returns the ms waited. */
+double cellVdec_movie_tex_wait(unsigned off)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RFOM_MOVIE_TEX_WAIT"); on = !(e && *e && atoi(e) == 0); }
+    if (!on || !s_vdec_tr_buf[0] || !cellVdec_movie_active(250)) return 0.0;
+    double waited = 0.0;
+    AcquireSRWLockShared(&s_vdec_tw_lock);
+    for (int i = 0; i < 8; i++) {
+        if (s_vdec_tr_buf[i] != off) continue;
+        const unsigned held = s_vdec_tr_bufseq[i];
+        if (held >= s_last_drawn) { s_last_drawn = held; break; }   /* the same picture or a newer one: as intended */
+        const unsigned long long t0 = vdec_us_now();
+        for (;;) {
+            const unsigned long long el = vdec_us_now() - t0;
+            if (el >= 50000ull || s_vdec_tr_buf[i] != off || s_vdec_tr_bufseq[i] != held) break;
+            SleepConditionVariableSRW(&s_vdec_tw_cv, &s_vdec_tw_lock, (DWORD)((50000ull - el) / 1000ull) + 1,
+                                      CONDITION_VARIABLE_LOCKMODE_SHARED);
+        }
+        waited = (double)(vdec_us_now() - t0) / 1000.0;
+        if (s_vdec_tr_buf[i] == off && s_vdec_tr_bufseq[i] > s_last_drawn) s_last_drawn = s_vdec_tr_bufseq[i];
+        break;
+    }
+    ReleaseSRWLockShared(&s_vdec_tw_lock);
+    if (waited > 0.0) {
+        static unsigned n = 0;
+        if (n < 16 || cellVdec_movie_trace()) { n++;
+            fprintf(stderr, "[cellVdec] movie draw waited %.1f ms for its picture (buffer 0x%08X; RFOM_MOVIE_TEX_WAIT=0 = off)%c",
+                    waited, off, 10); }
+    }
+    return waited;
+}
+/* RSX texture upload at guest offset off: which picture a movie draw reads (matched to a picture buffer) */
+void cellVdec_trace_tex(unsigned off)
+{
+    for (int i = 0; i < 8; i++) {
+        const unsigned b = s_vdec_tr_buf[i];
+        if (b && (off == b || (off & 0x0FFFFFFFu) == (b & 0x0FFFFFFFu)))
+        { fprintf(stderr, "[mtr] tex t=%llu off=0x%08X seq=%u%c", vdec_us_now(), off, s_vdec_tr_bufseq[i], 10); return; }
+    }
+    static unsigned seen[48]; static int n = 0;
+    for (int i = 0; i < n; i++) if (seen[i] == off) return;
+    if (n < 48) { seen[n++] = off; fprintf(stderr, "[mtr] tex-other off=0x%08X%c", off, 10); }
 }
 
 /* Deliver a vdec message to the guest callback (handle, msgType, msgData,
@@ -304,6 +395,7 @@ s32 cellVdecStartSeq(CellVdecHandle handle)
     if (handle >= MAX_VDEC || !s_vdec[handle].in_use)
         return (s32)CELL_VDEC_ERROR_ARG;
 
+    vdec_tr_reset();   /* a new movie: forget the last one's picture buffers */
     s_vdec[handle].seqStarted = 1;
     s_vdec_endseq_ms = 0;
     s_vdec_seq_au_ms[handle] = 0;
@@ -620,7 +712,14 @@ static s32 vdec_take_picture(VdecSlot* v, u32 dst, u32 type, u32 matrix, u8 alph
                            type, matrix, alpha);
         vdec_st_max(&s_vdec_st_out_us, t0);
         s_vdec_st_taken++;
-    } else s_vdec_st_skipped++;
+        s_vdec_tr_seq++; s_vdec_tr_dst = dst; s_vdec_tr_pts = q->item.pts;
+        if (cellVdec_movie_trace())
+            fprintf(stderr, "[mtr] take t=%llu seq=%u pts=%llu dst=0x%08X q=%u%c", t0, s_vdec_tr_seq,
+                    (unsigned long long)q->item.pts, dst, v->qCount, 10);
+        vdec_tr_note(dst, s_vdec_tr_seq);
+    } else { s_vdec_st_skipped++;
+        if (cellVdec_movie_trace())
+            fprintf(stderr, "[mtr] skip t=%llu pts=%llu%c", vdec_us_now(), (unsigned long long)q->item.pts, 10); }
     free(q->yuv);
     q->yuv = NULL;
     return CELL_OK;

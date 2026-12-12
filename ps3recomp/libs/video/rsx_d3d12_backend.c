@@ -2949,6 +2949,10 @@ static double s_lfcw_late_sum, s_lfcw_late_max, s_lfcw_gap_min, s_lfcw_gap_max; 
 static const char* s_lfcw_why;         /* why the last unrepeated frame was not repeated */
 /* cellVdec.c: pictures the title took / skipped, slowest decode / copy-out (us), since the last call */
 void cellVdec_movie_stats(unsigned* taken, unsigned* skipped, unsigned* dec_max_us, unsigned* out_max_us);
+int cellVdec_movie_trace(void);
+void cellVdec_trace_tex(unsigned off);
+double cellVdec_movie_tex_wait(unsigned off);
+void cellVdec_trace_present(const char* what);
 static int s_f3_on;   /* rsx_fsr3fg.inc (included further down): FSR 3 FG generated a frame at the last present */
 static void present_draw_frame(ID3D12GraphicsCommandList* cl, UINT bi, u32 fi, D3D12_CPU_DESCRIPTOR_HANDLE* rtv,
                                D3D12_VIEWPORT* vp, float* k);
@@ -3161,6 +3165,54 @@ static void movie_lfc_fire(void)
     if (--s_lfc_left > 0) movie_lfc_arm();
 }
 
+/* RFOM_MOVIE_PACE (default on, 0 = off): the game hands movie frames over 28-39 ms apart (its own clock
+ * and thread wake-ups), and presenting each one on arrival showed that jitter on a VRR screen as judder.
+ * On the VRR movie path (LFC active) a frame that comes early waits on the render thread until its slot,
+ * the last movie present + the movie's average period (at most 40% of a period; due repeats of the
+ * previous frame still go out meanwhile). A late frame goes out at once and the slots follow it, so the
+ * grid settles on the latest phase and later frames come early enough to be evened out. */
+static LONGLONG s_mpace_arr_prev;
+static double s_mpace_gap_sum; static unsigned s_mpace_gap_n;
+static double s_lfcw_hold_sum, s_lfcw_hold_max; static unsigned s_lfcw_hold_n;
+static void movie_pace_hold(int vs)
+{
+    static int env = -1;
+    if (env < 0) { const char* e = getenv("RFOM_MOVIE_PACE"); env = (e && *e) ? (atoi(e) != 0) : 1; }
+    if (!env || vs != 0 || !s_lfc_active || !s_lfc_prev || !s_lfc_qf || GetCurrentThreadId() != s_lfc_rt_tid) return;
+    if (cellGcm_get_flip_mode() != 2 || !cellVdec_movie_active(500) || s_fg_on || s_f3_on) return;
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    if (s_mpace_arr_prev) {
+        const double g = (double)(now.QuadPart - s_mpace_arr_prev) * 1e6 / (double)s_lfc_qf;
+        if (g >= 12000.0 && g <= 100000.0) { s_mpace_gap_sum += g; s_mpace_gap_n++; }
+    }
+    s_mpace_arr_prev = now.QuadPart;
+    const double per_us = s_mpace_gap_n >= 8 ? s_mpace_gap_sum / s_mpace_gap_n : RFOM_MOVIE_FRAME_US;
+    double hold = ((double)s_lfc_prev + per_us * 0.999 * (double)s_lfc_qf / 1e6 - (double)now.QuadPart);   /* QPC ticks */
+    if (!(hold > 0.0)) return;
+    const double cap = per_us * 0.4 * (double)s_lfc_qf / 1e6;
+    if (hold > cap) hold = cap;
+    const LONGLONG until = now.QuadPart + (LONGLONG)hold;
+    static HANDLE tmr;
+    if (!tmr) { tmr = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                if (!tmr) tmr = CreateWaitableTimerW(NULL, FALSE, NULL);
+                if (!tmr) { env = 0; return; } }
+    for (;;) {
+        LARGE_INTEGER t; QueryPerformanceCounter(&t);
+        const LONGLONG left = until - t.QuadPart;
+        if (left <= 0) break;
+        if (left * 10000 < s_lfc_qf * 3) { YieldProcessor(); continue; }   /* last 0.3 ms: spin */
+        LARGE_INTEGER due; due.QuadPart = -(LONGLONG)((double)(left - s_lfc_qf / 2000) * 1e7 / (double)s_lfc_qf) - 1;
+        if (!SetWaitableTimer(tmr, &due, 0, NULL, NULL, FALSE)) break;
+        if (s_lfc_left > 0 && s_lfc_timer) {
+            HANDLE h[2] = { tmr, s_lfc_timer };
+            if (WaitForMultipleObjects(2, h, FALSE, 50) == WAIT_OBJECT_0 + 1) movie_lfc_fire();
+        } else WaitForSingleObject(tmr, 50);
+    }
+    const double ms = hold * 1000.0 / (double)s_lfc_qf;
+    s_lfcw_hold_sum += ms; s_lfcw_hold_n++;
+    if (ms > s_lfcw_hold_max) s_lfcw_hold_max = ms;
+}
+
 /* rt_main: wait for the next batch; meanwhile fire this movie frame's repeats when due. */
 static void movie_lfc_wait(HANDLE go)
 {
@@ -3354,6 +3406,7 @@ static void present_blit(int vs)
 {
     const u32 fi = s_d3d.frame_index;
     const double _gw0 = gpt_on() ? gpt_now_ms() : 0.0;
+    movie_pace_hold(vs);  /* RFOM_MOVIE_PACE: an early movie frame waits for its slot */
     movie_lfc_cancel();   /* a real present: the previous frame's repeats are over */
     /* Resistance port: movies run in flip mode 2 (the game asks for VSYNC
      * flips) at 30 fps. Movies only; gameplay is unchanged.
@@ -3543,6 +3596,7 @@ static void present_blit(int vs)
       pds_note_presents(fg_out_mult());   /* VRR detection: frames this present shows */
       if (s_pace_pll && !movie) pds_note_phase();
       RFX_MARK(RFX_PRESENT_END);
+      if (movie && cellVdec_movie_trace()) cellVdec_trace_present("present");
       movie_lfc_after_present(movie, vs, fi, tq.QuadPart); }
     s_vbb_index = (s_vbb_index + 1) % FRAME_COUNT;
 }
@@ -9333,6 +9387,8 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
 static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 tpitch)
 {
     const uint64_t ft0 = rft0();
+    if (cellVdec_movie_trace()) cellVdec_trace_tex(off);
+    cellVdec_movie_tex_wait(off);   /* RFOM_MOVIE_TEX_WAIT: a movie picture copied a frame late */
     const int r = vp_upload_tex_slot_impl(off, w, h, fmt, cube, mips, tpitch);
     rft(19, off, (w << 16) | (h & 0xFFFFu), ft0);
     return r;
@@ -10703,9 +10759,28 @@ static void fp_consts_memo(const u8* vm, u32 foff, float* out)
  * draws are converted synchronously). For a draw that can be HUD (display buffer, depth write off) of at most 12
  * vertices, runs its vertex program over them and keeps the ndc x extent; the replay loop uses it while it is the
  * same draw (a later batch joined to the record changes vertex_count and the extent is dropped). */
+/* vp_vb is write-combined upload memory: ordinary loads from it are uncached (~25% of the FIFO thread in York
+ * when every small draw was read back this way). MOVNTDQA fetches a whole line per fill buffer instead. */
+#if defined(__clang__) && (defined(_M_X64) || defined(__x86_64__))
+#include <smmintrin.h>
+__attribute__((target("sse4.1")))
+static void hud_wc_read16(void* dst, const void* src)
+{
+    if ((uintptr_t)src & 15u) { memcpy(dst, src, 16); return; }
+    _mm_storeu_si128((__m128i*)dst, _mm_stream_load_si128((__m128i*)(uintptr_t)src));
+}
+#else
+static void hud_wc_read16(void* dst, const void* src) { memcpy(dst, src, 16); }
+#endif
+
 static void hud_bbox_record(D3D12DrawRecord* dr, int vs_idx, const rsx_state* st, const float* epi)
 {
     dr->hb_n = 0;
+    /* The extent is only used while the present is wider than 16:9 (s_hud169_m > 1.01, replay loop); on a
+     * 16:9 screen it was computed for every small draw and never read. RFOM_HUD_EDGES_ALWAYS=1 = old. */
+    { static int always = -1;
+      if (always < 0) { const char* e = getenv("RFOM_HUD_EDGES_ALWAYS"); always = e && *e == '1'; }
+      if (!always && !(*(volatile float*)&s_hud169_m > 1.01f)) return; }
     if (!hud_edges_on() || !s_d3d.vp_vb_mapped || !dr->is_vp || dr->gf || dr->ib_count || dr->rt_off || dr->rt_mrt[0]) return;
     if (!dr->vertex_count || dr->vertex_count > 12u || !(dr->cull & 0x100u) || (dr->cull & 0x400u)) return;
     if (vs_idx < 0 || vs_idx >= s_d3d.vp_vs_n) return;
@@ -10717,7 +10792,7 @@ static void hud_bbox_record(D3D12DrawRecord* dr, int vs_idx, const rsx_state* st
         float v[16][4], o[4];
         vpcpu_attr_default(v);
         for (int i = 0; i < 16; i++)
-            if ((ve->inmask >> i) & 1u) memcpy(v[i], vb + (size_t)k * 256u + (size_t)i * 16u, 16);
+            if ((ve->inmask >> i) & 1u) hud_wc_read16(v[i], vb + (size_t)k * 256u + (size_t)i * 16u);
         if (!vpcpu_run(ve->ucode, ve->ucode_n, &st->vertex_constants[0][0], (const float (*)[4])v, o)) return;
         const float w = o[3];
         if (!(w > 1e-6f)) return;   /* behind the eye: not a flat screen-space draw */
