@@ -515,15 +515,36 @@ static u16 pad_aim_hold(int src, u16 btns, int reset)
     if (!s_pad_aim_hold) return btns;
     if (old < 0) { const char* e = getenv("PAD_AIM_HOLD_OLD"); old = (e && *e && *e != '0') ? 1 : 0;
                    printf("[controls] zoom hold: %s\n", old ? "old one-shot click (PAD_AIM_HOLD_OLD)" : "frame-timed, checked"); }
+    /* PAD_AIM_TEST="<press ms>:<release ms>,..." (diagnostics): once logs\aimtest.now exists, the keyboard's
+     * zoom button follows that schedule, and every game frame is logged ([aimtest]) until it ends. */
+    static int tst = -1, tn = 0; static unsigned tsch[64][2]; static ULONGLONG tt0 = 0, tchk = 0; static unsigned long tlf = ~0ul;
+    if (tst < 0) { const char* e = getenv("PAD_AIM_TEST"); tst = 0;
+                   for (const char* p = e; p && *p && tn < 64; ) { char* q; unsigned a = (unsigned)strtoul(p, &q, 10); if (*q != ':') break;
+                       unsigned b = (unsigned)strtoul(q + 1, &q, 10); tsch[tn][0] = a; tsch[tn][1] = b; tn++; p = *q == ',' ? q + 1 : q; }
+                   if (tn) { tst = 1; printf("[aimtest] %d press/release step(s); waiting for logs\\aimtest.now\n", tn); } }
+    int tlog = 0;
+    if (tst == 1 && src == 0) { const ULONGLONG n = GetTickCount64();
+        if (n - tchk >= 250) { tchk = n; if (GetFileAttributesA("logs\\aimtest.now") != INVALID_FILE_ATTRIBUTES) { tst = 2; tt0 = n; printf("[aimtest] start\n"); } } }
+    if (tst == 2 && src == 0) {
+        ULONGLONG el = GetTickCount64() - tt0; int i = 0, dn = 0;
+        for (; i < tn; i++) { const ULONGLONG per = tsch[i][0] + tsch[i][1]; if (el < per) { dn = el < tsch[i][0]; break; } el -= per; }
+        if (i >= tn) { tst = 3; printf("[aimtest] done\n"); }
+        else { btns = (u16)(dn ? (btns | CELL_PAD_CTRL_R3) : (btns & ~CELL_PAD_CTRL_R3)); if (g_rfom_play_frames != tlf) { tlf = g_rfom_play_frames; tlog = 1; } }
+        reset = 0;
+    }
     if (!old) {
         static PcxAimHold st[2];
         static int said = 0;
         const int was = st[src].tries;
+        const int tin = (btns & CELL_PAD_CTRL_R3) != 0;
         if (src == 1 && g_rfom_input_kbm) reset = 1;   /* the keyboard drives port 0: its own state clicks */
         if (!reset && rfom_zoom_hold_blocked()) reset = 1;
         if (pcx_aim_hold(&st[src], (btns & CELL_PAD_CTRL_R3) != 0, rfom_is_zoomed(), g_rfom_view_fov,
                          GetTickCount64(), g_rfom_play_frames, reset)) btns |= CELL_PAD_CTRL_R3;
         else btns &= (u16)~CELL_PAD_CTRL_R3;
+        if (tlog) printf("[aimtest] t=%llu f=%lu in=%d out=%d zoomed=%d fov=%.2f reset=%d tries=%d\n",
+                         GetTickCount64() - tt0, g_rfom_play_frames, tin, (btns & CELL_PAD_CTRL_R3) != 0, rfom_is_zoomed(),
+                         (double)g_rfom_view_fov, reset, st[src].tries);
         if (st[src].tries != was && st[src].tries > 1 && said < 40) {
             said++;
             printf("[controls] zoom hold: still zoomed (FOV %.1f), R3 clicked again (%d)\n", (double)g_rfom_view_fov, st[src].tries);

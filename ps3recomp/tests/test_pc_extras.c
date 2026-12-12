@@ -41,6 +41,32 @@ static int aim_sim(unsigned frame_ms, unsigned hold_ms, int ignore, unsigned rez
     return zoom;
 }
 
+/* The same game; the player holds 600 ms, lets go for gap_ms and holds again for 800 ms (issue #37: a quick
+ * re-press reached the game as the toggle that ends the zoom). Returns whether it is zoomed at the end of the
+ * second hold; *after = zoomed 1 s after letting go again. */
+static int aim_repress(unsigned frame_ms, unsigned gap_ms, int* after)
+{
+    PcxAimHold a; unsigned long long t; unsigned long frames = 0;
+    int zoom = 0, last_read = 0, out = 0, during = 0;
+    const unsigned r2 = 700 + gap_ms, e2 = r2 + 800;
+    double fov = 82.0;
+    memset(&a, 0, sizeof a);
+    for (t = 0; t < e2 + 1000; t++) {
+        const int held = (t >= 100 && t < 700) || (t >= r2 && t < e2);
+        if (t % 4 == 0) out = pcx_aim_hold(&a, held, fov < 81.5, fov, t, frames, 0);
+        if (t % frame_ms == 0) {
+            frames++;
+            if (out && !last_read) zoom = !zoom;
+            last_read = out;
+            fov += ((zoom ? 65.0 : 82.0) - fov) * 0.3;
+            if (fov > 81.95) fov = 82.0;
+        }
+        if (t == e2 - 1) during = zoom;
+    }
+    *after = zoom;
+    return during;
+}
+
 int main(void)
 {
     /* 1 */
@@ -140,6 +166,10 @@ int main(void)
       CHECK(aim_sim(33, 600, 0, 1500, &clicks) == 0 && clicks == 2);        /* zoomed again by itself */
       CHECK(aim_sim(33, 600, 0, 3500, &clicks) == 0 && clicks == 2);        /* long after the release too */
       CHECK(aim_sim(33, 600, PCX_AIM_TRIES, 0, &clicks) == 0 && clicks == PCX_AIM_TRIES + 1);   /* keeps trying */
+      for (k = 0; k < (int)(sizeof fms / sizeof fms[0]); k++)
+      for (j = 4; j <= 400; j += 12) {   /* let go and press again quickly: zoomed while held, out after */
+          int after; CHECK(aim_repress(fms[k], (unsigned)j, &after) == 1 && after == 0);
+      }
     }
     { /* zoom hold: let go while the game zooms out on its own (sprint): no click; a menu sends none */
       PcxAimHold a; unsigned long long t; unsigned long f = 0; double fov = 65.0; int o = 0;

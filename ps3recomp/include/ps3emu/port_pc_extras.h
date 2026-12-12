@@ -200,22 +200,29 @@ typedef struct {
     int tries;                /* clicks since the game was last seen not zoomed (or the button let go) */
     unsigned long long t0;
     unsigned long f0;
+    unsigned long fs;         /* frame the press was hidden at */
     double fov0;              /* FOV at t0 (or the last time it was not zoomed) */
 } PcxAimHold;
 static inline int pcx_aim_hold(PcxAimHold* a, int pressed, int zoomed, double fov, unsigned long long now_ms,
                                unsigned long frames, int reset)
 {
-    const int released = !pressed && a->prev;
+    const int released = !pressed && a->prev, edge = pressed && !a->prev;
     a->prev = pressed;
     if (a->pulse && (pressed || reset ||
                      (now_ms - a->t0 >= PCX_AIM_PULSE_MS && frames - a->f0 >= PCX_AIM_FRAMES))) {
-        if (pressed && !reset && frames == a->f0) a->swallow = 1;   /* the game hasn't read the click */
+        if (pressed && !reset && frames == a->f0) { a->swallow = 1; a->fs = frames; }   /* the game hasn't read the click */
         else a->gap = 1;
         a->pulse = 0; a->t0 = now_ms; a->f0 = frames; a->fov0 = fov;
     }
     if (a->gap && (reset || now_ms - a->t0 >= PCX_AIM_MASK_MAX_MS ||
                    (now_ms - a->t0 >= PCX_AIM_GAP_MS && frames - a->f0 >= PCX_AIM_FRAMES))) a->gap = 0;
     if (pressed) {
+        /* Issue #37: pressed again before the click that ends the zoom (or after one the game ignored) while the
+         * game is still zoomed: the press itself would toggle the zoom off while held. Hidden instead; shown
+         * once the game has left the zoom by itself (it zooms again then). */
+        if (edge && !reset && !a->gap && !a->swallow && zoomed && (!a->tries || frames - a->f0 >= PCX_AIM_FRAMES)) {
+            a->swallow = 1; a->fs = frames; }
+        else if (a->swallow && !reset && !zoomed && frames - a->fs >= 2) a->swallow = 0;
         a->tries = 0;
         if (reset) a->swallow = 0;
         return !a->swallow && !a->gap;
