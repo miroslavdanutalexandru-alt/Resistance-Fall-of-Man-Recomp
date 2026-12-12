@@ -1128,23 +1128,46 @@ SPU__X8_SLOW int spu__xf_acc_init(void) {
     g_spu_xf_accurate = (e && e[0] == '0') ? 0 : 1;
     return g_spu_xf_accurate;
 }
+/* A vector needs a second look only if an operand is in the extended range (exponent 255) or a
+ * result lane is +-FLT_MAX (where an overflow lands under RZ). An operand that is exactly FLT_MAX
+ * is an ordinary single on both machines: games use it as a "far away" sentinel, and counting it
+ * as rare sent ~14% of every SPU thread's time (York, R1 #53) through the per-lane exact path. */
 SPU__X8_INLINE int spu__xf_rare(u128 a, u128 b, u128 c, u128 r) {
     const __m128i sm = _mm_set1_epi32(0x7FFFFFFF);
     const __m128i m = _mm_max_epu32(_mm_max_epu32(_mm_and_si128(spu__x8_ld(a), sm), _mm_and_si128(spu__x8_ld(b), sm)),
-                                    _mm_max_epu32(_mm_and_si128(spu__x8_ld(c), sm), _mm_and_si128(spu__x8_ld(r), sm)));
-    const __m128i bad = _mm_cmpgt_epi32(m, _mm_set1_epi32(0x7F7FFFFE));
+                                    _mm_and_si128(spu__x8_ld(c), sm));
+    const __m128i bad = _mm_or_si128(_mm_cmpgt_epi32(m, _mm_set1_epi32(0x7F7FFFFF)),
+                                     _mm_cmpgt_epi32(_mm_and_si128(spu__x8_ld(r), sm), _mm_set1_epi32(0x7F7FFFFE)));
     return __builtin_expect(!_mm_testz_si128(bad, bad), 0);
 }
+/* Lane l of the fast result is already the SPU's: no extended-range operand, and the result is
+ * below FLT_MAX or the exact value (computed in double: the product is exact, the one rounding of
+ * the add is monotonic and 2^128 is a double) stays below 2^128, so the SPU truncates it to the
+ * same single as x86 under RZ. Anything else takes the exact integer form. */
+static inline __attribute__((always_inline)) int spu__xf_ext(uint32_t x) { return (x & 0x7FFFFFFFu) > 0x7F7FFFFFu; }
+static inline __attribute__((always_inline)) int spu__xf_keep(uint32_t r, double d) {
+    const uint32_t m = r & 0x7FFFFFFFu;
+    return m < 0x7F7FFFFFu || (m == 0x7F7FFFFFu && __builtin_fabs(d) < 0x1p128);
+}
+static inline __attribute__((always_inline)) double spu__xf_d(uint32_t x) { float f; memcpy(&f, &x, 4); return (double)f; }
 SPU__X8_SLOW u128 spu__xf_fix2(u128 a, u128 b, u128 r, int op) {
     if (!(g_spu_xf_accurate > 0 || (g_spu_xf_accurate < 0 && spu__xf_acc_init()))) return r;
-    for (int l = 0; l < 4; l++)
-        r._u32[l] = op == 2 ? spu__fm_lane(a._u32[l], b._u32[l])
-                            : spu__fa_lane(a._u32[l], b._u32[l] ^ (op ? 0x80000000u : 0u));
+    for (int l = 0; l < 4; l++) {
+        const uint32_t x = a._u32[l], y = b._u32[l] ^ (op == 1 ? 0x80000000u : 0u);
+        if (!spu__xf_ext(x) && !spu__xf_ext(y) &&
+            spu__xf_keep(r._u32[l], op == 2 ? spu__xf_d(x) * spu__xf_d(y) : spu__xf_d(x) + spu__xf_d(y))) continue;
+        r._u32[l] = op == 2 ? spu__fm_lane(x, y) : spu__fa_lane(x, y);
+    }
     return r;
 }
 SPU__X8_SLOW u128 spu__xf_fix3(u128 a, u128 b, u128 c, u128 r, uint32_t negp, uint32_t negc) {
     if (!(g_spu_xf_accurate > 0 || (g_spu_xf_accurate < 0 && spu__xf_acc_init()))) return r;
-    for (int l = 0; l < 4; l++) r._u32[l] = spu__fma_lane(a._u32[l], b._u32[l], c._u32[l], negp, negc);
+    for (int l = 0; l < 4; l++) {
+        const uint32_t x = a._u32[l], y = b._u32[l], z = c._u32[l];
+        if (!spu__xf_ext(x) && !spu__xf_ext(y) && !spu__xf_ext(z) &&
+            spu__xf_keep(r._u32[l], spu__xf_d(x ^ negp) * spu__xf_d(y) + spu__xf_d(z ^ negc))) continue;
+        r._u32[l] = spu__fma_lane(x, y, z, negp, negc);
+    }
     return r;
 }
 #define SPU__XF_ACC2(r, a, b, op) do { if (spu__xf_rare(a, b, b, r)) r = spu__xf_fix2(a, b, r, op); } while (0)
