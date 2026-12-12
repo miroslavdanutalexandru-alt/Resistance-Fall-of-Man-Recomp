@@ -195,6 +195,19 @@ __declspec(dllexport) int rfom_dlssg_init(ID3D12Device* dev, const wchar_t* dir,
     if (g_init) return 1;
     if (!dev) return 0;
     g_dir = dir ? dir : L".";
+    // RFOM_FG_SL_DEV=<folder> (diagnostics only): NVIDIA's development Streamline / DLSS-G DLLs from that folder
+    // (unsigned, so the signature check is skipped), verbose Streamline + NGX logs in <folder>\log, and the dev
+    // DLSS-G debug views (ctrl+shift+v: input / motion-vector / camera-matrix / UI tests). Never in a release setup.
+    std::wstring dev_log;
+    const char* sldev = getenv("RFOM_FG_SL_DEV");
+    if (sldev && *sldev) {
+        wchar_t w[MAX_PATH]; MultiByteToWideChar(CP_ACP, 0, sldev, -1, w, MAX_PATH);
+        wchar_t full[MAX_PATH]; GetFullPathNameW(w, MAX_PATH, full, nullptr);
+        g_dir = full;
+        dev_log = g_dir + L"\\log";
+        CreateDirectoryW(dev_log.c_str(), nullptr);
+        Log("RFOM_FG_SL_DEV: development Streamline / DLSS-G from %ls (unsigned, diagnostics only), logs in %ls", g_dir.c_str(), dev_log.c_str());
+    }
     const std::wstring interposer = g_dir + L"\\sl.interposer.dll";
     if (GetFileAttributesW(interposer.c_str()) == INVALID_FILE_ATTRIBUTES) { Log("sl.interposer.dll not found"); return 0; }
     static const wchar_t* const kSigned[] = { L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss_g.dll", L"sl.reflex.dll",
@@ -203,7 +216,7 @@ __declspec(dllexport) int rfom_dlssg_init(ID3D12Device* dev, const wchar_t* dir,
         const std::wstring p = g_dir + L"\\" + f;
         if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) { Log("%ls not found", f); return 0; }
         const bool ngx = wcsncmp(f, L"nvngx_", 6) == 0;
-        if (!(ngx ? SignedByNvidiaAuthenticode(p.c_str()) : sl::security::verifyEmbeddedSignature(p.c_str()))) {
+        if (dev_log.empty() && !(ngx ? SignedByNvidiaAuthenticode(p.c_str()) : sl::security::verifyEmbeddedSignature(p.c_str()))) {
             Log("%ls is not signed by NVIDIA -- refusing to load it", f); return 0; }
     }
     g_mod = LoadLibraryW(interposer.c_str());
@@ -223,6 +236,7 @@ __declspec(dllexport) int rfom_dlssg_init(ID3D12Device* dev, const wchar_t* dir,
     pref.pathsToPlugins = paths;
     pref.numPathsToPlugins = 1;
     pref.logMessageCallback = SlLog;
+    if (!dev_log.empty()) { pref.logLevel = sl::LogLevel::eVerbose; pref.pathToLogsAndData = dev_log.c_str(); }
     // no eAllowOTA / eLoadDownloadedPlugins: only the shipped, signature-checked plugins are used
     pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking |
                  sl::PreferenceFlags::eUseFrameBasedResourceTagging;

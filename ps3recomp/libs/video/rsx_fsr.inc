@@ -1794,7 +1794,7 @@ static D3D12_RESOURCE_STATES s_fsr_mv_st, s_fsr_z_st, s_fsr_out_st;
 static ID3D12Resource *s_fsr_rx; static D3D12_RESOURCE_STATES s_fsr_rx_st;
 static float fsr_rx_val(void) { static float v = -1.0f; if (v < 0.0f) { const char* e = getenv("RSX_FSR_REACTIVE"); v = e ? (float)atof(e) : 0.6f; if (v < 0.0f) v = 0.0f; if (v > 1.0f) v = 1.0f; } return v; }
 static ID3D12DescriptorHeap* s_fsr_rtv_heap;
-static ID3D12RootSignature* s_mv_rs; static ID3DBlob* s_mv_ps; static ID3DBlob* s_rx_ps; static int s_mv_init_fail;
+static ID3D12RootSignature* s_mv_rs; static ID3DBlob* s_mv_ps; static ID3DBlob* s_rx_ps; static ID3DBlob* s_mvc_ps; static int s_mv_init_fail;
 static int s_fsr_slot = -1;          /* off_rt slot of the frame's jittered scene */
 static u32 s_fsr_frame_r;            /* record frame number of the scene being built */
 static int s_fsr_mv_started, s_fsr_done;
@@ -2455,7 +2455,17 @@ static const char s_mv_ps_hlsl[] =
 "struct MVT { float2 mv:SV_Target0; float z:SV_Target1; float rx:SV_Target2; };\n"
 "cbuffer MVK : register(b4) { float4 mv_k; };\n"   /* w -1: unmatched (-1 - depth), -2: ambiguous match (-3 - depth) for the fill; negative keeps the precision */
 "#ifndef RXV\n#define RXV 0.0\n#endif\n"
+"#ifdef MVCUT\n"   /* cut-out draws: the scene's depth (D24 in the low bits, a copy) and its row pitch in texels */
+"ByteAddressBuffer mvc_z : register(t31);\n"
+"cbuffer MVC : register(b5) { uint mvc_pitch; float mvc_tol; };\n"
+"#endif\n"
 "MVT main(MVOut i) {\n"
+"#ifdef MVCUT\n"   /* a hole of the card: the scene there is behind the card's own depth -- not this draw's pixel */
+"    { const float s = max(abs(ddx(i.pos.z)), abs(ddy(i.pos.z)));\n"
+"      const uint2 q = uint2(i.pos.xy);\n"
+"      const float sz = (float)(mvc_z.Load((q.y * mvc_pitch + q.x) * 4u) & 0xFFFFFFu) * (1.0 / 16777215.0);\n"
+"      if (sz - i.pos.z > mvc_tol + 4.0 * s) discard; }\n"
+"#endif\n"
 "    MVT o; o.rx = RXV; o.z = i.prv.z > 1e29 ? i.cur.z : i.prv.z < -0.5 ? (mv_k.w < -1.5 ? -3.0 : -1.0) - saturate(i.pos.z) : i.pos.z;\n"
 "    if (abs(i.prv.w) < 1e-6 || abs(i.cur.w) < 1e-6) { o.mv = float2(0, 0); return o; }\n"
 "    float2 c = i.cur.xy / i.cur.w, p = i.prv.xy / i.prv.w;\n"
@@ -2467,14 +2477,17 @@ static int mv_init(void)
 {
     if (s_mv_rs && s_mv_ps) return 1;
     if (s_mv_init_fail) return 0;
-    D3D12_ROOT_PARAMETER rp[4]; memset(rp, 0, sizeof rp);
+    D3D12_ROOT_PARAMETER rp[6]; memset(rp, 0, sizeof rp);
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; rp[0].Descriptor.ShaderRegister = 0; rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; rp[1].Descriptor.ShaderRegister = 3; rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; rp[2].Descriptor.ShaderRegister = 30; rp[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     rp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; rp[3].Constants.ShaderRegister = 4;
     rp[3].Constants.Num32BitValues = 4; rp[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;   /* the PS reads mv_k.w too */
+    rp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; rp[4].Constants.ShaderRegister = 5;   /* cut-out PS: pitch, tolerance */
+    rp[4].Constants.Num32BitValues = 2; rp[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    rp[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; rp[5].Descriptor.ShaderRegister = 31; rp[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_ROOT_SIGNATURE_DESC rd = {0};
-    rd.NumParameters = 4; rd.pParameters = rp;
+    rd.NumParameters = 6; rd.pParameters = rp;
     rd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     ID3DBlob *sig = NULL, *err = NULL;
     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
@@ -2492,6 +2505,12 @@ static int mv_init(void)
     { char tx[sizeof s_mv_ps_hlsl + 64];   /* v189: same shader, reactive value baked in */
       const int k = snprintf(tx, sizeof tx, "#define RXV %.4f\n%s", fsr_rx_val(), s_mv_ps_hlsl);
       if (FAILED(shc_compile(tx, (size_t)k, "fsr_rx_ps", "main", "ps_5_0", &s_rx_ps, &err))) s_rx_ps = NULL;
+      if (err) err->lpVtbl->Release(err); err = NULL; }
+    { char tx[sizeof s_mv_ps_hlsl + 64];   /* cut-out draws: same shader, holes discarded */
+      const int k = snprintf(tx, sizeof tx, "#define MVCUT 1\n%s", s_mv_ps_hlsl);
+      if (FAILED(shc_compile(tx, (size_t)k, "fsr_mvc_ps", "main", "ps_5_0", &s_mvc_ps, &err)) || !s_mvc_ps) {
+          fprintf(stderr, "[FSR] MV cut-out shader: %s -- cut-out draws keep the full card%c", err ? (const char*)err->lpVtbl->GetBufferPointer(err) : "?", 10);
+          s_mvc_ps = NULL; }
       if (err) err->lpVtbl->Release(err); }
     return 1;
 }
@@ -2912,15 +2931,18 @@ static ID3DBlob* mv_get_vs(int vreal, int gf)
     return NULL;
 }
 static int vmk_ps_init(void);
+/* vm: 1 = PORT_MBLUR weapon mask, 2 = cut-out draw (holes discarded against the scene's depth copy) */
 static ID3D12PipelineState* mv_get_pso(const D3D12DrawRecord* dr, int rx, int zoff, int vm)
 {
+    const int cut = vm == 2 && !rx && s_mvc_ps;
+    if (vm == 2) vm = 0;
     if (rx && !s_rx_ps) return NULL;
     if (vm && (rx || !vmk_ps_init())) return NULL;
     const int gf = dr->gf ? 1 : 0;
     const int vreal = dr->vs_idx;
     if (vreal < 0 || vreal >= s_d3d.vp_vs_n || s_d3d.vp_vs[vreal].pending) return NULL;
     const u32 hash = s_d3d.vp_vs[vreal].hash;
-    const u8 cull = (u8)((dr->cull & 7u) | (rx ? 0x80u : 0u) | (zoff ? 0x40u : 0u) | (vm ? 0x20u : 0u));
+    const u8 cull = (u8)((dr->cull & 7u) | (rx ? 0x80u : 0u) | (zoff ? 0x40u : 0u) | (vm ? 0x20u : 0u) | (cut ? 0x10u : 0u));
     u32 i = (hash * 2654435761u ^ ((u32)gf << 3 | cull) * 40503u) & (MV_PSO_N - 1u);
     for (u32 n = 0; n < MV_PSO_N; n++, i = (i + 1u) & (MV_PSO_N - 1u)) {
         if (!s_mv_pso[i].used) break;
@@ -2946,7 +2968,7 @@ static ID3D12PipelineState* mv_get_pso(const D3D12DrawRecord* dr, int rx, int zo
 }
 static ID3D12PipelineState* mv_build_pso(ID3DBlob* vs, int gf, u8 cull, u32 hash)
 {
-    const int rx = (cull & 0x80u) != 0, zoff = (cull & 0x40u) != 0, vm = (cull & 0x20u) != 0;
+    const int rx = (cull & 0x80u) != 0, zoff = (cull & 0x40u) != 0, vm = (cull & 0x20u) != 0, cut = (cull & 0x10u) != 0;
     D3D12_INPUT_ELEMENT_DESC il[16];
     for (int k = 0; k < 16; k++) {
         il[k].SemanticName = "ATTR"; il[k].SemanticIndex = k; il[k].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -2956,7 +2978,7 @@ static ID3D12PipelineState* mv_build_pso(ID3DBlob* vs, int gf, u8 cull, u32 hash
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd; memset(&pd, 0, sizeof pd);
     pd.pRootSignature = s_mv_rs;
     pd.VS.pShaderBytecode = vs->lpVtbl->GetBufferPointer(vs); pd.VS.BytecodeLength = vs->lpVtbl->GetBufferSize(vs);
-    { ID3DBlob* ps = vm ? s_vmk_ps : rx ? s_rx_ps : s_mv_ps;
+    { ID3DBlob* ps = vm ? s_vmk_ps : rx ? s_rx_ps : (cut && s_mvc_ps) ? s_mvc_ps : s_mv_ps;
       pd.PS.pShaderBytecode = ps->lpVtbl->GetBufferPointer(ps); pd.PS.BytecodeLength = ps->lpVtbl->GetBufferSize(ps); }
     pd.InputLayout.pInputElementDescs = gf ? NULL : il; pd.InputLayout.NumElements = gf ? 0 : 16;
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -3164,6 +3186,75 @@ static void fsr_mv_begin(void)
     }
 }
 
+/* Cut-out draws (alpha test / KIL) in the motion pass. Its PS has no cut-out, so a
+ * grass card / fence / branch quad wrote its depth and motion over everything behind
+ * its transparent parts that it is in front of: invisible spikes and wedges of wrong
+ * motion over walls and ground (DLSS-G dev overlay + mvdump; gone with
+ * RSX_FSR_MV_CUTOUT=0, which instead smears the foliage itself). Now such a draw
+ * keeps a pixel only where its depth is the scene's (the game's alpha test kept
+ * it there): the scene depth is copied to a buffer the cut-out PS reads.
+ * RSX_FSR_MV_CUTZ=<D24 units> tolerance (default 64; 0 = off, the old full card). */
+static ID3D12Resource* s_mvc_buf; static u64 s_mvc_size; static D3D12_RESOURCE_STATES s_mvc_st;
+static u32 s_mvc_pitch; static int s_mvc_fail;
+static u32 s_mvc_st_n[2];   /* statistics: replays with cut-out draws filtered / unfiltered (no depth) */
+static float mvc_tol(void)
+{
+    static float t = -1.0f;
+    if (t < 0.0f) { const char* e = getenv("RSX_FSR_MV_CUTZ"); int u = e ? atoi(e) : 64; if (u < 0) u = 0; if (u > 1000000) u = 1000000;
+                    t = (float)u / 16777215.0f;
+                    fprintf(stderr, "[FSR] motion pass cut-out draws: %s%c", u ? "holes discarded against the scene depth" : "full card (RSX_FSR_MV_CUTZ=0)", 10); }
+    return t;
+}
+static int mvc_is_cut(const D3D12DrawRecord* dr) { return ((dr->alpha_ctl >> 16) & 1u) || fp_kil_has(dr->fp_addr); }
+/* copy the depth surface behind dsv into s_mvc_buf; 1 = done (buffer in SRV state) */
+static int mvc_copy_depth(D3D12_CPU_DESCRIPTOR_HANDLE dsv, int rtslot)
+{
+    if (s_mvc_fail || !s_mvc_ps || mvc_tol() <= 0.0f) return 0;
+    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+    int zi = -1, rti = -1;
+    if (s_zt_heap && s_zt_inc) {
+        const SIZE_T z0 = zt_handle(0).ptr;
+        if (dsv.ptr >= z0 && (dsv.ptr - z0) % s_zt_inc == 0 && (dsv.ptr - z0) / s_zt_inc < MAX_ZETA) zi = (int)((dsv.ptr - z0) / s_zt_inc);
+    }
+    ID3D12Resource* zr = NULL;
+    if (zi >= 0 && s_zt[zi].res) zr = s_zt[zi].res;
+    else if (rtslot >= 0 && s_rtdepth[rtslot] && dsv.ptr == rt_dsv_handle_peek(rtslot).ptr) { rti = rtslot; zr = s_rtdepth[rtslot]; zi = -1; }
+    if (!zr) return 0;
+    D3D12_RESOURCE_DESC dd; zr->lpVtbl->GetDesc(zr, &dd);
+    if (dd.Format != DXGI_FORMAT_R24G8_TYPELESS && dd.Format != DXGI_FORMAT_D24_UNORM_S8_UINT) return 0;
+    if (dd.Width < s_fsr_cw || dd.Height < s_fsr_ch) return 0;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp; UINT nrows = 0; UINT64 rowb = 0, total = 0;
+    s_d3d.device->lpVtbl->GetCopyableFootprints(s_d3d.device, &dd, 0, 1, 0, &fp, &nrows, &rowb, &total);
+    if (!total || fp.Footprint.RowPitch % 4u) return 0;
+    if (!s_mvc_buf || s_mvc_size < total) {
+        if (s_mvc_buf) { grave_defer(s_mvc_buf); s_mvc_buf = NULL; }
+        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC bd = {0};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+        bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                                 NULL, &IID_ID3D12Resource, (void**)&s_mvc_buf))) {
+            s_mvc_buf = NULL; s_mvc_fail = 1;
+            fprintf(stderr, "[FSR] motion pass cut-out depth copy: buffer allocation failed -- full cards%c", 10);
+            return 0;
+        }
+        s_mvc_size = total; s_mvc_st = D3D12_RESOURCE_STATE_COPY_DEST;
+    }
+    fsr_barrier(s_mvc_buf, &s_mvc_st, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_RESOURCE_STATES was;
+    if (zi >= 0) { was = s_zt[zi].st; zt_transition(zi, D3D12_RESOURCE_STATE_COPY_SOURCE); }
+    else { was = s_rtdepth_st[rti]; rt_depth_transition(rti, D3D12_RESOURCE_STATE_COPY_SOURCE); }
+    D3D12_TEXTURE_COPY_LOCATION src = {0}, dst = {0};
+    src.pResource = zr; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; src.SubresourceIndex = 0;
+    dst.pResource = s_mvc_buf; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; dst.PlacedFootprint = fp;
+    cl->lpVtbl->CopyTextureRegion(cl, &dst, 0, 0, 0, &src, NULL);
+    if (zi >= 0) zt_transition(zi, was); else rt_depth_transition(rti, was);
+    fsr_barrier(s_mvc_buf, &s_mvc_st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    s_mvc_pitch = fp.Footprint.RowPitch / 4u;
+    { static int lg; if (!lg) { lg = 1; fprintf(stderr, "[FSR] motion pass cut-out filter live: depth %llux%u copied (pitch %u)%c", (unsigned long long)dd.Width, dd.Height, s_mvc_pitch, 10); } }
+    return 1;
+}
+
 /* Re-run draws [d0, d1) of the current batch that belong to the jittered
  * scene, into the motion / depth targets, against the scene's depth. The
  * caller's OM bindings are clobbered; the graphics root signature and the
@@ -3191,8 +3282,23 @@ static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int r
         if (s_cf_zi < 0 && s_rtdepth[rtslot] && dsv.ptr == rt_dsv_handle_peek(rtslot).ptr) s_cf_rti = rtslot;
     }
     const int gtq = fsr_gt_begin(0);
+    int mvc = 0;   /* cut-out draws in this batch: the scene depth copied for their PS */
+    if (s_mvc_ps && mvc_tol() > 0.0f) {
+        u32 a = 0, b = 0, c = 0;
+        for (u32 d = d0; d < d1 && d < MAX_DRAWS; d++) {
+            int rx0 = 0, zo0 = 0;
+            if (mv_classify(&T_DRAWS[d], rt, &rx0, &zo0, 0, &a, &b, &c) && !rx0 && !zo0 && mvc_is_cut(&T_DRAWS[d])) { mvc = 1; break; }
+        }
+        if (mvc) { mvc = mvc_copy_depth(dsv, rtslot); s_mvc_st_n[mvc ? 0 : 1]++; }
+    }
     s_rs_epoch++;   /* root signature and pipeline change: the replay's state filter must rebind */
     cl->lpVtbl->SetGraphicsRootSignature(cl, s_mv_rs);
+    if (mvc) {
+        const u32 k2[2] = { s_mvc_pitch, 0u }; u32 kk[2]; memcpy(kk, k2, sizeof kk);
+        const float tol = mvc_tol(); memcpy(&kk[1], &tol, 4);
+        cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 4, 2, kk, 0);
+        cl->lpVtbl->SetGraphicsRootShaderResourceView(cl, 5, s_mvc_buf->lpVtbl->GetGPUVirtualAddress(s_mvc_buf));
+    }
     if (s_gf_buf)
         cl->lpVtbl->SetGraphicsRootShaderResourceView(cl, 2, s_gf_buf->lpVtbl->GetGPUVirtualAddress(s_gf_buf) + (u64)T_PARITY * GF_CAP);
     const D3D12_GPU_VIRTUAL_ADDRESS cbva = s_d3d.vp_cb->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_cb);
@@ -3218,7 +3324,7 @@ static void fsr_mv_replay(u32 d0, u32 d1, D3D12_CPU_DESCRIPTOR_HANDLE dsv, int r
             int rx = 0, zoff = 0;
             if (!mv_classify(dr, rt, &rx, &zoff, pass == 0, &ncut, &nrx, &nmul)) continue;
             if (pass && rx) continue;
-            ID3D12PipelineState* pso = mv_get_pso(dr, rx, zoff, 0);
+            ID3D12PipelineState* pso = mv_get_pso(dr, rx, zoff, (mvc && !rx && !zoff && mvc_is_cut(dr)) ? 2 : 0);
             if (!pso) { if (!pass) s_mvs_st[MVS_NOPSO]++; continue; }   /* still compiling, or a vertex-texture program (no motion VS) */
             if (!rx && !pass) s_mvs_st[MVS_DRAWN]++;
             if (mix && !rx && mrt_stamped(d)) {
