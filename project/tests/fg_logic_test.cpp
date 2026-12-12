@@ -528,7 +528,7 @@ static void test_medoid_rel()
 	int a = 0;
 	CHECK(vpcpu_vote_majority(S, 8, 0.01, 3, &a) < 0);           // the loose vote misses it too
 	CHECK(vpcpu_medoid(S, 8, 0.02, 1.0 / 3.0, &sp, &mo) < 0);   // old rule: unsolved
-	CHECK(sp > mo / 3.0 && sp <= 0.75 * mo);
+	CHECK((sp > mo / 3.0 || sp > 0.02) && sp <= 0.75 * mo);   // old rule fails on its ratio or (mid depths: more motion) its 0.02 cap
 	const int m = vpcpu_medoid(S, 8, 0.05, 0.75, &sp, &mo);
 	CHECK(m >= 0 && m < 6);
 	if (m >= 0) CHECK(vpcpu_mdist(S[m], truth) < 0.5 * tmo);    // identity would be off by tmo
@@ -772,6 +772,18 @@ static void test_fg_cam_reset()
 	CHECK(rfom_fgcam_untrusted(&l, 35, 2, 1, 0, 0, 0.0, -1.0, &mv) == PFG_CAM_TRUSTED);                  // frame gap: resets anyway
 	CHECK(rfom_fgcam_untrusted(&l, 36, 3, 0, 0, 0, 0.0, -1.0, &mv) == PFG_CAM_TRUSTED);                  // no record data
 }
+// RFOM_DLSS_CAM_MIDZ (vpcpu_mdist): a "camera" right only near the far plane (x' = x + 0.5 * (1 - z): 0.005 ndc off
+// at depth 0.99, 0.025 at 0.95) must not pass the 0.01 loose vote against the real camera (here: no motion)
+static void test_mdist_midz()
+{
+	static const double I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+	double B[16]; std::memcpy(B, I, sizeof B); B[2] = -0.5; B[3] = 0.5;
+	vpcpu_mdist_midz = 0;
+	CHECK(vpcpu_mdist(B, I) < 0.01);
+	vpcpu_mdist_midz = 1;
+	CHECK(vpcpu_mdist(B, I) > 0.02);
+	CHECK(vpcpu_mdist(I, I) == 0.0);
+}
 #endif
 
 int main()
@@ -796,6 +808,7 @@ int main()
 	test_camrep();
 	test_mv_rematch();
 	test_fg_cam_reset();
+	test_mdist_midz();
 #endif
 	std::printf("fg_logic_test: %d checks, %d failed\n", g_checks, g_fail);
 	return g_fail ? 1 : 0;

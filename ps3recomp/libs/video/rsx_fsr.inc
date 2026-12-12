@@ -572,6 +572,8 @@ static int dlss_env_i(const char* name, int def, int lo, int hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 static int dlss_cam_n(void) { static int v = -1; if (v < 0) v = dlss_env_i("RFOM_DLSS_CAM_N", 8, 2, 16); return v; }
+/* RFOM_DLSS_CAM_MIDZ (default 1, 0 = old): camera candidates compared at mid scene depths too (rsx_vp_cpu.h vpcpu_mdist) */
+static void dlss_cam_midz_init(void) { static int d; if (!d) { d = 1; vpcpu_mdist_midz = dlss_env_i("RFOM_DLSS_CAM_MIDZ", 1, 0, 1); } }
 /* RFOM_DLSS_CAM_PLURALITY (default 0): when the vote fails, use a unique largest
  * agreeing group of 2+ (see cam_solve). RFOM_DLSS_CAM_TOL: agreement in ndc (2e-3). */
 static int dlss_cam_plur(void) { static int v = -1; if (v < 0) v = dlss_env_i("RFOM_DLSS_CAM_PLURALITY", 0, 0, 1); return v; }
@@ -3595,7 +3597,7 @@ static int s_mvd_k = -1, s_mvd_key = 0x13, s_mvd_left, s_mvd_idx, s_mvd_auto_n, 
 static double s_mvd_after = -1.0, s_mvd_auto = 0.0;
 static u32 s_mvd_burst;
 static ULONGLONG s_mvd_t0, s_mvd_tauto, s_mvd_tchk;
-static char s_mvd_meta[2048];
+static char s_mvd_meta[8192];
 static char s_mvd_dir[260] = "logs\\mvdump";
 static int fsr_mvd_on(void)
 {
@@ -3750,10 +3752,14 @@ static int cf_init(void)
 static int cam_solve_core(u32 fr, u32 n, double (*Ms)[16], const u32* pg, double M[16], int* cut);
 static u32 s_cf_rskip, s_cf_rout;   /* RFOM_DLSS_CAM_REP: candidates left out / programs left out (camera/600) */
 static float s_cf_dsp = -1.0f, s_cf_dmo = -1.0f;   /* RFOM_FG_DIAG: medoid spread / motion of the last solve (-1 = n/a) */
+/* RSX_MV_DUMP: how the last solve decided (v vote, l loose vote, m medoid, p plurality, u unsolved) and its candidates */
+static char s_cf_path = '-';
+static u32 s_cf_dn, s_cf_dprog[CAM_MAX]; static u8 s_cf_dprobe[CAM_MAX]; static double s_cf_dM[CAM_MAX][16];
 static int cam_solve(u32 fr, double M[16], float j[2], int* cut)
 {
+    dlss_cam_midz_init();
     *cut = 0;
-    s_cf_dsp = s_cf_dmo = -1.0f;
+    s_cf_dsp = s_cf_dmo = -1.0f; s_cf_path = '-'; s_cf_dn = 0;
     const CamFrame* cf = &s_cam[fr % FSR_RING];
     if (cf->tag != fr) return 3;
     MemoryBarrier();
@@ -3770,6 +3776,7 @@ static int cam_solve(u32 fr, double M[16], float j[2], int* cut)
     s_cf_cand += n; s_cf_elig += el; s_cf_tried += tr; s_cf_bad += bd; s_cf_rskip += rs;
     for (int k = 0; k < 5; k++) s_cf_mt[k] += mt[k];
     if (!n) return 0;
+    s_cf_dn = n; memcpy(s_cf_dM, Ms, n * sizeof Ms[0]); memcpy(s_cf_dprog, pg, n * sizeof pg[0]); memcpy(s_cf_dprobe, pr, n * sizeof pr[0]);
     /* RFOM_DLSS_CAM_REP: left-out programs' probes are scored below but never voted with */
     u32 nv = 0;
     for (u32 i = 0; i < n; i++) if (!pr[i]) { memcpy(Mv[nv], Ms[i], sizeof Ms[0]); pv[nv++] = pg[i]; }
@@ -3828,7 +3835,7 @@ static int cam_solve_core(u32 fr, u32 n, double (*Ms)[16], const u32* pg, double
                 int a2 = 0;
                 const int b2 = vpcpu_vote_majority((const double (*)[16])Ms, (int)n, tol2, 3, &a2);
                 if (b2 >= 0) {
-                    memcpy(M, Ms[b2], sizeof Ms[0]); s_cf_loose++;
+                    memcpy(M, Ms[b2], sizeof Ms[0]); s_cf_loose++; s_cf_path = 'l';
                     if (dlss_cut_on() && vpcpu_is_cut(M, 1.0)) *cut = 1;
                     return 1;
                 }
@@ -3839,7 +3846,7 @@ static int cam_solve_core(u32 fr, u32 n, double (*Ms)[16], const u32* pg, double
                 const int m = vpcpu_medoid((const double (*)[16])Ms, (int)n, rel > 0.0 ? 0.05 : 0.02, rel > 0.0 ? rel : 1.0 / 3.0, &sp, &mo);
                 s_cf_dsp = (float)sp; s_cf_dmo = mo > 1e8 ? -1.0f : (float)mo;
                 if (m >= 0) {
-                    memcpy(M, Ms[m], sizeof Ms[0]); s_cf_med++;
+                    memcpy(M, Ms[m], sizeof Ms[0]); s_cf_med++; s_cf_path = 'm';
                     if (rel > 0.0 && dlss_cut_on() && vpcpu_is_cut(M, 1.0)) *cut = 1;
                     return 1;
                 }
@@ -3859,13 +3866,14 @@ static int cam_solve_core(u32 fr, u32 n, double (*Ms)[16], const u32* pg, double
                 fprintf(stderr, "%s (program/motion ndc, -1 = behind)%c", line, 10);
             }
             ulog++;
+            s_cf_path = 'u';
             return 2;
         }
         memcpy(M, Ms[g], sizeof Ms[0]);
-        s_cf_plur++;
+        s_cf_plur++; s_cf_path = 'p';
         return 1;
     }
-    memcpy(M, Ms[b], sizeof Ms[0]);
+    memcpy(M, Ms[b], sizeof Ms[0]); s_cf_path = 'v';
     if (dlss_cut_on() && vpcpu_is_cut(M, 1.0)) *cut = 1;
     return 1;
 }
@@ -4047,8 +4055,15 @@ static void fsr_dispatch(void)
                          s_fsr_frame_r, w, h, rw, rh, (u32)rt->dxgi, jx, jy, s_cf_armed, fg_j[0], fg_j[1], cam_cut, s_fg_on, (unsigned long long)GetTickCount64());
         if (fg_has_M) { n += snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "[");
                         for (int i = 0; i < 16 && n < (int)sizeof s_mvd_meta - 32; i++) n += snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "%s%.10g", i ? ", " : "", fg_M[i]);
-                        snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "]"); }
-        else snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "null");
+                        n += snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "]"); }
+        else n += snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "null");
+        if (n > 0 && n < (int)sizeof s_mvd_meta) n += snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, ", \"cam_path\": \"%c\", \"cands\": [", s_cf_path);
+        for (u32 c = 0; c < s_cf_dn && n > 0 && n < (int)sizeof s_mvd_meta - 420; c++) {
+            n += snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "%s{\"prog\": \"%08X\", \"probe\": %d, \"M\": [", c ? ", " : "", s_cf_dprog[c], s_cf_dprobe[c]);
+            for (int i = 0; i < 16; i++) n += snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "%s%.9g", i ? ", " : "", s_cf_dM[c][i]);
+            n += snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "]}");
+        }
+        if (n > 0 && n < (int)sizeof s_mvd_meta - 2) snprintf(s_mvd_meta + n, sizeof s_mvd_meta - n, "]");
         s_mvd_have = 1;
     }
 

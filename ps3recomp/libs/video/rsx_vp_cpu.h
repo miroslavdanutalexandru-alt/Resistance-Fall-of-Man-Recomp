@@ -325,12 +325,19 @@ static int vpcpu_reproj(const double M[16], double x, double y, double z, double
     return 1;
 }
 /* Largest ndc disagreement of two camera matrices over a 3x3 screen grid at
- * three depths (1e9 when one maps a point behind the camera and the other not). */
+ * several depths (1e9 when one maps a point behind the camera and the other not).
+ * vpcpu_mdist_midz (RFOM_DLSS_CAM_MIDZ, default 1): also depths 0.95 / 0.98, where most of R1's scene lies (depth
+ * median ~0.984, quartile ~0.965). Some programs give a "camera" that is right only near the far plane (R1 dumps:
+ * 494DC340 0.002-0.015 ndc from the real camera at 0.99-1.0 but 0.015-0.12 at 0.95-0.98, 0-40% of the scene's
+ * motion right); measured only at 0.99-1.0 they joined the vote and won it on some turning frames (camera M wrong
+ * for 30% of frames in a turn), and frame generation was handed the wrong clipToPrevClip. 0 = the old 3 depths. */
+static int vpcpu_mdist_midz = 1;
 static double vpcpu_mdist(const double A[16], const double B[16])
 {
-    static const double g[3] = { -0.6, 0.0, 0.6 }, zs[3] = { 0.99, 0.999, 1.0 };
+    static const double g[3] = { -0.6, 0.0, 0.6 }, zs[5] = { 0.99, 0.999, 1.0, 0.95, 0.98 };
+    const int nz = vpcpu_mdist_midz ? 5 : 3;
     double worst = 0.0;
-    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) {
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) for (int k = 0; k < nz; k++) {
         double a[2], b[2];
         const int ia = vpcpu_reproj(A, g[i], g[j], zs[k], a), ib = vpcpu_reproj(B, g[i], g[j], zs[k], b);
         if (ia != ib) return 1e9;
