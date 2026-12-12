@@ -274,15 +274,38 @@ extern "C" void ps3_install_guest_ptr_trap(void)
  * that returns an error is silent, and that is the harder failure to find:
  * middleware just prints its own complaint and tears down. Optionally filtered
  * to failures only with PS3_SCTRACE=fail. */
-static void sc_trace(uint64_t num, ppu_context* ctx, uint64_t a3, uint64_t a4,
-                     uint64_t a5, uint64_t a6)
+#include <chrono>
+/* PS3_SCTRACE=dur:<ms>: only syscalls that took at least <ms> (any thread), with the time since boot
+ * and the duration, to see what every thread waited on while another one stalled. */
+static double s_sc_dur_ms = 0.0;
+static thread_local double s_sc_t0;
+static double sc_now_ms(void)
+{
+    static const auto b = std::chrono::steady_clock::now();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b).count();
+}
+static int sc_trace_mode(void)
 {
     static int mode = -1;
     if (mode < 0) { const char* e = getenv("PS3_SCTRACE");
-        mode = !e ? 0 : (strcmp(e, "fail") == 0 ? 2 : 1); }
+        mode = !e ? 0 : (strcmp(e, "fail") == 0 ? 2 : strncmp(e, "dur:", 4) == 0 ? 3 : 1);
+        if (mode == 3) { s_sc_dur_ms = atof(e + 4); sc_now_ms(); } }
+    return mode;
+}
+static void sc_trace(uint64_t num, ppu_context* ctx, uint64_t a3, uint64_t a4,
+                     uint64_t a5, uint64_t a6)
+{
+    const int mode = sc_trace_mode();
     if (!mode) return;
     int64_t rv = (int64_t)ctx->gpr[3];
     if (mode == 2 && (rv == 0 || (uint64_t)rv < 0x80000000ull)) return;
+    if (mode == 3) {
+        const double t1 = sc_now_ms(), d = t1 - s_sc_t0;
+        if (d < s_sc_dur_ms) return;
+        fprintf(stderr, "[scd] t=%.1f dur=%.1f %llu(0x%llX, 0x%llX) tid=%u glr=0x%08X\n", s_sc_t0, d,
+                (unsigned long long)num, (unsigned long long)a3, (unsigned long long)a4, (unsigned)ctx->thread_id, (unsigned)ctx->lr);
+        return;
+    }
     /* Resolve the GUEST function that made the call: walk the host stack and
      * find the lifted function whose entry is the closest one below each frame
      * (same trick the [BLOCK] profiler uses). Without this a syscall trace says
@@ -3656,6 +3679,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
              * first argument column -- and the first argument is the object id for
              * most of lv2, which is exactly what a trace is being read for. */
             uint64_t _pre3 = ctx->gpr[3];
+            if (sc_trace_mode() == 3) s_sc_t0 = sc_now_ms();
             const double _mw0 = rfom_mw_begin();
             const int _mwok = lv2_try_syscall(ctx);
             rfom_mw_end_ex(_mw0, 0x5C000000u | (uint32_t)(num & 0xFFFF), nullptr, (uint32_t)ctx->lr, (uint32_t)_pre3);

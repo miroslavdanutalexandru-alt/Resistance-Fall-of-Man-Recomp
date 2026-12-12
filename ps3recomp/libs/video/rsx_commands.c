@@ -79,6 +79,13 @@ void rsx_state_init(rsx_state* state)
     state->depth_func = 1; /* LESS */
     state->depth_mask = 1;
 
+    /* NV40 reset ZSTENCIL_CLEAR_VALUE: depth 0xFFFFFF (far plane), stencil 0
+     * (RPCS3 rsx_methods.cpp does the same). Left at 0, a depth clear issued
+     * before the game sets the value cleared to the NEAR plane, every LESS /
+     * LEQUAL draw failed and only the clear colour showed: level40's opening
+     * (checkpoint 0) stayed flat cream for ~1.5 s. RSX_ZCLEAR_RESET=0: old 0. */
+    { const char* e = getenv("RSX_ZCLEAR_RESET");
+      state->zstencil_clear_value = (e && e[0] == '0') ? 0u : 0xFFFFFF00u; }
     /* Default cull */
     state->cull_face = 1; /* BACK */
     state->front_face = 0; /* CW */
@@ -850,6 +857,8 @@ L_clear:
         return 0;
     }
     if (method == NV4097_SET_ZSTENCIL_CLEAR_VALUE) {
+        { static int n = 0; if (n < 4 && data != state->zstencil_clear_value) { n++;
+            fprintf(stderr, "[RSX] ZSTENCIL_CLEAR_VALUE 0x%08X (was 0x%08X)\n", data, state->zstencil_clear_value); } }
         state->zstencil_clear_value = data;
         return 0;
     }
@@ -863,8 +872,13 @@ L_clear:
               if (!_first) fprintf(stderr, "[RSX] CLEAR_SURFACE new mask=0x%X color=0x%08X\n",
                                    data, state->color_clear_value); } }
         if (s_backend && s_backend->clear) {
-            float depth = (float)(state->zstencil_clear_value >> 8) / (float)0xFFFFFF;
-            u8 stencil = state->zstencil_clear_value & 0xFF;
+            /* Laid out as the zeta is: depth24 << 8 | stencil8 for Z24S8, a
+             * bare depth16 for Z16 (SURFACE_FORMAT depth field 1). */
+            const u32 zs = state->zstencil_clear_value;
+            const int z16 = ((state->surface_format >> 5) & 7u) == 1u;
+            float depth = z16 ? (float)(zs & 0xFFFFu) / 65535.0f
+                              : (float)(zs >> 8) / (float)0xFFFFFF;
+            u8 stencil = z16 ? 0 : (u8)(zs & 0xFF);
             s_backend->clear(s_backend->userdata, data,
                            state->color_clear_value, depth, stencil);
         }

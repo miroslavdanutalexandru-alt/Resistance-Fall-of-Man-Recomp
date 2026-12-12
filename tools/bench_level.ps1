@@ -21,7 +21,7 @@
   With -Level the game's -nomovies argument skips the level's movies; -Movies keeps them.
 #>
 param([int]$Seconds = 30, [int]$Settle = 8, [string]$Data = '', [hashtable]$Env = @{}, [int]$TimeoutSec = 300,
-      [int]$Level = 0, [int]$Checkpoint = -1, [switch]$Play, [switch]$Movies)
+      [int]$Level = 0, [int]$Checkpoint = -1, [switch]$Play, [switch]$Movies, [string[]]$Wrap = @())
 $ErrorActionPreference = 'Stop'
 $dir = Split-Path -Parent $PSScriptRoot
 Set-Location $dir
@@ -67,8 +67,14 @@ foreach ($k in $envs.Keys) { [Environment]::SetEnvironmentVariable($k, $(if ($en
 $csv = Join-Path $dir 'logs\bench\bench_history.csv'
 $rows = if (Test-Path $csv) { @(Get-Content $csv).Count } else { 0 }
 $t0 = Get-Date
-$p = Start-Process $exe -ArgumentList "`"$(Join-Path $dir 'game\game.elf')`"" -WorkingDirectory $dir -PassThru `
-       -RedirectStandardError (Join-Path $dir 'logs\run.log') -RedirectStandardOutput (Join-Path $dir 'logs\run_out.log')
+$p = if ($Wrap) {
+         # -Wrap: start the level program through another tool (e.g. rdc capture --trigger --keep-alive --)
+         Start-Process $Wrap[0] -ArgumentList (@($Wrap | Select-Object -Skip 1) + @("`"$exe`"", "`"$(Join-Path $dir 'game\game.elf')`"")) -WorkingDirectory $dir -PassThru `
+           -RedirectStandardError (Join-Path $dir 'logs\run.log') -RedirectStandardOutput (Join-Path $dir 'logs\run_out.log')
+     } else {
+         Start-Process $exe -ArgumentList "`"$(Join-Path $dir 'game\game.elf')`"" -WorkingDirectory $dir -PassThru `
+           -RedirectStandardError (Join-Path $dir 'logs\run.log') -RedirectStandardOutput (Join-Path $dir 'logs\run_out.log')
+     }
 if ($Play) { Write-Host "started PID $($p.Id) (log: logs\run.log)"; exit 0 }
 if (-not $p.WaitForExit($TimeoutSec * 1000)) { Stop-Process -Id $p.Id; Write-Warning "no result after $TimeoutSec s (see logs\run.log)"; exit 1 }
 if ((Test-Path $csv) -and @(Get-Content $csv).Count -gt $rows) {
