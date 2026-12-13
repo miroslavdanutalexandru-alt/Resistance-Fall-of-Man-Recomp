@@ -19,7 +19,7 @@
 #   5. deletes files the old version shipped and the new one no longer has, but only when they are listed in
 #      install_manifest.txt (written by the previous update or shipped in the release zip) and unchanged since;
 #      without a manifest nothing is deleted. Then writes the new install_manifest.txt
-#   6. runs tools\fix_timestamps.ps1 and setup.ps1 -Unattended (only the steps that are needed: the game code is
+#   6. runs tools\fix_timestamps.cmake and setup.ps1 -Unattended (only the steps that are needed: the game code is
 #      regenerated only when its inputs changed, the build is incremental)
 #   7. deletes .upd and starts Launcher.exe again
 # Any failure (download, a locked file, Setup / the build) moves the old files back from .upd\old (journal order,
@@ -41,7 +41,7 @@ param(
     [string]$Root = '',       # the port folder (default: the folder above tools\)
     [int]$WaitPid = 0,        # wait for this process (the launcher) to exit first
     [switch]$DryRun,          # download / unpack to %TEMP% and list the changes; this folder is not changed (also -WhatIf)
-    [switch]$NoSetup,         # do not run fix_timestamps.ps1 / setup.ps1 afterwards
+    [switch]$NoSetup,         # do not run fix_timestamps / setup.ps1 afterwards
     [switch]$NoRelaunch,      # do not start Launcher.exe at the end
     [switch]$Unattended,      # never wait for Enter
     [switch]$Rollback,        # only undo an interrupted update (.upd\journal.txt) and exit
@@ -428,10 +428,10 @@ try {
 
     # ---- rebuild
     if (-not $NoSetup) {
-        $ft = Join-Path $Root 'tools\fix_timestamps.ps1'
-        if (Test-Path -LiteralPath $ft) {
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ft -Root $Root
-            if ($LASTEXITCODE) { Log "fix_timestamps.ps1 returned $LASTEXITCODE (build.bat runs it again)" 'Yellow' }
+        $ft = Join-Path $Root 'tools\fix_timestamps.cmake'
+        if ((Test-Path -LiteralPath $ft) -and (Get-Command cmake -ErrorAction SilentlyContinue)) {
+            & cmake "-DROOT=$Root" -P $ft
+            if ($LASTEXITCODE) { Log "fix_timestamps.cmake returned $LASTEXITCODE (build.bat runs it again)" 'Yellow' }
         }
         $setup = Join-Path $Root 'setup.ps1'
         $sa = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $setup, '-Unattended')

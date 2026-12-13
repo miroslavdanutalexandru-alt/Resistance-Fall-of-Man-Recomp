@@ -403,7 +403,7 @@ function Restore-GenTimes([string]$Port, [string[]]$Dirs, $Snap) {
 if ($MyInvocation.InvocationName -ne '.') {
     if ($ResetConfig) {
         Reset-BuildConfig $PortRoot
-        & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'fix_timestamps.ps1') -Root $PortRoot
+        if (Get-Command cmake -ErrorAction SilentlyContinue) { & cmake "-DROOT=$PortRoot" -P (Join-Path $PSScriptRoot 'fix_timestamps.cmake') }
         Write-Host "   Now run build.bat (or Setup) again."
     }
     if ($FirstError) { $e = Get-FirstBuildError $PortRoot; if ($e) { Write-Host $e } else { Write-Host "   No error found in logs\." } }

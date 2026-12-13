@@ -41,7 +41,7 @@ set "FFOPT=-DPS3RECOMP_FFMPEG_RUNTIME=ON"
 set "FFINC=%~dp0ffmpeg\include"
 set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 rem files dated in the future (zip/installer time zones) make Ninja regenerate forever
-"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\fix_timestamps.ps1"
+cmake "-DROOT=%~dp0." -P "%~dp0tools\fix_timestamps.cmake"
 if not defined RFOM_JOBS set "RFOM_JOBS=4"
 rem PGO (profile-guided optimisation): when pgo\r1.profdata exists (recorded with tools\pgo_train.bat, see README),
 rem the runtime (incl. the D3D12 renderer), the hand-written and the lifted SPU code of both programs are optimised
