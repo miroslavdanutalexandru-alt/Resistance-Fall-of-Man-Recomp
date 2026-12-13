@@ -8,7 +8,7 @@ A native Windows version of the PS3 game *Resistance: Fall of Man*. Nothing is e
 
 > **No game files and no translated game code are distributed**, in this repository or in the installer. You need your own copy of the game. Setup builds the game on your PC from that copy, and nothing it makes ever leaves your PC. ([Details](docs/TECHNICAL.md#how-it-works))
 
-**New in 0.4.2-beta:** York runs fast again, the main menu flicker is fixed, surround sound no longer drops to stereo, smoother videos, less frame generation doubling, and new launcher extras (Add to Steam, settings code). See the [changelog](docs/CHANGELOG.md).
+**New in 0.4.3-beta:** louder, correctly placed sound on stereo speakers and headphones (Auto speaker layout now uses the game's own stereo mix). See the [changelog](docs/CHANGELOG.md).
 
 ## What you need
 
