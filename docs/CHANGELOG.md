@@ -4,6 +4,10 @@ Short, plain-language list of what changed in each release. The full technical n
 
 Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on.
 
+## Next release
+
+- **Louder, correctly placed sound on stereo speakers and headphones** (RecompLauncher report): with *Speaker layout* on Auto, a stereo output still got the game's 5.1 layout. The game then placed sounds for 5 speakers while only left and right reached the output, so everything was about 4 dB quieter and sounds from the centre and behind went missing. Auto now uses the game's own stereo mix on stereo, as a PS3 on a stereo TV does. 5.1 / 7.1 systems are unchanged. *Speaker layout: 5.1 surround* (`RFOM_SPEAKERS=6`) = old.
+
 ## 0.4.2-beta
 
 Fixes for York's speed, the main menu, surround sound and video playback, cleaner frame generation, and new launcher extras.

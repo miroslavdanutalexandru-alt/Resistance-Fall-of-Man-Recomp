@@ -163,9 +163,10 @@ static void lx_register()
            "RFOM_SEAMLESS", { {"On", ""}, {"Off", "0"} });
     // "AUDIO" options (stubs.cpp rfom_speakers, cellAudio.c audio_buffer_ms)
     lx_add(5, "speakers", "Speaker layout",
-           "The channel layout the game mixes for. Auto is 7.1 when Audio output is 7.1, else 5.1. "
-           "Pros of 5.1 / 7.1: proper surround on a surround system (it is folded down on stereo). Cons: on plain "
-           "stereo, Stereo can sound a little fuller, since nothing is folded down.", "RFOM_SPEAKERS",
+           "The channel layout the game mixes for. Auto is 7.1 when Audio output is 7.1, 5.1 when it is 5.1, "
+           "and the game's own stereo mix on stereo (as a PS3 on a stereo TV). "
+           "Pros of 5.1 / 7.1: proper surround on a surround system. Cons: on plain stereo, 5.1 / 7.1 is quieter "
+           "and sounds from the centre and behind get lost.", "RFOM_SPEAKERS",
            { {"Auto", ""}, {"7.1 surround", "8"}, {"Stereo", "2"}, {"5.1 surround", "6"} });
     lx_add(5, "audio_channels", "Audio output",
            "The channels the port sends to Windows. Auto follows the default playback device's speaker setup "

@@ -1169,16 +1169,21 @@ extern "C" void rfom_fov_lod_fix(uint32_t cam, double f, double aspect)
  * race it read the initial 2 and the whole session mixed in the 2ch layout
  * (only L/R, quieter, positions wrong). Return the configured layout either
  * way. RFOM_SPEAKERS=6 / 8 / 2 (= the game's stereo layout always); unset =
- * 8 on a 7.1 host output, else 6 (GitHub R1 #39: cellAudio now plays every
- * channel discretely on a 5.1 / 7.1 device). An explicit value also wins over
- * the audio-out setup's own value. */
+ * 8 on a 7.1 host output, 6 on 5.1 (GitHub R1 #39: cellAudio now plays every
+ * channel discretely on a 5.1 / 7.1 device), 2 on a stereo output: the audio-out
+ * setup takes the output's channel count (cellAudioOutGetSoundAvailability, which
+ * reports 5.1 here even on stereo), so on stereo the 5.1 layout panned for 5
+ * speakers while only L/R reached the port -- 4 dB quieter, centre / rear sounds
+ * lost (RecompLauncher report 202386). A PS3 on a stereo TV uses the game's own
+ * stereo layout. RFOM_SPEAKERS=6 = old on stereo. An explicit value also wins
+ * over the audio-out setup's own value. */
 extern "C" int cellAudio_host_channels(void);
 static int s_spk = -1, s_spk_forced = 0;
 static int rfom_speaker_layout(void)
 {
     if (s_spk < 0) { const char* e = getenv("RFOM_SPEAKERS"); int sp = (e && *e) ? atoi(e) : 0;
                      s_spk_forced = sp == 2 || sp == 6 || sp == 8;
-                     if (!s_spk_forced) sp = cellAudio_host_channels() >= 8 ? 8 : 6;
+                     if (!s_spk_forced) { const int hc = cellAudio_host_channels(); sp = hc >= 8 ? 8 : hc >= 6 ? 6 : 2; }
                      fprintf(stderr, "[audio] game speaker layout %d ch%s%c", sp, s_spk_forced ? " (RFOM_SPEAKERS)" : "", 10);
                      s_spk = sp; }
     return s_spk;
