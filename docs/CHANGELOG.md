@@ -4,7 +4,9 @@ Short, plain-language list of what changed in each release. The full technical n
 
 Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on.
 
-## Next release
+## 0.4.2-beta
+
+Fixes for York's speed, the main menu, surround sound and video playback, cleaner frame generation, and new launcher extras.
 
 - **Fewer false antivirus alarms**: the small helper that fixes files dated in the future before a build (zip time zones) was a PowerShell script, and Kaspersky's heuristics took it for a malware trick (it changes file times), which also flagged the release zip on VirusTotal and in RecompLauncher. It is now a CMake script (`tools\fix_timestamps.cmake`) doing exactly the same.
 - **No more cream screen at the start of Path of Least Resistance**: the level's opening showed a flat cream / yellow screen for about 1.5 s before the sky. The port started the GPU's depth-clear value at "nearest" instead of the PS3's "farthest", so a clear before the game set its own value hid everything in 3D and only the background colour was left. It now starts where the PS3's does (`RSX_ZCLEAR_RESET=0` = old). The ~0.6 s still picture just before a movie starts is the game's own built-in half-second wait (the same on PS3), not a port stall.

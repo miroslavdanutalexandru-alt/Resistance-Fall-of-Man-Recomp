@@ -848,7 +848,7 @@ static void layout_recommend_panel(float x, float& y, float w)
 
 // ---- Home page: banner (PIC1.PNG from the player's game files, else the built-in art), title, version, Play,
 // status, what's new, this PC ----------------------------------------------------------------------------------------
-#define PORT_RELEASE_VERSION "0.4.1-beta"
+#define PORT_RELEASE_VERSION "0.4.2-beta"
 // the version shown in the launcher: this build's release, or the VERSION file when an update made it newer
 static const std::string& port_version()
 {
@@ -860,9 +860,11 @@ static const std::string& port_version()
     return v;
 }
 static const char* const g_whats_new[] = {
-    "New Compendium: weapons, Chimera and intel from your own game files (About page).",
-    "Setup shows a time estimate for your PC at the start.",
-    "Fewer antivirus false alarms: developer tools left out of the download.",
+    "York runs fast again; main menu flicker fixed.",
+    "5.1 / 7.1 surround no longer drops to stereo.",
+    "Smoother videos, less frame generation doubling.",
+    "New: Last weapon key, Dynamic resolution, Add to Steam.",
+    "Fewer antivirus false alarms.",
 };
 static std::string game_files_missing();
 static const std::string& home_missing()     // game_files_missing(), re-checked at most every 2 s (layout runs often)
