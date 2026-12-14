@@ -2859,17 +2859,25 @@ static float present_aspect_mul(void)
                      if (!aspect_scene_draws()) rearm = 0; }   /* no scene stamps to re-arm from: 0.3.1 */
     extern volatile unsigned long long g_rfom_play_ms;   /* cellPad.c / project/stubs.cpp: the on-foot look code last ran */
     extern volatile int g_rfom_pause_ui;   /* cellPad.c: the pause menu loaded its text; cleared when play resumes */
+    extern volatile unsigned long long g_rfom_menu_press_ms;   /* cellPad.c: Start / Select pressed during play */
     const unsigned long long now = GetTickCount64(), cam = g_rsx_aspect_ms, scene = s_aspect_scene_ms;
+    /* Issue #2 (RFOM_PAUSE_PRESS_ASPECT, default on, 0 = off): Start / Select pressed in play and the look code
+     * stopped right after it = the pause menu / documents opening. Its blur-in and first menu frames came before
+     * the pause text loaded (g_rfom_pause_ui), so they flashed stretched; the press is known ~250 ms sooner. */
+    static int ppa = -1;
+    if (ppa < 0) { const char* e = getenv("RFOM_PAUSE_PRESS_ASPECT"); ppa = (e && *e && !atoi(e)) ? 0 : 1; }
+    const unsigned long long mp = g_rfom_menu_press_ms, pl0 = g_rfom_play_ms;
+    const int press_pause = ppa && mp && pl0 && pl0 < mp + 150 && now >= pl0 + 50;
     /* Issue #2: the pause menu ends the stretch at once instead of after the camera / scene holds */
-    const float m0 = (rearm && g_rfom_pause_ui) ? 1.0f
+    const float m0 = (rearm && (g_rfom_pause_ui || press_pause)) ? 1.0f
                    : rfom_aspect_present_mul(g_rsx_aspect_mul, cam, scene, now, (unsigned)hold, (unsigned)shold,
                                              cellGcm_get_flip_mode() == 2);
     const float m = rfom_aspect_gate(&held, m0, g_rfom_play_ms, scene, s_aspect_scene_run0, now, (unsigned)rearm);
     { static float said = 1.0f; static int n = 0;   /* the first changes, for reports */
       if (fabsf(m - said) > 0.001f && n < 40) { n++; said = m;
           const unsigned long long pl = g_rfom_play_ms;
-          fprintf(stderr, "[aspect] present stretch x%.3f (camera set %lld ms ago, 3D scene %lld ms ago, look code %lld ms ago)%s%c", (double)m,
-                  cam ? (long long)(now - cam) : -1LL, scene ? (long long)(now - scene) : -1LL, pl ? (long long)(now - pl) : -1LL,
+          fprintf(stderr, "[aspect] present stretch x%.3f (camera set %lld ms ago, 3D scene %lld ms ago, look code %lld ms ago, tick %llu)%s%c", (double)m,
+                  cam ? (long long)(now - cam) : -1LL, scene ? (long long)(now - scene) : -1LL, pl ? (long long)(now - pl) : -1LL, now,
                   m != m0 ? ": held at 16:9 until play or a steady 3D scene (RFOM_ASPECT_REARM_MS)" : "", 10); } }
     return m;
 }
