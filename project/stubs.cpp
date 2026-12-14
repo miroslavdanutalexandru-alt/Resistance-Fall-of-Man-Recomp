@@ -1620,20 +1620,70 @@ extern "C" void rfom_mp_scert_win(int tag, uint32_t sess)
     fflush(wf);
 }
 
+/* GitHub R1 #52: surround still came up as stereo on some launches (0.4.3). The mixer's pan block
+ * (TOC cell 0x6B6A48 in game.elf, 0x7841D8 in the front end) gets the surround channel mask
+ * (+0x10 = 0xE7 for 5.1, 0xFF for 7.1) from the speaker-mode setter 0x520D9C / 0x51E9CC when the
+ * sound setup sets the bus count, but a stale copy of the whole block taken while it was still
+ * stereo (mask 0x42) can land after it: the config (+0xAC) says 8 channels, the pan block says 2,
+ * and the session mixes front L/R only. Watch the block while the game runs; when the configured
+ * surround mode and the mask disagree, run the game's own setter again. RFOM_SURROUND_WATCHDOG=0
+ * turns this off. */
+extern "C" uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                   uint64_t, uint64_t, uint64_t, uint64_t);
+static void rfom_surround_watchdog_start(void)
+{
+    static volatile LONG started = 0;
+    if (started || InterlockedExchange(&started, 1)) return;
+    const char* e = getenv("RFOM_SURROUND_WATCHDOG");
+    if (e && *e && atoi(e) == 0) return;
+    struct Addr { uint32_t cfg_cell, pan_cell, cfg, pan, opd; };
+    static const Addr tab[2] = { { 0x006B6A10u, 0x006B6A48u, 0x1035D480u, 0x1035D390u, 0x006AC9B0u },    /* game.elf */
+                                 { 0x007841A0u, 0x007841D8u, 0x1041B000u, 0x1041AF10u, 0x007733A8u } };  /* EBOOT */
+    static const Addr* a = nullptr;
+    for (const Addr& t : tab)
+        if (vm_read32(t.cfg_cell) == t.cfg && vm_read32(t.pan_cell) == t.pan) a = &t;
+    if (!a) return;
+    CreateThread(NULL, 0, [](LPVOID) -> DWORD {
+        int fixes = 0;
+        for (;;) {
+            Sleep(100);
+            const int sp = rfom_speaker_layout();
+            if (sp != 6 && sp != 8) return 0;
+            const uint32_t mode = vm_read32(a->cfg + 0xAC), want = mode == 8 ? 0xFFu : 0xE7u;
+            if ((mode != 6 && mode != 8) || vm_read32(a->pan + 0x10) == want) continue;
+            Sleep(50);   /* the setter may be mid-way on the game's thread */
+            const uint32_t mode2 = vm_read32(a->cfg + 0xAC), m2 = vm_read32(a->pan + 0x10);
+            if (mode2 != mode || m2 == want) continue;
+            ppu_guest_call(a->opd, mode == 8 ? 3 : 2, 0, 0, 0, 0, 0, 0, 0);
+            fprintf(stderr, "[audio] surround channel mask lost (0x%X, %u ch configured) -- re-applied (surround watchdog)%c",
+                    m2, mode, 10);
+            char l[128]; snprintf(l, sizeof l, "watchdog: mask 0x%X with mode %u -> re-applied, now 0x%X", m2, mode,
+                                  vm_read32(a->pan + 0x10));
+            snd_log(l);
+            if (++fixes >= 50) return 0;
+            Sleep(1000);
+        }
+    }, NULL, 0, NULL);
+}
+
 extern "C" void rfom_snd_note(int kind, uint32_t v, uint32_t lr, uint32_t extra)
 {
     static volatile LONG cnt[8];
+    rfom_surround_watchdog_start();
     if (kind == 2) s_snd_slot = extra;
     /* GitHub R1 #39 / #52: surround came up as plain stereo at random (about 1 launch in 4 under
      * CPU load). The sound engine's init sets a stereo bus count (2) before the sound setup sets the
      * real one, and a stale copy of the mixer's channel-mask block taken in that window can be written
      * back after the surround setup -- the session then mixes L/R only. With a surround layout
      * configured, that first stereo bus count is set to the surround one instead, so no stereo state
-     * ever exists to be written back. RFOM_SURROUND_INIT_FIX=0 turns this off. */
+     * ever exists to be written back. RFOM_SURROUND_INIT_FIX=1 turns this on. Off by default since
+     * #52 (0.4.3): it did not stop the write-back -- the mixer's own init still selects stereo from
+     * the first bus count before this runs -- and with it on the mask was lost on 9 of 15 forced-5.1/7.1
+     * York launches (1 of 11 with it off); the surround watchdog above repairs the mask either way. */
     if (kind == 1) {
         static volatile LONG first = 0;
         static int on = -1;
-        if (on < 0) { const char* e = getenv("RFOM_SURROUND_INIT_FIX"); on = (e && *e) ? atoi(e) != 0 : 1; }
+        if (on < 0) { const char* e = getenv("RFOM_SURROUND_INIT_FIX"); on = (e && *e) ? atoi(e) != 0 : 0; }
         const bool is_first = InterlockedExchange(&first, 1) == 0;
         const int sp = (on && is_first && v == 2 && extra) ? rfom_speaker_layout() : 0;
         if (sp == 6 || sp == 8) {
@@ -1658,9 +1708,17 @@ extern "C" void rfom_snd_mode(int surround, double c_pct, double nan_pct)
     n++; last = surround;
     char nm[32] = "";
     if (s_snd_slot) snd_layout_name(vm_read32(s_snd_slot), nm, sizeof nm);
-    char line[160];
-    snprintf(line, sizeof line, "mode %s C=%.0f%% NaN=%.2f%% layout-in-use=%s",
-             surround ? "surround" : "STEREO", c_pct, nan_pct, nm);
+    /* the mixer's speaker state: cfg (0x6B6A10) +0xA4 channels / +0xAC mode, pan block (0x6B6A48) +4/+8
+     * counts, +0xC mask in use, +0x10 mask asked for; bus flag (0x6B6750) */
+    const uint32_t cfg = vm_read32(0x006B6A10), pan = vm_read32(0x006B6A48), fl = vm_read32(0x006B6750);
+    char line[256];
+    if (cfg != 0x1035D480u || pan != 0x1035D390u)   /* game.elf only (the front end has other addresses) */
+        snprintf(line, sizeof line, "mode %s C=%.0f%% NaN=%.2f%% layout-in-use=%s",
+                 surround ? "surround" : "STEREO", c_pct, nan_pct, nm);
+    else
+        snprintf(line, sizeof line, "mode %s C=%.0f%% NaN=%.2f%% layout-in-use=%s ch=%u mode=%u pan=%u/%u mask=0x%X/0x%X flag=0x%X",
+                 surround ? "surround" : "STEREO", c_pct, nan_pct, nm, vm_read32(cfg + 0xA4), vm_read32(cfg + 0xAC),
+                 vm_read32(pan + 4), vm_read32(pan + 8), vm_read32(pan + 0xC), vm_read32(pan + 0x10), (unsigned)vm_read16(fl));
     snd_log(line);
 }
 /* Resistance port (v145): guest setjmp/longjmp. Both ELFs carry Lua, whose

@@ -4,6 +4,10 @@ Short, plain-language list of what changed in each release. The full technical n
 
 Everything marked *(opt-in)* is off by default: the game looks and plays as before until you turn it on.
 
+## Next release
+
+- **5.1 / 7.1 surround no longer drops to stereo (issue #52)**: on some launches the game's mixer got an old stereo copy of its speaker setup just after switching to 5.1 / 7.1, so the whole session played from the front left and right speakers only. 0.4.2's fix for this didn't stop it (in tests it even made it more likely), so it is off now. Instead the port checks the mixer while you play and, if the surround setup was lost, runs the game's own speaker setup again within a fraction of a second (all forced 5.1 / 7.1 test launches ended in surround). `RFOM_SURROUND_WATCHDOG=0` = old.
+
 ## 0.4.3-beta
 
 Louder, correctly placed sound on stereo speakers and headphones.
