@@ -508,6 +508,33 @@ extern int rfom_zoom_hold_blocked(void);
 extern volatile int g_rfom_input_kbm;
 extern volatile double g_rfom_view_fov;
 volatile unsigned long g_rfom_play_frames = 0;   /* stubs.cpp rfom_mouselook_pre: one per player per frame in play */
+/* PAD_AIM_TEST_RX=<-127..127> / PAD_AIM_TEST_MX=<mouse counts per poll> (diagnostics): turn while the
+ * PAD_AIM_TEST schedule runs (issue #37: zoom while rotating). */
+static volatile int g_aimtest_on = 0;
+static int g_aimtest_rx = 0, g_aimtest_mx = 0;
+static u16 g_aimtest_btn = CELL_PAD_CTRL_R3;   /* PAD_AIM_TEST_BTN=start|select: the schedule presses that instead (issue #2) */
+/* Issue #37: the game ignores an R3 (zoom) press while the right stick is deflected, so zoom (and the
+ * hold mode's un-zoom click) did nothing while turning. PAD_AIM_CENTER=<play frames> (default 6, 0 = off)
+ * centres the right stick the game reads for that many frames from each R3 press (capped at 250 ms so a
+ * menu never holds it). Mouse look adds its turn directly, so mouse players keep turning. */
+static int pad_aim_center_frames(void)
+{
+    static int n = -1;
+    if (n < 0) { const char* e = getenv("PAD_AIM_CENTER"); n = (e && *e) ? atoi(e) : 6; if (n < 0) n = 0; if (n > 30) n = 30;
+                 if (n) printf("[controls] zoom press centres the right stick for %d frame(s) (PAD_AIM_CENTER)\n", n); }
+    return n;
+}
+static void pad_aim_center(u16* digital1, u16* rx, u16* ry)
+{
+    static int prev = 0; static unsigned long until_f = 0; static ULONGLONG until_ms = 0;
+    const int r3 = (*digital1 & CELL_PAD_CTRL_R3) != 0;
+    const int n = pad_aim_center_frames();
+    if (!n) return;
+    if (r3 && !prev) { until_f = g_rfom_play_frames + (unsigned long)n; until_ms = GetTickCount64() + 250; }
+    prev = r3;
+    if (until_ms && (long)(until_f - g_rfom_play_frames) > 0 && GetTickCount64() < until_ms) { *rx = 128; *ry = 128; }
+    else until_ms = 0;
+}
 static u16 pad_aim_hold(int src, u16 btns, int reset)
 {
     static int old = -1;
@@ -521,15 +548,20 @@ static u16 pad_aim_hold(int src, u16 btns, int reset)
     if (tst < 0) { const char* e = getenv("PAD_AIM_TEST"); tst = 0;
                    for (const char* p = e; p && *p && tn < 64; ) { char* q; unsigned a = (unsigned)strtoul(p, &q, 10); if (*q != ':') break;
                        unsigned b = (unsigned)strtoul(q + 1, &q, 10); tsch[tn][0] = a; tsch[tn][1] = b; tn++; p = *q == ',' ? q + 1 : q; }
-                   if (tn) { tst = 1; printf("[aimtest] %d press/release step(s); waiting for logs\\aimtest.now\n", tn); } }
+                   if (tn) { tst = 1; fprintf(stderr, "[aimtest] %d press/release step(s); waiting for logs\\aimtest.now\n", tn); }
+                   if ((e = getenv("PAD_AIM_TEST_RX")) && *e) g_aimtest_rx = atoi(e);
+                   if ((e = getenv("PAD_AIM_TEST_MX")) && *e) g_aimtest_mx = atoi(e);
+                   if ((e = getenv("PAD_AIM_TEST_BTN")) && !_stricmp(e, "start")) g_aimtest_btn = CELL_PAD_CTRL_START;
+                   if (e && !_stricmp(e, "select")) g_aimtest_btn = CELL_PAD_CTRL_SELECT; }
     int tlog = 0;
     if (tst == 1 && src == 0) { const ULONGLONG n = GetTickCount64();
-        if (n - tchk >= 250) { tchk = n; if (GetFileAttributesA("logs\\aimtest.now") != INVALID_FILE_ATTRIBUTES) { tst = 2; tt0 = n; printf("[aimtest] start\n"); } } }
+        if (n - tchk >= 250) { tchk = n; const char* da = getenv("PAD_AIM_TEST_AFTER"); if ((da && *da && g_rfom_play_frames >= (unsigned long)atoi(da)) || GetFileAttributesA("logs\\aimtest.now") != INVALID_FILE_ATTRIBUTES) { tst = 2; tt0 = n; g_aimtest_on = 1; fprintf(stderr, "[aimtest] start (rx %d, mouse %d)\n", g_aimtest_rx, g_aimtest_mx); } } }
     if (tst == 2 && src == 0) {
         ULONGLONG el = GetTickCount64() - tt0; int i = 0, dn = 0;
         for (; i < tn; i++) { const ULONGLONG per = tsch[i][0] + tsch[i][1]; if (el < per) { dn = el < tsch[i][0]; break; } el -= per; }
-        if (i >= tn) { tst = 3; printf("[aimtest] done\n"); }
-        else { btns = (u16)(dn ? (btns | CELL_PAD_CTRL_R3) : (btns & ~CELL_PAD_CTRL_R3)); if (g_rfom_play_frames != tlf) { tlf = g_rfom_play_frames; tlog = 1; } }
+        if (i >= tn) { tst = 3; g_aimtest_on = 0; fprintf(stderr, "[aimtest] done\n"); }
+        else { btns = (u16)(dn ? (btns | g_aimtest_btn) : (btns & ~g_aimtest_btn));
+               if (g_aimtest_btn != CELL_PAD_CTRL_R3 && dn) { static int pn = -1; if (pn != i) { pn = i; fprintf(stderr, "[aimtest] t=%llu tick=%llu press %d%c", GetTickCount64() - tt0, GetTickCount64(), i, 10); } } if (g_rfom_play_frames != tlf) { tlf = g_rfom_play_frames; tlog = 1; } }
         reset = 0;
     }
     if (!old) {
@@ -542,7 +574,7 @@ static u16 pad_aim_hold(int src, u16 btns, int reset)
         if (pcx_aim_hold(&st[src], (btns & CELL_PAD_CTRL_R3) != 0, rfom_is_zoomed(), g_rfom_view_fov,
                          GetTickCount64(), g_rfom_play_frames, reset)) btns |= CELL_PAD_CTRL_R3;
         else btns &= (u16)~CELL_PAD_CTRL_R3;
-        if (tlog) printf("[aimtest] t=%llu f=%lu in=%d out=%d zoomed=%d fov=%.2f reset=%d tries=%d\n",
+        if (tlog) fprintf(stderr, "[aimtest] t=%llu f=%lu in=%d out=%d zoomed=%d fov=%.2f reset=%d tries=%d\n",
                          GetTickCount64() - tt0, g_rfom_play_frames, tin, (btns & CELL_PAD_CTRL_R3) != 0, rfom_is_zoomed(),
                          (double)g_rfom_view_fov, reset, st[src].tries);
         if (st[src].tries != was && st[src].tries > 1 && said < 40) {
@@ -614,6 +646,7 @@ volatile unsigned long long g_rfom_play_ms = 0;   /* v162: last tick the in-play
 volatile unsigned long long g_rfom_drive_ms = 0;  /* issue #14: last tick a vehicle's driver input code ran for the keyboard player (stubs.cpp rfom_drive_note) */
 volatile unsigned long long g_rfom_dualpistol_ms = 0;  /* last tick the keyboard player was seen holding the Reapers (stubs.cpp dualpistol_watch) */
 volatile int g_rfom_pause_ui = 0;   /* v162c: the pause menu loaded its text (stubs.cpp); cleared when play resumes */
+volatile unsigned long long g_rfom_menu_press_ms = 0;   /* #2: Start / Select pressed during play (rsx_d3d12_backend.c) */
 volatile double g_rfom_view_fov = 82.0;   /* v190e: the player's view FOV (stubs.cpp rfom_fov_note) */
 volatile int g_rfom_space_start = 0;   /* v160v: set by stubs.cpp while a level intro card waits for Start */
 volatile int g_rfom_use_kbm = 0;              /* an INTERACT key is held */
@@ -822,7 +855,9 @@ static void pad_poll_keyboard(void)
     if (!loaded) { loaded = 1; kbm_load(); }
 
     PadHostState* hs = &s_host_state[0];
-    if (!pad_host_window_focused()) {
+    static int aimtest_bg = -1;   /* PAD_AIM_TEST runs (diagnostics) in a background window too */
+    if (aimtest_bg < 0) aimtest_bg = getenv("PAD_AIM_TEST") ? 1 : 0;
+    if (!pad_host_window_focused() && !aimtest_bg) {
         /* Release everything on focus loss, or a key held while alt-tabbing
          * would stay down forever; and give the mouse back. */
         hs->buttons = 0;
@@ -969,6 +1004,7 @@ static void pad_poll_keyboard(void)
     last = now; ql = qn;
     long mdx = InterlockedExchange(&g_kbm_mouse_dx, 0), mdy = InterlockedExchange(&g_kbm_mouse_dy, 0);
     if (!g_kbm_capture) mdx = mdy = 0;
+    if (g_aimtest_on && g_aimtest_mx) { mdx += g_aimtest_mx; InterlockedExchangeAdd(&g_kbm_ml_dx, g_aimtest_mx); }   /* PAD_AIM_TEST_MX */
     g_kbm_mouse_abs += (unsigned long long)(labs(mdx) + labs(mdy));   /* v159: grab escape meter */
     /* v160: menus (front end, ResistanceFoM.exe) on keyboard & mouse. The
      * front end only knows the d-pad and Cross/Circle, so: moving the mouse
@@ -1236,6 +1272,7 @@ static void pad_poll_keyboard(void)
         g_kbm_wheel_look_off = on;
     }
     hs->analog_rx = kbm_drive_rx(drive_steer, hs->analog_rx);
+    if (g_aimtest_on && g_aimtest_rx) { hs->analog_rx = (u8)(128 + g_aimtest_rx); krx = g_aimtest_rx; }   /* PAD_AIM_TEST_RX: a turning stick */
     g_ml_fed_rx = (int)hs->analog_rx - 128; g_ml_fed_ry = (int)hs->analog_ry - 128;
     g_ml_rs_keys = (krx || kry); g_ml_kbm_ms = GetTickCount64();
     hs->trigger_l2 = (u8)((btns & CELL_PAD_CTRL_L2) ? 255 : 0);
@@ -2442,6 +2479,15 @@ skip_inject: ;
         } } }
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = hs->analog_rx;
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
+    if (port_no == 0) {
+        pad_aim_center(&data->button[CELL_PAD_BTN_OFFSET_DIGITAL1], &data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X],
+                       &data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y]);
+        /* Issue #2: a Start / Select press during play (the pause menu / documents) for the present pass */
+        static int pmenu = 0;
+        const int mb = (data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & (CELL_PAD_CTRL_START | CELL_PAD_CTRL_SELECT)) != 0;
+        if (mb && !pmenu) { const ULONGLONG n = GetTickCount64(); if (g_rfom_play_ms && n - g_rfom_play_ms < 100) g_rfom_menu_press_ms = n; }
+        pmenu = mb;
+    }
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = hs->analog_lx;
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = hs->analog_ly;
 
