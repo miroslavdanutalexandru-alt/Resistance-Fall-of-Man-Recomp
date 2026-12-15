@@ -10,6 +10,9 @@ rem Sets VSDIR (empty with the portable MSVC libraries). Exit code 1 = no usable
 set "VSDIR="
 set "PORT_TC_PATH="
 set "PORT_TC_MSVC="
+rem A PATH entry wrapped in double quotes ("C:\Program Files (x86)\...") breaks the quoted set lines below and
+rem vcvars64.bat ("\Microsoft was unexpected at this time.", R1 issue #57). Windows doesn't need those quotes.
+set PATH=%PATH:"=%
 if not defined PORT_TOOLS_CACHE set "PORT_TOOLS_CACHE=%~dp0..\tools_cache"
 if /i "%PORT_TOOLCHAIN%"=="system" goto vs
 set "TC=%PORT_TOOLS_CACHE%"
