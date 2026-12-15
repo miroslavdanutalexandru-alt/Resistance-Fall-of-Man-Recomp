@@ -38,7 +38,7 @@ $envs = [ordered]@{ SCREEN_AS_TEX = '0'; CHILD_RSX_ACCUM_FRAME = '1'; CHILD_RFOM
 $before = @{}; Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
 foreach ($b in 'settings.bat', 'user.bat') {
     if (Test-Path $b) {
-        cmd /c "call $b >nul 2>&1 & set" | ForEach-Object {
+        cmd /c "call `".\$b`" >nul 2>&1 & set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) { $envs[$Matches[1]] = $Matches[2] }
         }
     }

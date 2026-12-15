@@ -23,7 +23,8 @@ static const CatGroup g_cat[] = {
     { P_UPSCALE,  "ANTI-ALIASING AND UPSCALING",  "fsr upscale dlsspreset sharpen fsr_sharp objmv", nullptr },
     { P_UPSCALE,  "FRAME GENERATION AND LATENCY", "dlss_fg fg_backend reflex latency", nullptr },
     { P_PERF,     "SHADER CACHE",                 "precompile shaderthreads psolibkeep", nullptr },
-    { P_PERF,     "RENDERER",      "barrierbatch gpuupload psomemo presentnoclear fsrfastmatch rtvtxfast", nullptr },
+    // same-picture renderer micro-optimisations, all Off: no measurable gain in the 12-16 A/B (3x each, level20)
+    { P_HIDDEN,   "EXPERIMENTAL (RENDERER)",      "barrierbatch gpuupload psomemo presentnoclear fsrfastmatch rtvtxfast", nullptr },
     { P_CONTROLS, "MOUSE",                        "@mouse msensy adssens aimhold aimassist grab_mouse crosshair xhair_color xhair_size", nullptr },
     { P_CONTROLS, "CONTROLLER",                   "@padint deadzone curve padbackend padglyphs nswap lightbar "
                                                   "pad_disconnect_pause pad_southpaw p1pad rumble enterbtn padbg outerdz antidz trigdz turnboost modernaim moderncurve moderndz crouchmode",

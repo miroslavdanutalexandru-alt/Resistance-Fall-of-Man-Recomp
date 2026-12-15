@@ -6,6 +6,7 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **Performance page tidied**: the six *Experimental* renderer switches (batched barriers, Resizable BAR uploads, pipeline memo, present clear skip, fast motion matching, cheaper water checks) are no longer listed. They never changed the picture, but an A/B in level 20 (3 runs each) showed no gain, so they stay Off; their `RSX_*` variables still work.
 - **Updates and rebuilds show a progress window instead of a console window** (Resistance3Port#54): *Update now* / Auto-install and the rebuild after a RecompLauncher update now run hidden behind one small window with a progress bar, the current step and the time left (download, install, then the build's own estimate). If something fails it says why, with *Open log*. `PORT_UPDATE_CONSOLE=1` = the old console window.
 - **Weapon field of view** (RecompLauncher request): Graphics › View and F9 › PC Options now have a separate FOV for the gun in your hands (50 = PS3, up to 80). The game draws the weapon with its own camera, so the Field of view slider never changed it; with a wide view the gun looked huge. Default unchanged. `RFOM_GUN_FOV=<degrees>`.
 - **Build no longer stops with "\Microsoft was unexpected at this time."** (issue #57 in the R1 repo): a folder in the Windows PATH written with quotes around it (e.g. `"C:\Program Files (x86)\..."`) broke the build-tools setup before anything compiled. The quotes are now removed for the build (Windows doesn't need them).
