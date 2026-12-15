@@ -59,6 +59,11 @@ static void lx_register()
            "Sticky Keys / Filter Keys question that takes the focus away (the same for holding Num Lock: Toggle Keys). Only the "
            "shortcuts of features that are off are paused; a feature you use is left alone, and everything is put back when the "
            "game loses the focus or closes. Off: Windows default (old).", "WIN_ACCESS_HOTKEYS_FIX", on_def);
+    // stubs.cpp rfom_gun_fov_adjust: the first-person weapon camera's FOV (game 50)
+    lx_add(1, "gunfov", "Weapon field of view",
+           "How wide the gun in your hands is drawn, in degrees. Higher draws it smaller and further away, which suits "
+           "a wide Field of view; aiming keeps its zoom. 50 is the PS3. Also in game: F9 > PC Options.",
+           "RFOM_GUN_FOV", { {"50  (PS3)", ""}, {"55", "55"}, {"60", "60"}, {"65", "65"}, {"70", "70"}, {"75", "75"}, {"80", "80"} });
     lx_add(0, "skipintro", "Skip intro movies",
            "Skips the opening intro movie if the game plays one when it starts (the same as pressing Start through it). "
            "The game has no logo videos to skip.", "RFOM_SKIP_INTRO", on_def);

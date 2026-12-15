@@ -22,6 +22,7 @@ extern double cellpad_mouse_sens(void);               /* cellPad.c */
 extern void cellpad_set_mouse_sens(double s);
 extern void cellpad_set_glyph_pref(const char* v);
 extern void rfom_fov_set_live(double deg);             /* project/stubs.cpp */
+extern void rfom_gunfov_set_live(double deg);          /* project/stubs.cpp (RFOM_GUN_FOV) */
 
 static int pm_enabled(void)
 {
@@ -86,7 +87,7 @@ static void pm_bat_set(const char* env, const char* v)
 }
 
 /* ---- the options --------------------------------------------------------- */
-enum { PM_FPS, PM_FSR, PM_SENS, PM_FOV, PM_PROMPTS, PM_COUNT };
+enum { PM_FPS, PM_FSR, PM_SENS, PM_FOV, PM_GUNFOV, PM_PROMPTS, PM_COUNT };
 typedef struct { char label[48]; char value[24]; } PmChoice;
 typedef struct { const char* title; const char* help; const char* ini; const char* env; int restart; PmChoice ch[14]; int n, sel, run; } PmOpt;
 static PmOpt s_pm[PM_COUNT];
@@ -144,6 +145,9 @@ static void pm_opts_init(void)
     static const char* const fov[] = { "82  (PS3 original)", "82", "90", "90", "100", "100", "110", "110", "120", "120", NULL };
     char fv[16]; snprintf(fv, sizeof fv, "%d", atoi(pm_env("RFOM_FOV", "82")) ? atoi(pm_env("RFOM_FOV", "82")) : 82);
     pm_add(PM_FOV, "Field of view", "Horizontal degrees. Applies at the next camera change (aim, respawn, checkpoint, level). Zoom kept.", "fov", "RFOM_FOV", 0, fov, fv);
+    static const char* const gfov[] = { "50  (PS3 original)", "50", "55", "55", "60", "60", "65", "65", "70", "70", "75", "75", "80", "80", NULL };
+    char gv[16]; snprintf(gv, sizeof gv, "%d", atoi(pm_env("RFOM_GUN_FOV", "50")) ? atoi(pm_env("RFOM_GUN_FOV", "50")) : 50);
+    pm_add(PM_GUNFOV, "Weapon field of view", "How wide the gun in your hands is drawn (higher = smaller, further away). Applies at the next aim or weapon change.", "gunfov", "RFOM_GUN_FOV", 0, gfov, gv);
     static const char* const gl[] = { "Auto", "", "Keyboard keys", "keys", "Xbox", "xbox", "PlayStation", "ps", "Nintendo", "nintendo", NULL };
     pm_add(PM_PROMPTS, "Button prompts", "Which buttons the game shows with a controller (keyboard shows keys).",
            "padglyphs", "RFOM_PAD_GLYPHS", 0, gl, pm_env("RFOM_PAD_GLYPHS", ""));
@@ -162,6 +166,7 @@ static void pm_apply(int i)
     if (o->ini) pm_ini_set(o->ini, v);
     if (o->env) pm_bat_set(o->env, v);
     if (i == PM_FOV) rfom_fov_set_live(atof(v));
+    if (i == PM_GUNFOV) rfom_gunfov_set_live(atof(v));
     if (i == PM_PROMPTS) cellpad_set_glyph_pref(v);
     fprintf(stderr, "[pcmenu] %s = %s%s%c", o->title, o->ch[o->sel].label, o->restart ? " (next start)" : "", 10);
 }

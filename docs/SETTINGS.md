@@ -62,6 +62,7 @@ Button: **Reset to defaults** (asks first; also on the Graphics and Upscaling & 
 | Texture LOD bias | **Auto** (matches the upscale ratio), 0, -0.5, -1, -1.5, +0.5 | `RSX_LOD_BIAS` | |
 | Shadow map resolution | **Auto** (up to 2x), 1x (PS3), 1.5x, 2x, 3x, Same as resolution | `RFOM_SHADOW_SCALE` | |
 | Field of view | slider 60-150 (default 82, the game's own) | `RFOM_FOV=<degrees>` | Gameplay camera FOV. |
+| Weapon field of view | 50 (PS3) / 55 … 80 | `RFOM_GUN_FOV=<degrees>` (30-120) | FOV of the first-person weapon's own camera: higher draws the gun smaller and further away (suits a wide Field of view). Aiming keeps its zoom. Also in F9 › PC Options. |
 | Colour-blind filter | **Off**, Protanopia, Deuteranopia, Tritanopia | `RFOM_COLORBLIND=1\|2\|3` | Also live in F9. | The filter decodes sRGB to linear light, daltonizes (ReShade *Daltonize* matrices: simulate the deficiency, shift the lost red/green error into green/blue), re-encodes, and runs before HDR encoding. Strength is fixed at full.
 | Colour grading (LUT) (remaster) | **Off**, Original (identity), Custom | `RFOM_LUT=<name>` (`luts\<name>.cube`), `RFOM_LUT_MIX=0..100` | Launcher *Graphics › PC remaster*. 3D colour LUT on the final picture (any .cube LUT_3D_SIZE 2..64, resampled to 16³), before Brightness / colour-blind filter / HDR. `luts\original.cube` = identity (the PS3 look, template for packs). Off: the present pass is unchanged. |
 

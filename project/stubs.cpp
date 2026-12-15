@@ -993,6 +993,36 @@ extern "C" void rfom_fov_set_live(double deg) { s_rfom_fov_live = deg > 0.0 ? de
 extern "C" volatile float g_rsx_aspect_mul;                 /* rsx_d3d12_backend.c */
 extern "C" volatile unsigned long long g_rsx_aspect_ms;
 static double rfom_fov_adjust_base(double f);
+/* RFOM_GUN_FOV: the first-person weapon is drawn with its own camera (game.elf FUN_00019e38: view +0x1480, 0x300
+ * after the world camera +0x1180; FOV = the weapon table's value scaled by the zoom, 50 when not aiming), so
+ * RFOM_FOV never changed the gun. rfom_fov_note flags that camera for the FOV call that follows; its FOV is then
+ * scaled by tan(gun / 2) / tan(50 / 2), so aiming keeps its zoom. 50 / unset = the game's. The PC menu sets it live. */
+static thread_local int tl_gun_cam = 0;
+static volatile double s_rfom_gun_live = -1.0;
+extern "C" void rfom_gunfov_set_live(double deg) { s_rfom_gun_live = deg > 0.0 ? deg : 50.0; }
+static double rfom_gun_fov_adjust(double f)
+{
+    static double k = -1.0, k_for = -2.0;
+    const double base = 50.0, d2r = 3.14159265358979323846 / 180.0;
+    const double live = s_rfom_gun_live;
+    if (live >= 0.0 && live != k_for) {
+        k_for = live;
+        k = (live >= 30.0 && live <= 120.0) ? tan(live * 0.5 * d2r) / tan(base * 0.5 * d2r) : 1.0;
+        fprintf(stderr, "[fov] weapon FOV %.0f (PC menu)%c", live, 10);
+    }
+    if (k < 0.0) {
+        const char* e = getenv("RFOM_GUN_FOV");
+        const double u = e ? atof(e) : 0.0;
+        if (u >= 30.0 && u <= 120.0 && fabs(u - base) > 0.01) {
+            k = tan(u * 0.5 * d2r) / tan(base * 0.5 * d2r);
+            fprintf(stderr, "[fov] weapon FOV %.0f (game default %.0f)%c", u, base, 10);
+        } else k = 1.0;
+    }
+    if (k == 1.0 || !(f > 1.0 && f < 179.0)) return f;
+    double r = 2.0 * atan(tan(f * 0.5 * d2r) * k) / d2r;
+    if (r > 170.0) r = 170.0;
+    return r;
+}
 static thread_local double tl_hp = 1.0;
 static thread_local int tl_hp_lod = 0;
 static thread_local double tl_hp_aspect = 0.0;   /* the 16:9 aspect a Hor+ camera stood for (LOD fix) */
@@ -1069,7 +1099,9 @@ extern "C" double rfom_fov_adjust(double f)
     }
     const double hp = tl_hp;
     tl_hp = 1.0;
-    double r = rfom_fov_adjust_base(f);
+    const int gun = tl_gun_cam;
+    tl_gun_cam = 0;
+    double r = gun ? rfom_gun_fov_adjust(f) : rfom_fov_adjust_base(f);
     if (hp > 1.0 && r > 1.0 && r < 179.0) {
         const double d2r = 3.14159265358979323846 / 180.0;
         r = 2.0 * atan(tan(r * 0.5 * d2r) * hp) / d2r;
@@ -1116,6 +1148,7 @@ extern "C" void rfom_fov_note(uint32_t cam, double f)
     if (!(f > 1.0 && f < 179.0)) return;
     static int any = -1; if (any < 0) any = getenv("RFOM_FOV_ANYCAM") ? 1 : 0;
     if (fabs(f - 82.0) < 0.01) s_rfom_view_cam = cam;
+    tl_gun_cam = s_rfom_view_cam && cam == s_rfom_view_cam + 0x300;   /* RFOM_GUN_FOV: the weapon camera */
     if (rfom_stats_log()) { static uint32_t seen[32]; static int ns = 0; int k = 0;   /* diag: distinct cameras (PORT_STATS_LOG=1) */
       for (; k < ns; k++) if (seen[k] == cam) break;
       if (k == ns && ns < 32) { seen[ns++] = cam;

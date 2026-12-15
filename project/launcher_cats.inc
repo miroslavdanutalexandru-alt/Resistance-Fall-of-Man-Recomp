@@ -17,7 +17,7 @@ static const CatGroup g_cat[] = {
     { P_DISPLAY,  "PICTURE",                      "gamma", nullptr },
     { P_GRAPHICS, "RESOLUTION",                   "res filter", nullptr },
     { P_GRAPHICS, "QUALITY",                      "aniso lodbias shadowscale ssao aoquality", nullptr },
-    { P_GRAPHICS, "VIEW",                         "@fov", nullptr },
+    { P_GRAPHICS, "VIEW",                         "@fov gunfov", nullptr },
     { P_GRAPHICS, "ACCESSIBILITY",                "colorblind", nullptr },
     { P_GRAPHICS, "PC REMASTER (OFF = PS3 LOOK)", "mblur lut lutmix", nullptr },
     { P_UPSCALE,  "ANTI-ALIASING AND UPSCALING",  "fsr upscale dlsspreset sharpen fsr_sharp objmv", nullptr },
