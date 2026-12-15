@@ -18,7 +18,7 @@
   BCUS98107 = Resistance: Fall of Man, BCES00226 = Resistance 2, BCUS98176 = Resistance 3.
 
   Checks (errors stop a real run; -DryRun reports them and exits 1):
-    * VERSION is semver (x.y.z or x.y.z-pre); warns when it is not a pre-release or still 0.1.0.
+    * VERSION is semver (x.y.z or x.y.z-pre); warns when it has no -beta suffix or is still 0.1.0.
     * The release docs and the setup / installer files exist (README, LICENSE, THIRD_PARTY_NOTICES,
       docs\RELEASE_NOTES_BETA.md, docs\REPORTING.md, Setup.bat, setup.ps1, tools\installer\...).
     * The installer file set (computed the way build_installer.ps1 does) contains nothing from the
@@ -146,7 +146,7 @@ if (Test-Path -LiteralPath $versionFile) {
     Write-Host "   VERSION: $ver   -> tag v$ver, asset $($Prof.Short)-Setup-$ver.exe"
     if ($ver -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') { Fail "VERSION '$ver' is not semver (x.y.z or x.y.z-beta[.n]); the launcher's update check compares semver" }
     elseif ($ver -eq '0.1.0') { Fail "VERSION is still 0.1.0" }
-    elseif ($ver -notmatch '-') { Warn "VERSION '$ver' has no pre-release suffix; publish betas as GitHub pre-releases with a -beta version" }
+    elseif ($ver -notmatch '-') { Warn "VERSION '$ver' has no pre-release suffix; use an x.y.z-beta version" }
 } else { Fail "VERSION file missing" }
 
 # ---------------------------------------------------------------- required files
@@ -338,4 +338,4 @@ $sums = @($assets | ForEach-Object { '{0}  {1}' -f (Get-PortFileHash $_ SHA256).
 Write-Host ""
 $sums | ForEach-Object { Write-Host $_ }
 Write-Host ""
-Write-Host "Done ($($warnings.Count) warning(s)). Publish: tag v$ver, GitHub release marked 'pre-release', attach $(($assets | ForEach-Object { Split-Path -Leaf $_ }) -join ', ') and SHA256SUMS.txt." -ForegroundColor Green
+Write-Host "Done ($($warnings.Count) warning(s)). Publish: tag v$ver, full GitHub release (not a pre-release, marked Latest), attach $(($assets | ForEach-Object { Split-Path -Leaf $_ }) -join ', ') and SHA256SUMS.txt." -ForegroundColor Green
