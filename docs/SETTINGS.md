@@ -86,7 +86,6 @@ Button: **Reset to defaults** (asks first; also on the Graphics and Upscaling & 
 | Setting | Choices (default) | Environment variable | Notes |
 |---|---|---|---|
 | Compile shaders before playing | **On**, Off | `PORT_SHADER_PRELOAD` | See *Shader precompile*. |
-| Shared shader list (preload shaders other players recorded) | **On**, Off | `PORT_SHADER_SEED` | On only does something when `shaderseed\pso_seed_r1.txt` exists. See *Shader precompile*. |
 | Shader compile threads | **Auto** (all cores but one), 2-16 | `RSX_PSO_PRECOMPILE_THREADS` | |
 
 Button: **Rebuild shader cache** (asks first).

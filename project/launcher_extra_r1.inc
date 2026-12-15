@@ -787,14 +787,6 @@ static void lx_register()
            "background while you play instead (can hitch briefly). Pros of On: no stutter from shaders already seen. "
            "Cons: longer start-up.",
            "PORT_SHADER_PRELOAD", { {"On", "1"}, {"Off", "0"} });
-    // rsx_d3d12_backend.c psol_seed_load: shaderseed\pso_seed_r1.txt (identifiers only), merged by tools\shader_seed.py
-    lx_add(3, "shaderseed", "Shared shader list (preload shaders other players recorded)",
-           "On: the start-up shader build also builds the pipelines listed in shaderseed\\pso_seed_r1.txt, which ships "
-           "with the port: shaders other players met during play, so they don't hitch the first time you meet them. The "
-           "list holds only shader IDs and pipeline settings, no game code; the shaders themselves come from your own "
-           "game files (the shader scan before Play) and your shader cache, and one not there yet is built in play as "
-           "before. Does nothing when the file is missing. Off: only the shaders already used on this PC.",
-           "PORT_SHADER_SEED", { {"On", "1"}, {"Off", "0"} });
     lx_add(3, "shaderthreads", "Shader compile threads",
            "CPU threads used by Compile shaders before playing. Auto uses every logical core but one.",
            "RSX_PSO_PRECOMPILE_THREADS",

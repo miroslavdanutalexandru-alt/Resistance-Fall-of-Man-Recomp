@@ -8,7 +8,7 @@ A native Windows version of the PS3 game *Resistance: Fall of Man*. Nothing is e
 
 > **No game files and no translated game code are distributed**, in this repository or in the installer. You need your own copy of the game. Setup builds the game on your PC from that copy, and nothing it makes ever leaves your PC. ([Details](docs/TECHNICAL.md#how-it-works))
 
-**New in 0.4.3-beta:** louder, correctly placed sound on stereo speakers and headphones (Auto speaker layout now uses the game's own stereo mix). See the [changelog](docs/CHANGELOG.md).
+**New in 0.4.4-beta:** fewer shader hitches (the shared shader list grew by 844 pipelines), surround sound that stays 5.1 / 7.1, zoom while turning and no stretched flash on the ultrawide pause menu. See the [changelog](docs/CHANGELOG.md).
 
 ## What you need
 

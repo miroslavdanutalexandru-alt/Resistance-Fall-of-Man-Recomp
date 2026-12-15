@@ -8005,11 +8005,12 @@ static int psow_list_add(const PsoRec* r)
     s_psow_recs[s_psow_nrec++] = *r;
     return 1;
 }
-/* PORT_SHADER_SEED (default on; nothing happens without the file): the shared shader list's records for this
- * program and these device caps join the manifest's, after them. */
+/* The shared shader list (always on since 0.4.4; nothing happens without the file): its records for this program
+ * and these device caps join the manifest's, after them. PORT_SHADER_SEED_DISABLE=1 = off (developers only; the old
+ * player switch PORT_SHADER_SEED is ignored, so an Off left in an old settings.bat no longer turns it off). */
 static void psol_seed_load(void)
 {
-    if (!port_native_parse_bool(getenv("PORT_SHADER_SEED"), 1)) return;
+    if (port_native_parse_bool(getenv("PORT_SHADER_SEED_DISABLE"), 0)) return;
     FILE* f = fopen(PSOL_SEED_PATH, "rb");
     if (!f) return;
     const char* prog = psol_prog();
@@ -8034,7 +8035,7 @@ static void psol_seed_load(void)
     fclose(f);
     if (!hdr) { fprintf(stderr, "[shaders] shared shader list %s has a different format: not used%c", PSOL_SEED_PATH, 10); return; }
     if (added) { s_psow_seed0 = first; s_psow_seed_n = added; }
-    fprintf(stderr, "[shaders] shared shader list (%s, PORT_SHADER_SEED): %u pipelines for this program, %u added to the"
+    fprintf(stderr, "[shaders] shared shader list (%s): %u pipelines for this program, %u added to the"
                     " start-up build, %u already known, %u for other GPU features (skipped)%s%c",
             PSOL_SEED_PATH, mine, added, known, other_caps, bad ? ", some lines unreadable" : "", 10);
 }
