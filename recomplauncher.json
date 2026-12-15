@@ -449,6 +449,7 @@
   ],
   "exit_codes": {
     "3": "The game isn't built yet. Run its setup again from the game's page.",
-    "4": "The game's start script (run.bat) couldn't start. Reinstall the game, or report it with the logs folder."
+    "4": "The game's start script (run.bat) couldn't start. Reinstall the game, or report it with the logs folder.",
+    "5": "Building the updated game failed. Run its setup again from the game's page, or report it with logs\\setup_script.log."
   }
 }

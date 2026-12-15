@@ -2526,15 +2526,53 @@ static void dark_titlebar(HWND hw)
     DwmSetWindowAttribute(hw, 35, &cap, sizeof cap);              // DWMWA_CAPTION_COLOR (Windows 11)
 }
 
+// RecompLauncher updates replace the port's files but never run the build again, so the game stayed on the old build
+// (Resistance-Fall-of-Man-Recomp#52). build.bat writes VERSION into build\built_version.txt when it succeeds; when that
+// differs (or is missing), --play first runs the same rebuild as "Update now" (setup.ps1 -Unattended) in a window.
+static std::string read_first_line(const std::string& p)
+{
+    FILE* f = fopen(p.c_str(), "rb");
+    if (!f) return std::string();
+    char b[128] = {};
+    fread(b, 1, sizeof b - 1, f);
+    fclose(f);
+    std::string s = b;
+    const size_t e = s.find_first_of("\r\n");
+    if (e != std::string::npos) s.resize(e);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    return s;
+}
+static bool rebuild_if_stale()
+{
+    const std::string want = read_first_line(path_of("VERSION"));
+    const std::string stamp = path_of("build\\built_version.txt");
+    if (want.empty() || read_first_line(stamp) == want) return true;
+    std::string cl = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + path_of("setup.ps1") + "\" -Unattended";
+    std::string title = "Building the update to " + want + " (a few minutes; the game starts when it is done)";
+    STARTUPINFOA si = { sizeof si };
+    si.lpTitle = &title[0];
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessA(NULL, &cl[0], NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, g_dir, &si, &pi)) return false;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (code) return false;
+    if (FILE* f = fopen(stamp.c_str(), "wb")) { fputs(want.c_str(), f); fclose(f); }   // setup found nothing to build
+    return true;
+}
+
 // "Launcher.exe --play" (RecompLauncher, recomplauncher.json): no window. Rewrites settings.bat from settings.ini (the
 // RecompLauncher may have changed it), runs the shader scan, starts run.bat hidden and waits until the game has closed.
 // Exit codes: 0 = played, 3 = not built yet, game\EBOOT.elf or the game files missing (run Setup, or check the game
-// files folder), 4 = run.bat could not start.
+// files folder), 4 = run.bat could not start, 5 = rebuilding after an update failed (logs\setup_script.log).
 static int play_headless()
 {
     load_settings();
     save_settings();
     if (!game_files_missing().empty()) return 3;
+    if (!rebuild_if_stale()) return 5;
     if (!shaderscan_exe().empty()) scan_thread(NULL);
     lx_auto_backup();
     SetEnvironmentVariableA("PORT_CPU_V3", cpu_is_x86_64_v3() ? "1" : "0");   // read by run.bat

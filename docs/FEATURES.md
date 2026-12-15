@@ -2,6 +2,8 @@
 
 > The detailed part of the old README, moved here unchanged. Where the text says *see Section*, that section is on this page or on another one: [Install](INSTALL.md) · [Controls](CONTROLS.md) · [Features](FEATURES.md) · [Settings](SETTINGS.md) · [Technical](TECHNICAL.md) · [FAQ & known issues](FAQ.md) · [Changelog](CHANGELOG.md). Back to the [README](../README.md).
 
+> **Hidden launcher rows:** from 0.4.0-beta the launcher no longer shows *Advanced ? Testing* and the diagnostic options. Where this page names such a row, set its switch in a `user.bat` file next to `run.bat` instead (one `set "NAME=value"` per line, e.g. `set "PORT_HITCH_LOG=1"`; the launcher and updates never change it). Delete `user.bat` to go back to the defaults.
+
 ## Compendium
 
 Setup reads the game's own weapon, enemy and intel entries (text, pictures and stat sheets) from your copy of the game and makes a local page, `compendium\index.html`. The launcher's **Extras** page has a button that opens it in your web browser; it has a search box. Nothing is downloaded or shipped with the port: the page is made on your PC in a few seconds, and only made again when the game files change. To make it by hand: `python tools\compendium\build_compendium.py` (`--force` makes it again).

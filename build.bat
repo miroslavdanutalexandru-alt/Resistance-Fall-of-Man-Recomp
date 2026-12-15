@@ -141,6 +141,8 @@ rem Intel XeSS (the "Intel XeSS" option): Intel's redistributable libxess.dll, u
 rem Software License (tools\xess\LICENSE.txt, third-party-programs.txt). Missing = the option falls back to FSR 3.1.
 for %%D in (build build_game) do if exist "tools\xess\bin\libxess.dll" copy /Y "tools\xess\bin\libxess.dll" %%D\ >nul
 echo.
+rem build\built_version.txt: the version this build is of (Launcher.exe --play rebuilds when VERSION differs)
+if exist VERSION copy /Y VERSION build\built_version.txt >nul
 echo BUILD SUCCEEDED: build\ResistanceFoM.exe and build_game\ResistanceFoMGame.exe
 echo Start the game with Launcher.exe
 if not defined NOPAUSE pause
