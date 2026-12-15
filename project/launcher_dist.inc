@@ -20,6 +20,8 @@
 #error "define DIST_REPO (owner/name) before including launcher_dist.inc"
 #endif
 
+#include "launcher_progress.inc"   // progress window for updates / rebuilds (no console window)
+
 static bool g_dist_wine = false, g_dist_deck = false;
 static HWND g_dist_hw = NULL;
 static volatile LONG g_dist_upd_done = 0;       // 1: the check finished (g_dist_upd_tag set when newer)
@@ -252,7 +254,8 @@ static std::string dist_no_auto_reason()
     return "";
 }
 
-// Starts tools\update.ps1 in its own console window (it waits for this launcher to close) and closes the launcher.
+// Starts tools\update.ps1 with a progress window (or in its own console window); it waits for this launcher to close,
+// which closes now.
 // `args`: "-Tag <tag>" to update, "-Rollback" to undo an interrupted update.
 static bool dist_run_updater(const std::string& args)
 {
@@ -262,6 +265,11 @@ static bool dist_run_updater(const std::string& args)
     else strcpy_s(ps, "powershell.exe");
     std::string cmd = std::string("\"") + ps + "\" -NoProfile -ExecutionPolicy Bypass -File \"" + path_of("tools\\update.ps1") +
                       "\" -Repo " DIST_REPO " " + args + " -WaitPid " + std::to_string(GetCurrentProcessId());
+    // a progress window (launcher_progress.inc) runs it hidden; PORT_UPDATE_CONSOLE=1 or a failure = the console window
+    if (pg_start_update(cmd + " -Unattended", args == "-Rollback" ? std::string("Undoing the interrupted update") : "Updating to " + std::string(g_dist_upd_tag))) {
+        PostMessageA(g_dist_hw, WM_CLOSE, 0, 0);
+        return true;
+    }
     STARTUPINFOA si = { sizeof si };
     PROCESS_INFORMATION pi = {};
     std::vector<char> cl(cmd.begin(), cmd.end()); cl.push_back(0);

@@ -123,6 +123,9 @@ function Log([string]$m, [string]$color = '') {
     try { [IO.File]::AppendAllText($LogFile, $line + "`r`n", $Utf8) } catch {}
     if ($color) { Write-Host $m -ForegroundColor $color } else { Write-Host $m }
 }
+# The launcher's progress window (project\launcher_progress.inc) sets PORT_UPDATE_PROGRESS=1 and reads these lines.
+$ProgEmit = ($env:PORT_UPDATE_PROGRESS -eq '1')
+function Prog([int]$pct, [string]$text) { if ($ProgEmit) { try { [Console]::Out.WriteLine("@@UPDATE pct=$pct $text"); [Console]::Out.Flush() } catch { } } }
 function Pause-End { if (-not $Unattended) { Write-Host ''; Read-Host 'Press Enter to close' | Out-Null } }
 
 # ---------------------------------------------------------------- the player's files
@@ -246,6 +249,7 @@ try {
             if (-not $rel) { throw "No release found in $Repo" }
             $Tag = $rel.tag_name
         }
+        Prog 20 "Found version $Tag"
         Log "Release $Tag of $Repo (this copy: $(if ($have) { $have } else { 'unknown' }))"
         $asset = @($rel.assets | Where-Object { $_.name -match '-Windows-x64\.zip$' -and $_.name -notmatch '(?i)source|debug|symbols' }) | Select-Object -First 1
         if (-not $asset) { throw "Release $Tag has no <Port>-<version>-Windows-x64.zip; download it from https://github.com/$Repo/releases/tag/$Tag" }
@@ -293,6 +297,7 @@ try {
                         if (([DateTime]::Now - $last).TotalMilliseconds -gt 400) {
                             $last = [DateTime]::Now
                             $pct = if ($total) { [int](100 * $got / $total) } else { 0 }
+                            Prog (30 + [int]([Math]::Min($pct, 100) * 3.2)) ('Downloading the update: {0:N0} / {1:N0} MB' -f ($got / 1MB), ($total / 1MB))
                             Write-Progress -Activity "Downloading $($asset.name)" -Status ('{0:N0} / {1:N0} MB' -f ($got / 1MB), ($total / 1MB)) -PercentComplete ([Math]::Min($pct, 100))
                         }
                     }
@@ -310,6 +315,7 @@ try {
         Log ('Downloaded {0} ({1:N1} MB)' -f $asset.name, ($len / 1MB))
     }
     $ZipFile = (Resolve-Path -LiteralPath $ZipFile).Path
+    Prog 355 'Checking the download'
     $zipHash = Get-Sha $ZipFile
     if ($sumsHash) {
         if ($zipHash -ne $sumsHash) { throw "SHA-256 mismatch: the zip is $zipHash, the release publishes $sumsHash. Not installed." }
@@ -328,6 +334,7 @@ try {
     }
     $newDir = Join-Path $stage 'new'
     if (Test-Path -LiteralPath $newDir) { Remove-Item -LiteralPath $newDir -Recurse -Force }
+    Prog 370 'Unpacking'
     Log ('Unpacking ({0:N0} MB) ...' -f ($unpacked / 1MB))
     [IO.Compression.ZipFile]::ExtractToDirectory($ZipFile, $newDir)
     if ($downloaded) { Remove-Item -LiteralPath $downloaded -Force; $downloaded = $null }   # disk space: the zip is no longer needed
@@ -346,6 +353,7 @@ try {
     if (-not $Tag -and $have -eq $pkgVer -and -not $Force) { Log "This copy is already $have. Nothing to do (-Force installs it again)." 'Green'; if (-not $DryRun) { Remove-Item -LiteralPath $Upd -Recurse -Force }; Pause-End; exit 0 }
 
     # ---- the plan
+    Prog 420 'Comparing files'
     Log 'Comparing files ...'
     $oldMan = Read-Manifest (Join-Path $Root 'install_manifest.txt')
     $newFiles = @(Get-Tree $pkg | Where-Object { $_ -ne 'install_manifest.txt' })
@@ -392,7 +400,7 @@ try {
             $_.ProcessId -ne $PID -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase) })
         if (-not $busy.Count) { break }
         if ((Get-Date) -gt $deadline) { throw "Still running from this folder: $(($busy | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '). Close them and try again." }
-        if (-not $said) { Log "Waiting for $(($busy | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ') to close (up to 10 minutes) ..." 'Yellow'; $said = $true }
+        if (-not $said) { Prog 440 "Waiting for $(($busy | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ') to close"; Log "Waiting for $(($busy | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ') to close (up to 10 minutes) ..." 'Yellow'; $said = $true }
         Start-Sleep -Seconds 2
     }
 
@@ -406,7 +414,7 @@ try {
         $plan.Add(@('R', 'install_manifest.txt'))   # last: the new list of shipped files
         foreach ($p in $plan) {
             $op = $p[0]; $rel = $p[1]; $i++
-            if ($i % 50 -eq 0) { Write-Progress -Activity 'Installing the update' -Status $rel -PercentComplete ([Math]::Min(100, [int](100 * $i / $plan.Count))) }
+            if ($i % 50 -eq 0) { Prog (450 + [int](50 * $i / $plan.Count)) "Installing the new files ($i / $($plan.Count))"; Write-Progress -Activity 'Installing the update' -Status $rel -PercentComplete ([Math]::Min(100, [int](100 * $i / $plan.Count))) }
             $dst = Join-Path $Root (Native $rel); $bak = Join-Path $old (Native $rel)
             if ($rel -eq 'install_manifest.txt' -and -not (Test-Path -LiteralPath $dst)) { $op = 'A' }
             $jw.WriteLine("$op $rel")
@@ -436,6 +444,7 @@ try {
         $setup = Join-Path $Root 'setup.ps1'
         $sa = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $setup, '-Unattended')
         if ((Get-Content -Raw -LiteralPath $setup) -match '\[switch\]\$Update\b') { $sa += '-Update' }
+        Prog 500 'Rebuilding the port (only what changed)'
         Log 'Running Setup (only what the update needs; the log is logs\setup_script.log) ...'
         Push-Location $Root
         try { & powershell.exe @sa; $code = $LASTEXITCODE } finally { Pop-Location }
@@ -443,11 +452,13 @@ try {
     }
     Remove-Item -LiteralPath $Upd -Recurse -Force -ErrorAction SilentlyContinue
     $applied = $false
+    Prog 1000 "Updated to $pkgVer"
     Log "Updated to $pkgVer." 'Green'
     $ok = $true
 } catch {
     $ok = $false
     Log "UPDATE FAILED: $($_.Exception.Message)" 'Red'
+    if ($ProgEmit) { try { [Console]::Out.WriteLine("@@UPDATE fail $($_.Exception.Message -replace '[\r\n]+', ' ')"); [Console]::Out.Flush() } catch { } }
     Log "  at $($_.InvocationInfo.PositionMessage -replace '\s+', ' ')"
     try {
         if ($applied) { [void](Invoke-Rollback) }

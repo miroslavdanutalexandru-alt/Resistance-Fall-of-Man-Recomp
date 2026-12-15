@@ -2528,7 +2528,7 @@ static void dark_titlebar(HWND hw)
 
 // RecompLauncher updates replace the port's files but never run the build again, so the game stayed on the old build
 // (Resistance-Fall-of-Man-Recomp#52). build.bat writes VERSION into build\built_version.txt when it succeeds; when that
-// differs (or is missing), --play first runs the same rebuild as "Update now" (setup.ps1 -Unattended) in a window.
+// differs (or is missing), --play first runs the same rebuild as "Update now" (setup.ps1 -Unattended) with a progress window.
 static std::string read_first_line(const std::string& p)
 {
     FILE* f = fopen(p.c_str(), "rb");
@@ -2549,6 +2549,12 @@ static bool rebuild_if_stale()
     if (want.empty() || read_first_line(stamp) == want) return true;
     std::string cl = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + path_of("setup.ps1") + "\" -Unattended";
     std::string title = "Building the update to " + want + " (a few minutes; the game starts when it is done)";
+    int pc = pg_console_only() ? -1 : pg_run(cl, title, "logs\\setup_script.log");   // launcher_progress.inc
+    if (pc >= 0) {
+        if (pc) return false;
+        if (FILE* f = fopen(stamp.c_str(), "wb")) { fputs(want.c_str(), f); fclose(f); }
+        return true;
+    }
     STARTUPINFOA si = { sizeof si };
     si.lpTitle = &title[0];
     PROCESS_INFORMATION pi = {};
@@ -2601,6 +2607,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmd, int show)
 
     GetModuleFileNameA(NULL, g_dir, MAX_PATH);
     if (char* sl = strrchr(g_dir, '\\')) *sl = 0;
+    if (cmd && strstr(cmd, "--update-progress")) return pg_update_main();   // launcher_progress.inc (a copy in %TEMP%)
     lx_init_dirs();                         // launcher_extra_r1.inc: build_feat\Launcher.exe -> the port folder
     dist_init();                            // launcher_dist.inc: "updates" option, Wine / Deck choices
     lx_register();                          // launcher_extra_r1.inc: the extras' settings (after "updates")
