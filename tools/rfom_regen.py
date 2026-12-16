@@ -198,13 +198,19 @@ def spu(port, tk, eboot, game, work, stage_raw=None):
         d = os.path.join(out, n); fix_includes(d)
         if stage_raw is not None: shutil.copytree(d, os.path.join(stage_raw, n))
         hp = os.path.join(hk, n + '.json')
-        if os.path.exists(hp): spu_post(os.path.join(d, 'spu_recomp.c'), hp)
+        if os.path.exists(hp):
+            f = os.path.join(d, 'spu_recomp.c'); spu_post(f, hp)
+            if n.startswith('jobmod_'):   # hooked jobs too (image 202 = the hottest job); hooked functions stay as is
+                run([sys.executable, os.path.join(HERE, 'spu_writeback.py'), f, f])
+                run([sys.executable, os.path.join(HERE, 'spu_group_entry.py'), f, f])
+                run([sys.executable, os.path.join(HERE, 'spu_selfloop.py'), f])
         else:
             f = os.path.join(d, 'spu_recomp.c')
             run([sys.executable, os.path.join(HERE, 'spu_regcache.py'), f, f]); run([sys.executable, os.path.join(HERE, 'spu_directhop.py'), f])
             if n.startswith('jobmod_'):   # v189: registers stay in locals inside a function
                 run([sys.executable, os.path.join(HERE, 'spu_writeback.py'), f, f])
                 run([sys.executable, os.path.join(HERE, 'spu_group_entry.py'), f, f])   # v191: enter merged groups mid-way
+                run([sys.executable, os.path.join(HERE, 'spu_selfloop.py'), f])   # computed branches inside the function = goto
         # only the files whose content changed are written, so the build compiles only the modules that changed
         c, k, r = sync_tree(d, os.path.join(spudir, n))
         changed += c; kept += k; removed += r

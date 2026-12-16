@@ -73,7 +73,7 @@ $t0 = Get-Date
 $ws = if ($Env.ContainsKey('RSX_START_BACKGROUND')) { 'Hidden' } else { 'Normal' }
 $p = if ($Wrap) {
          # -Wrap: start the level program through another tool (e.g. rdc capture --trigger --keep-alive --)
-         Start-Process $Wrap[0] -ArgumentList (@($Wrap | Select-Object -Skip 1) + @("`"$exe`"", "`"$(Join-Path $dir 'game\game.elf')`"")) -WorkingDirectory $dir -PassThru `
+         Start-Process $Wrap[0] -ArgumentList (@($Wrap | Select-Object -Skip 1) + @("`"$exe`"", "`"$(Join-Path $dir 'game\game.elf')`"")) -WorkingDirectory $dir -PassThru -WindowStyle $ws `
            -RedirectStandardError (Join-Path $dir 'logs\run.log') -RedirectStandardOutput (Join-Path $dir 'logs\run_out.log')
      } else {
          Start-Process $exe -ArgumentList "`"$(Join-Path $dir 'game\game.elf')`"" -WorkingDirectory $dir -PassThru -WindowStyle $ws `

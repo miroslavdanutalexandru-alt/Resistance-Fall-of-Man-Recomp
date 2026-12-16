@@ -6,6 +6,8 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **Faster SPU jobs in busy levels (level 80: about 43 -> 49 fps)**: (1) every SPU job ends with a jump back to the job loop, ~14,000 a second; on Windows that jump walked back through every function in between (`SPU_FAST_HALT=0` = old way). (2) Tight SPU loops that end in a computed branch went back to the dispatcher and saved/reloaded all registers on every pass; a branch that stays in the same function is now a direct jump (the busiest job: 0.116 -> 0.090 ms a run; `SPU_SELFLOOP=0` = old way). (3) The busiest job image now also keeps registers in locals (lifter fix for hooked jobs).
+
 - **Benchmark no longer measures scripted intros**: a level that opens with a scripted player walk ran the benchmark at that sequence's original 30 fps (level 72: 29 fps measured, 83 fps in play). The benchmark now waits for the sequence to end (`RFOM_BENCH_SCRIPT_WAIT`, default 60 s). `RSX_START_BACKGROUND=2`: fully invisible test window.
 
 - **Start without taking the focus** (for testing while the PC is in use): `RSX_START_BACKGROUND=1` opens the game window behind the others without activating it; with `RSX_FOCUS_PAUSE=0` it keeps running there. Off by default.

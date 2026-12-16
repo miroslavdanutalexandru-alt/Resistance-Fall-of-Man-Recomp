@@ -530,6 +530,17 @@ extern "C" void port_ppu_sample_report(void* file, int top)
     fputs(r.c_str(), file ? (FILE*)file : stderr);
 }
 
+extern "C" void (*volatile g_spu_job_begin_hook)(int img);   /* spu_channels.c sjp_begin */
+static int s_spu_img = -1;
+static volatile LONG s_spu_claimed;
+static void pps_start(void);
+static void pps_spu_hook(int img)
+{
+    if (img != s_spu_img || s_spu_claimed || InterlockedExchange(&s_spu_claimed, 1)) return;
+    g_spu_job_begin_hook = NULL;
+    fprintf(stderr, "[ppu-sample] SPU job image %d: sampling its thread (the report says \"main thread\")\n", img);
+    pps_start();
+}
 extern "C" void port_ppu_sample_frame_slow(void)
 {
     const char* e = getenv("PORT_PPU_SAMPLE");
@@ -539,6 +550,17 @@ extern "C" void port_ppu_sample_frame_slow(void)
       if (p && atoi(p) > 0) { int v = atoi(p); s_period_us = (unsigned)(v < 250 ? 250 : v > 20000 ? 20000 : v); } }
     { const char* p = getenv("PORT_PPU_SAMPLE_SEC");
       if (p && atoi(p) > 0) { int v = atoi(p); s_win_sec = (unsigned)(v < 5 ? 5 : v > 600 ? 600 : v); } }
+    /* PORT_PPU_SAMPLE_SPU_IMG=<n>: sample the host thread that first runs SPU job image n
+       (needs SPU_JOB_TIMING=1, which calls the hook) instead of the frame thread. */
+    { const char* p = getenv("PORT_PPU_SAMPLE_SPU_IMG");
+      if (p && *p) { s_spu_img = atoi(p); g_spu_job_begin_hook = pps_spu_hook;
+                     fprintf(stderr, "[ppu-sample] waiting for SPU job image %d (SPU_JOB_TIMING=1 needed)\n", s_spu_img);
+                     return; } }
+    pps_start();
+}
+
+static void pps_start(void)
+{
     QueryPerformanceFrequency(&s_qpf);
     {
         const uint8_t* b = (const uint8_t*)GetModuleHandleW(NULL);

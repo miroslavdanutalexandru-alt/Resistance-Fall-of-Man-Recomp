@@ -125,6 +125,8 @@ void spu_ls_watch_slow(uint32_t lsa, int is_write, const uint8_t* p, uint32_t pc
     }
 }
 
+volatile long g_spu_lj[6];   /* [spu-jobs] longjmp counts: halt, restart, stack-reset, task-resume, irq, other */
+int g_spu_selfloop = 1;      /* tools\spu_selfloop.py branch sites; SPU_SELFLOOP=0 = trampoline every time */
 static SPU_TLS jmp_buf s_spu_halt_env;
 static SPU_TLS int     s_spu_halt_armed = 0;
 
@@ -133,7 +135,7 @@ static SPU_TLS int     s_spu_halt_armed = 0;
 void spu_restart_dispatch(spu_context* ctx)
 {
     g_spu_trampoline_fn = 0;
-    if (s_spu_halt_armed) longjmp(s_spu_halt_env, 2);
+    if (s_spu_halt_armed) { _InterlockedIncrement(&g_spu_lj[1]); longjmp(s_spu_halt_env, 2); }
     fprintf(stderr, "[spu] non-local return outside execution driver at 0x%05X\n", ctx->pc);
     ctx->status = SPU_STATUS_STOPPED_BY_HALT;
 }
@@ -171,7 +173,7 @@ void spu_halt(spu_context* ctx)
                 ctx->gpr[80]._u32[0], ctx->gpr[85]._u32[0]);
         fflush(stderr);
       } }
-    if (s_spu_halt_armed) { s_spu_halt_armed = 0; longjmp(s_spu_halt_env, 1); }
+    if (s_spu_halt_armed) { s_spu_halt_armed = 0; _InterlockedIncrement(&g_spu_lj[0]); longjmp(s_spu_halt_env, 1); }
 }
 
 /* Diagnostic: dump the taskset-policy scheduler's working tables (LS 0x2700..)
@@ -277,6 +279,17 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
          * returns; the drain loop re-enters each queued target until the SPU
          * halts (stop -> longjmp) or the trampoline empties. Nested brsl/bisl
          * calls drain inside their own call brackets (see the lifter). */
+#if defined(_WIN64)
+        {   /* SPU_FAST_HALT (default on): every job ends with a stop longjmp
+             * (~14k/s on busy levels). Frame = 0 makes the CRT longjmp restore
+             * registers directly instead of RtlUnwindEx over every lifted frame;
+             * everything between here and the stop is plain C, no __try/dtors. */
+            static int fast = -1;
+            if (fast < 0) { const char* e = getenv("SPU_FAST_HALT"); fast = !(e && e[0] == '0');
+                            const char* l = getenv("SPU_SELFLOOP"); if (l && l[0] == '0') g_spu_selfloop = 0; }
+            if (fast) ((_JUMP_BUFFER*)s_spu_halt_env)->Frame = 0;
+        }
+#endif
         entry(ctx);
         { static int _e = 0;
           if (getenv("SPU_ARGWATCH") && _e < 8) { _e++;
@@ -2157,7 +2170,7 @@ void spu_check_stack_reset(spu_context* ctx, void (*fn)(spu_context*))
         if (ctx->pc == s_stack_reset[i].entry &&
             fn == spu_lookup(ctx->pc, s_stack_reset[i].image_id)) {
             g_spu_trampoline_fn = 0;
-            longjmp(s_spu_halt_env, 2);
+            _InterlockedIncrement(&g_spu_lj[2]); longjmp(s_spu_halt_env, 2);
         }
 }
 
@@ -3003,12 +3016,15 @@ static void sjp_report(LONG64 now, LONG64 last)
         }
         prev[i].runs = runs; prev[i].tsc = tsc; prev[i].cyc = cyc;
     }
-    fprintf(stderr, "[spu-jobs] %.1fs total: %.0f jobs/s, %.1f ms/s = %.2f cores, %lld unfinished dropped%c",
-            secs, tot_runs / secs, tot_ms / secs, tot_ms / (secs * 1000.0), (long long)InterlockedExchange64(&s_sjp_lost, 0), 10);
+    fprintf(stderr, "[spu-jobs] %.1fs total: %.0f jobs/s, %.1f ms/s = %.2f cores, %lld unfinished dropped | longjmp/s halt %.0f restart %.0f stackreset %.0f taskresume %.0f irq %.0f%c",
+            secs, tot_runs / secs, tot_ms / secs, tot_ms / (secs * 1000.0), (long long)InterlockedExchange64(&s_sjp_lost, 0),
+            _InterlockedExchange(&g_spu_lj[0], 0) / secs, _InterlockedExchange(&g_spu_lj[1], 0) / secs, _InterlockedExchange(&g_spu_lj[2], 0) / secs, _InterlockedExchange(&g_spu_lj[3], 0) / secs, _InterlockedExchange(&g_spu_lj[4], 0) / secs, 10);
 }
+void (*volatile g_spu_job_begin_hook)(int img);   /* port_ppu_sample.cpp PORT_PPU_SAMPLE_SPU_IMG */
 static void sjp_begin(spu_context* ctx, uint32_t jp)
 {
     const int ovl = ctx->resident_ovl;
+    { void (*h)(int) = g_spu_job_begin_hook; if (h) h(ovl); }
     t_sjp_ix = (ovl > 0 && ovl < 256) ? (uint32_t)ovl : 256u;
     s_sjp[t_sjp_ix].pc = (LONG)jp;
     ULONG64 c = 0; QueryThreadCycleTime(GetCurrentThread(), &c);
@@ -3424,7 +3440,7 @@ static void spu_indirect_branch_full(spu_context* ctx)
              * Resume at depth zero so SPU_RET follows the restored guest link. */
             ctx->resident_task = ti;
             g_spu_trampoline_fn = 0;
-            longjmp(s_spu_halt_env, 2);
+            _InterlockedIncrement(&g_spu_lj[3]); longjmp(s_spu_halt_env, 2);
         }
         if (!ti && !ctx->resident_task) ti = spu_taskset_task_image(ctx->pc);
         if (ti) ctx->resident_task = ti;
