@@ -1387,10 +1387,46 @@ static std::string key_text(int a, int k)
     return g_bind[a][k].empty() ? "" : pretty(g_bind[a][k]);
 }
 
+// The frame is drawn into a cached 32-bit DIB section and copied to the window with BitBlt. Graphics::DrawImage of a
+// GDI+ bitmap onto the window DC took 10-15 ms per repaint (most of the paint time: hovering and scrolling felt
+// sluggish). Every pixel is opaque (paint fills the background first), so BitBlt gives the same picture.
+// LAUNCHER_FAST_PAINT=0: the old GDI+ copy.
+static bool g_fast_paint = !getenv("LAUNCHER_FAST_PAINT") || strcmp(getenv("LAUNCHER_FAST_PAINT"), "0") != 0;
+static HDC g_bb_dc = NULL; static HBITMAP g_bb_dib = NULL, g_bb_old = NULL; static Bitmap* g_bb = nullptr; static int g_bb_w = 0, g_bb_h = 0;
+static Bitmap& backbuf(int w, int h)
+{
+    w = std::max(w, 1); h = std::max(h, 1);
+    if (g_bb && g_bb_w == w && g_bb_h == h) return *g_bb;
+    delete g_bb; g_bb = nullptr;
+    if (g_bb_dc) { SelectObject(g_bb_dc, g_bb_old); DeleteObject(g_bb_dib); DeleteDC(g_bb_dc); g_bb_dc = NULL; g_bb_dib = NULL; }
+    g_bb_w = w; g_bb_h = h;
+    if (g_fast_paint) {
+        BITMAPINFO bi = {}; bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        g_bb_dib = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if (g_bb_dib && bits && (g_bb_dc = CreateCompatibleDC(NULL)) != NULL) {
+            g_bb_old = (HBITMAP)SelectObject(g_bb_dc, g_bb_dib);
+            g_bb = new Bitmap(w, h, w * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+            return *g_bb;
+        }
+        if (g_bb_dib) DeleteObject(g_bb_dib);
+        g_bb_dib = NULL;
+    }
+    g_bb = new Bitmap(w, h, PixelFormat32bppPARGB);
+    return *g_bb;
+}
+static void present_backbuf(HDC hdc, Graphics& g, Bitmap& bmp)
+{
+    if (g_bb_dc) { g.Flush(FlushIntentionSync); BitBlt(hdc, 0, 0, g_bb_w, g_bb_h, g_bb_dc, 0, 0, SRCCOPY); return; }
+    Graphics screen(hdc);
+    screen.DrawImage(&bmp, 0, 0);
+}
+
 static void paint(HDC hdc)
 {
     RECT cr; GetClientRect(g_hw, &cr);
-    Bitmap bmp(cr.right, cr.bottom, PixelFormat32bppPARGB);
+    Bitmap& bmp = backbuf(cr.right, cr.bottom);
     Graphics g(&bmp);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
@@ -1692,8 +1728,7 @@ static void paint(HDC hdc)
         } else g_scan.skip_btn = RectF();
     }
 
-    Graphics screen(hdc);
-    screen.DrawImage(&bmp, 0, 0);
+    present_backbuf(hdc, g, bmp);
 }
 
 // ---- interaction ----------------------------------------------------------
