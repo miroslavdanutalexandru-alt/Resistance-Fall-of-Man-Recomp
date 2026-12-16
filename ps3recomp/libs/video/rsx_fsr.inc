@@ -1263,7 +1263,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
  * that overflows its 32 MB arena gives the rest of the batch the jitter-only
  * path the matcher uses when its history is full (counted in the log). */
 typedef struct {
-    D3D12DrawRecord* dr; char* dst; u32 coff; int vs_idx; u32 fr, cnt; float uf; u8 kind, full; float epi[12];
+    D3D12DrawRecord* dr; char* dst; u32 coff; int vs_idx; u32 fr, cnt; float uf; u8 kind, full; u16 lo, rows; float epi[12];   /* kind 0 = run snapshot, 1 = frame end, 2 = delta rows lo..lo+rows */
 } FsrMmd;
 #define MMD_ARENA (32u << 20)
 #define MMD_MAX   (MAX_DRAWS * 2u)
@@ -1334,17 +1334,33 @@ static void fsr_mmd_seal(const D3D12DrawRecord* draws)
     InterlockedIncrement(&s_mmd_sealed);
     WakeByAddressSingle((PVOID)&s_mmd_pub[b]);
 }
+static int s_mmd_delta = -1;   /* R1_MM_DELTA (default 1): snapshot only the constant rows written since the last snapshot */
+static int s_mmd_bank_ok;      /* walker: a full snapshot has been queued */
+static int s_mmd_delta_chk = -1;
+static __declspec(align(16)) char s_mmd_bank[512u * 16u];   /* the matcher's copy of the bank (one matching thread at a time) */
 static void mmd_push(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi)
 {
     dr->fsr = 0; dr->fsr_up = 0.0f;
     if (!dr->rt_off || dr->rt_off != g_fsr_scene_off) return;
     const int b = T_DRAWS == s_draws_buf[1];
-    const VPVSEntry* ve = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? &s_d3d.vp_vs[vs_idx] : NULL;
-    const int full = !ve || ve->c_all || !ve->crun_n;
-    u32 bytes = 512u * 16u;
-    if (!full) { bytes = 0; for (u32 r = 0; r < ve->crun_n; r++) bytes += (u32)ve->crun[r][1] * 16u; }
+    if (s_mmd_delta < 0) { const char* d = getenv("R1_MM_DELTA"); s_mmd_delta = (d && *d) ? (atoi(d) > 0) : 1; }
+    /* csrc is the walker's rsx_state bank; its write range (rsx_commands.c) is only used here */
+    rsx_state* const st = (rsx_state*)(csrc - offsetof(rsx_state, vertex_constants));
+    const VPVSEntry* ve = NULL;
+    u32 lo = 0, rows = 0, bytes;
+    int full = 0;
+    if (s_mmd_delta) {
+        if (!s_mmd_bank_ok) rows = 512u;
+        else if (st->vertex_constants_dirty) { lo = st->vertex_constants_lo; rows = st->vertex_constants_hi - lo + 1u; }
+        bytes = rows * 16u;
+    } else {
+        ve = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? &s_d3d.vp_vs[vs_idx] : NULL;
+        full = !ve || ve->c_all || !ve->crun_n;
+        bytes = 512u * 16u;
+        if (!full) { bytes = 0; for (u32 r = 0; r < ve->crun_n; r++) bytes += (u32)ve->crun[r][1] * 16u; }
+    }
     FsrMmd* e = mmd_new(bytes);
-    if (!e) {   /* arena full: jitter only, as the matcher does with its history full */
+    if (!e) {   /* arena full: jitter only, as the matcher does with its history full (a delta stays pending) */
         s_mmd_over++;
         if (!s_fsr_hist_mapped) return;
         const u32 fr = s_fsr_rec_frame; const float uf = g_up_frac;
@@ -1355,11 +1371,22 @@ static void mmd_push(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csr
         vpx[4] = epi[4] + nx; vpx[5] = epi[5] + ny;
         return;
     }
-    e->kind = 0; e->full = (u8)full; e->dr = dr; e->dst = dst; e->vs_idx = vs_idx;
+    e->kind = s_mmd_delta ? 2 : 0; e->full = (u8)full; e->dr = dr; e->dst = dst; e->vs_idx = vs_idx;
+    e->lo = (u16)lo; e->rows = (u16)rows;
     e->fr = s_fsr_rec_frame; e->uf = g_up_frac; e->cnt = dr->ib_count ? dr->ib_count : dr->vertex_count;
     memcpy(e->epi, epi, sizeof e->epi);
     u8* a = s_mmd_a[b] + e->coff;
-    if (full) memcpy(a, csrc, 512u * 16u);
+    if (s_mmd_delta) {
+        if (rows) memcpy(a, csrc + (size_t)lo * 16u, (size_t)rows * 16u);
+        st->vertex_constants_dirty = 0; s_mmd_bank_ok = 1;
+        if (s_mmd_delta_chk < 0) { const char* d = getenv("R1_MM_DELTA"); s_mmd_delta_chk = (d && atoi(d) == 2); }
+        if (s_mmd_delta_chk) {   /* R1_MM_DELTA=2: the deltas rebuild the bank exactly (walker-side shadow) */
+            static __declspec(align(16)) char sh[512u * 16u]; static u32 nchk, nbad;
+            if (rows) memcpy(sh + (size_t)lo * 16u, csrc + (size_t)lo * 16u, (size_t)rows * 16u);
+            nchk++; if (memcmp(sh, csrc, sizeof sh)) { nbad++; memcpy(sh, csrc, sizeof sh); }
+            if (!(nchk & 0x3FFFFu)) fprintf(stderr, "[FSR] R1_MM_DELTA check: %u draws, %u with a stale bank%c", nchk, nbad, 10);
+        }
+    } else if (full) memcpy(a, csrc, 512u * 16u);
     else for (u32 r = 0; r < ve->crun_n; r++) {
         const size_t n = (size_t)ve->crun[r][1] * 16u;
         memcpy(a, csrc + (size_t)ve->crun[r][0] * 16u, n); a += n;
@@ -1368,13 +1395,15 @@ static void mmd_push(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csr
 }
 static void fsr_record_timed(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi);
 static volatile LONG s_mmd_fin;   /* R1_MM_THREAD: batches the matcher thread has finished */
-/* Match deferred entry i of list b (render thread or matcher thread; cs = that thread's constant bank). */
-static int mmd_run_one(int b, u32 i, char* cs)
+/* Match deferred entry i of list b (render thread or matcher thread). */
+static int mmd_run_one(int b, u32 i)
 {
+    char* const cs = s_mmd_bank;
     const FsrMmd* e = &s_mmd_e[b][i];
     if (e->kind == 1) { fsr_fm_frame_end(e->fr); return 0; }
     const u8* a = s_mmd_a[b] + e->coff;
-    if (e->full) memcpy(cs, a, 512u * 16u);
+    if (e->kind == 2) { if (e->rows) memcpy(cs + (size_t)e->lo * 16u, a, (size_t)e->rows * 16u); }
+    else if (e->full) memcpy(cs, a, 512u * 16u);
     else {
         const VPVSEntry* ve = &s_d3d.vp_vs[e->vs_idx];
         for (u32 r = 0; r < ve->crun_n; r++) {
@@ -1389,7 +1418,6 @@ static int mmd_run_one(int b, u32 i, char* cs)
 }
 static DWORD WINAPI mmd_thread(LPVOID p)
 {
-    static __declspec(align(16)) char cs[512u * 16u];
     LONG k = 0; int m = (int)(intptr_t)p; LONG d = 0; u32 idle = 0;
     for (;;) {
         const LONG s = s_mmd_sealed;
@@ -1398,7 +1426,7 @@ static DWORD WINAPI mmd_thread(LPVOID p)
         _ReadWriteBarrier();
         if (pb > d) {
             const u64 t0 = __rdtsc();
-            for (LONG i = d; i < pb; i++) mmd_run_one(m, (u32)i, cs);
+            for (LONG i = d; i < pb; i++) mmd_run_one(m, (u32)i);
             d = pb; idle = 0;
             if (s_wm_on > 0) s_wm_mt_busy += __rdtsc() - t0;
             continue;
@@ -1437,9 +1465,8 @@ static void fsr_mmd_run(const D3D12DrawRecord* draws)
         const u32 n = s_mmd_n[b];
         if (!n) return;
         const u64 t0 = s_wm_on > 0 ? __rdtsc() : 0;
-        static __declspec(align(16)) char cs[512u * 16u];   /* render thread only */
         u32 nd = 0;
-        for (u32 i = 0; i < n; i++) nd += (u32)mmd_run_one(b, i, cs);
+        for (u32 i = 0; i < n; i++) nd += (u32)mmd_run_one(b, i);
         s_mmd_n[b] = 0; s_mmd_used[b] = 0;
         _mm_sfence();   /* the jitter rows written into the batch's constant slots */
         if (t0) { s_wm_rt_mm += __rdtsc() - t0; s_wm_rt_mm_n += nd; }

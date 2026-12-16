@@ -7,6 +7,7 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 ## Next release
 
 - **Faster with DLSS / FSR / frame generation in busy scenes (level 50: about 54.6 -> 58.3 fps)**: the per-draw motion matching (~5 ms a frame there) now runs on its own thread while the game's draws are still being recorded, instead of on the command walker the game waits on. Match quality is unchanged. `R1_MM_THREAD=0` = old way (launcher: Advanced › Testing › *Motion matching on its own thread*).
+- **A bit faster again with DLSS / FSR / frame generation in busy scenes (level 50: about 54.5 -> 59.5 fps)**: the motion matcher now gets only the shader constants that changed since the previous draw instead of a full copy for every draw. `R1_MM_DELTA=0` = old way.
 
 - **Faster SPU jobs in busy levels (level 80: about 43 -> 49 fps)**: (1) every SPU job ends with a jump back to the job loop, ~14,000 a second; on Windows that jump walked back through every function in between (`SPU_FAST_HALT=0` = old way). (2) Tight SPU loops that end in a computed branch went back to the dispatcher and saved/reloaded all registers on every pass; a branch that stays in the same function is now a direct jump (the busiest job: 0.116 -> 0.090 ms a run; `SPU_SELFLOOP=0` = old way). (3) The busiest job image now also keeps registers in locals (lifter fix for hooked jobs).
 
