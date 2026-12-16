@@ -2186,10 +2186,14 @@ static HWND create_window(u32 width, u32 height, const char* title)
         if (!(ka && ka[0] == '0'))
             SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
     }
+    /* RSX_START_BACKGROUND=1 (default off; for test runs while someone else uses the PC): the window opens behind
+     * the others and is never activated, so starting the game doesn't take the keyboard focus. */
+    const char* sbg = getenv("RSX_START_BACKGROUND");
+    const int start_bg = sbg && sbg[0] == '1';
     HWND hw = CreateWindowExA(
         0, "ps3recomp_d3d12",
         title ? title : "ps3recomp (D3D12)",
-        pc_win_style() | WS_VISIBLE,
+        pc_win_style() | (start_bg ? 0 : WS_VISIBLE),
         wx, wy,
         wr.right - wr.left, wr.bottom - wr.top,
         NULL, NULL, GetModuleHandle(NULL), NULL);
@@ -2221,9 +2225,14 @@ static HWND create_window(u32 width, u32 height, const char* title)
                 cr.right, cr.bottom, cw, ch, dpi * 100u / 96u,
                 s_dpi_state == 3 ? "per-monitor v2" : s_dpi_state == 2 ? "per-monitor" : s_dpi_state == 1 ? "system" :
                 "none (Windows scales the window)", 10);
-        if (start_bl)
-            disp_set_borderless(hw, 1);
-        pc_claim_foreground(hw);
+        if (start_bg) {
+            SetWindowPos(hw, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
+            fprintf(stderr, "[focus] RSX_START_BACKGROUND: window opened behind the others, not activated%c", 10);
+        } else {
+            if (start_bl)
+                disp_set_borderless(hw, 1);
+            pc_claim_foreground(hw);
+        }
         { HANDLE th = CreateThread(NULL, 0, pc_quit_thread, NULL, 0, NULL); if (th) CloseHandle(th); }
     }
     return hw;
