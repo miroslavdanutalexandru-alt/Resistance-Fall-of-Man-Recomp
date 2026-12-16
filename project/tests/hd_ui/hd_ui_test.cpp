@@ -578,7 +578,7 @@ static int test_gpu_safety(const fs::path& root)
 	CHECK(cl.find(L" -t ") == std::wstring::npos && cl.find(L" -j ") == std::wstring::npos && cl.find(L" -g ") == std::wstring::npos);
 	CHECK(cl.find(L" -c") == std::wstring::npos && cl.find(L" -n realesrgan-x4plus -s 4 ") != std::wstring::npos);
 	const std::wstring sl = upscaler_cmdline("x.exe", "m", 1, safe_settings.tile, "i", "o", {}, 0, safe_settings.conservative);
-	CHECK(sl.find(L" -t 64 -g 1 -j 1:1:1 -c") != std::wstring::npos);
+	CHECK(sl.find(L" -t 64 -g 1 -j 1:1:4 -c") != std::wstring::npos);
 	CHECK(normal_settings.tile == 0 && !normal_settings.conservative && safe_settings.tile == 64 && safe_settings.conservative);
 	CHECK(find_model(gpu_default_model) && find_model("realesrgan-x4plus") == find_model("x4plus") && find_model("animevideov3") == find_model("fast"));
 	CHECK(std::string(find_model(gpu_default_model)->file) == "realesrgan-x4plus" && find_model(cpu_default_model)->from == From::bundled);

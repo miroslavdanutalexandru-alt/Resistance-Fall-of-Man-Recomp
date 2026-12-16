@@ -144,14 +144,14 @@ namespace hdpack
 
 	// How the upscaler runs. On the GPU: one run for every texture, the upscaler's own tile size (0: by the card's memory)
 	// and threads; --safe: conservative mode (-c: fp32, no fp16 / int8 / cooperative matrix / subgroup ops), 64 px tiles
-	// and one image at a time (-j 1:1:1), still one run. On the CPU: 200 px tiles (a tile is one parallel job for all
+	// and one image at a time on the GPU (-j 1:1:4: 4 threads only save the PNGs), still one run. On the CPU: 200 px tiles (a tile is one parallel job for all
 	// threads), 8 textures per run (a run can be cancelled and continued; the model is loaded once per run).
 	struct Settings
 	{
 		const char* name;
 		int tile;          // -t (0: the upscaler's choice)
 		size_t batch;      // textures per upscaler run (0: all in one)
-		bool conservative; // -c -j 1:1:1
+		bool conservative; // -c -j 1:1:4
 	};
 	constexpr Settings normal_settings = { "normal", 0, 0, false };
 	constexpr Settings safe_settings = { "safe", 64, 0, true };
@@ -977,7 +977,7 @@ namespace hdpack
 		if (tile > 0) cl += L" -t " + std::to_wstring(std::max(32, tile));
 		if (cpu_threads > 0) return cl + L" -j 1:" + std::to_wstring(cpu_threads) + L":1 -g -1";
 		if (gpu >= 0) cl += L" -g " + std::to_wstring(gpu);
-		return conservative ? cl + L" -j 1:1:1 -c" : cl;
+		return conservative ? cl + L" -j 1:1:4 -c" : cl;   // one image at a time on the GPU, 4 threads saving PNGs (2x faster)
 	}
 
 	// The bytes of a file from `from` on, while another process may still be writing it
