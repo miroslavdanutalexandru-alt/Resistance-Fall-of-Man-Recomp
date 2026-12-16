@@ -259,12 +259,15 @@ namespace hdgame
 		TexInfo tex;
 		std::string archive, header, texel;   // archive path, member names
 		bool image = false;                   // a loose image (none in R1; see hd_ui_pack.cpp's pack_name)
+		TexInfo full;                         // HDUIPack --world (unused here)
+		uint64_t half_key = 0;
 	};
 
 	// Every packable texture of the archive, by key (the first asset wins a duplicate)
 	struct Scan
 	{
 		std::map<uint64_t, Source> textures;
+		std::map<uint64_t, Source> originals;   // HDUIPack --world (unused here)
 		std::map<std::string, unsigned> skipped;
 		unsigned assets = 0, archives = 0;
 	};
@@ -330,6 +333,11 @@ namespace hdgame
 		const rsx_tex_layout tl = layout0(t);
 		rsx_texture_decode_reference(rgba, t.w * 4u, d, t.w, t.h, &tl, 0);
 	}
+
+	// HDUIPack --world (level textures): not for this game yet
+	constexpr bool world_textures = false;
+	inline Scan scan_levels(const fs::path&, const std::string&, const std::function<void(unsigned, unsigned)>&) { return {}; }
+	inline bool original_dds(const Source&, std::vector<uint8_t>&) { return false; }
 
 	inline fs::path find_usrdir(const fs::path& root, const fs::path& given)
 	{

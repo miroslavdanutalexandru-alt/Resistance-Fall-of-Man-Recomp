@@ -185,8 +185,12 @@ namespace hdpack
 	// How much larger the HD texture is: 2..4, the longer side 4096 at most; 0 = too large to gain anything. Where the
 	// renderer needs a DXT texture's HD size in whole 4x4 blocks (hdgame::dxt_whole_blocks: R1's D3D12 creates no
 	// other), 3x needs both sides a multiple of 4 and 2x both even -- 4x always is.
+	// --world (level textures): 2x, up to 2048 (4096 HD); the menu / HUD pack: 2..4x
+	inline bool world_mode = false;
 	inline uint32_t pick_scale(uint32_t w, uint32_t h, uint32_t fmt = 0)
 	{
+		if (world_mode)
+			return std::max(w, h) <= 2048 && !(hdgame::dxt_whole_blocks && hdui::is_dxt(fmt) && (((w * 2) & 3) || ((h * 2) & 3))) ? 2 : 0;
 		uint32_t s = std::min<uint32_t>(4, target_side / std::max(w, h));
 		while (hdgame::dxt_whole_blocks && s >= 2 && hdui::is_dxt(fmt) && (((w * s) & 3) || ((h * s) & 3))) --s;
 		return s >= 2 ? s : 0;
@@ -205,13 +209,14 @@ namespace hdpack
 	}
 
 	// Every packable texture of the game's archives by key; those too large to gain anything are counted as skipped
-	inline Scan scan_archives(const fs::path& usrdir, bool progress)
+	inline Scan scan_archives(const fs::path& usrdir, bool progress, const std::string& level = {})
 	{
-		Scan sc = hdgame::scan_archives(usrdir, [&](unsigned d, unsigned t) { if (progress) out("@progress read %u %u", d, t); });
+		Scan sc = world_mode ? hdgame::scan_levels(usrdir, level, [&](unsigned d, unsigned t) { if (progress) out("@progress read %u %u", d, t); }) :
+			hdgame::scan_archives(usrdir, [&](unsigned d, unsigned t) { if (progress) out("@progress read %u %u", d, t); });
 		for (auto it = sc.textures.begin(); it != sc.textures.end();)
 			if (!pick_scale(it->second.tex.w, it->second.tex.h, it->second.tex.fmt))
 			{
-				sc.skipped[pick_scale(it->second.tex.w, it->second.tex.h) ? "no 2x..4x size of whole DXT blocks" : "already 2048 or larger"]++;
+				sc.skipped[world_mode ? "larger than 2048: kept as it is" : pick_scale(it->second.tex.w, it->second.tex.h) ? "no 2x..4x size of whole DXT blocks" : "already 2048 or larger"]++;
 				it = sc.textures.erase(it);
 			}
 			else ++it;
@@ -629,6 +634,7 @@ namespace hdpack
 		std::string name;
 		std::vector<uint8_t> data;
 		Made made;
+		std::string link;   // a hard link to this file of the pack (written in the same commit), not `data`
 	};
 	inline bool commit_pack(const fs::path& out, const fs::path& stage, std::vector<NewFile>& files, std::map<uint64_t, Made>& manifest, std::string& why)
 	{
@@ -656,10 +662,21 @@ namespace hdpack
 				else manifest.erase(f.key);
 				continue;
 			}
+			if (!f.link.empty()) continue;
 			if (!write_file(stage / f.name, f.data.data(), f.data.size())) { why = "cannot write " + (stage / f.name).string() + " (disk full?)"; return false; }
 			manifest[f.key] = f.made;
 			f.data.clear();
 			f.data.shrink_to_fit();
+		}
+		for (auto& f : files)
+		{
+			if (f.name.empty() || f.link.empty()) continue;
+			if (!CreateHardLinkW((stage / f.name).c_str(), (stage / f.link).c_str(), nullptr))
+			{
+				fs::copy_file(stage / f.link, stage / f.name, fs::copy_options::overwrite_existing, ec);
+				if (ec) { why = "cannot write " + (stage / f.name).string() + " (disk full?)"; return false; }
+			}
+			manifest[f.key] = f.made;
 		}
 		std::string tsv = "# HD UI pack made on this PC from your game files by HDUIPack.exe: do not share it\n";
 		for (const auto& [k, m] : manifest)
@@ -1641,6 +1658,8 @@ namespace hdpack
 		std::string model;   // empty: x4plus on the GPU, fast on the CPU
 		int gpu = -1;
 		bool use_gpu = false, use_cpu = false, force = false, list = false, dry = false, remove = false, safe = false, status = false;
+		bool world = false;   // level textures into textures_hd\world (not the menu / HUD pack)
+		std::string level;    // --world: only levels whose folder name contains this
 		size_t limit = 0;
 	};
 
@@ -1648,6 +1667,7 @@ namespace hdpack
 
 	inline int run(const Options& o)
 	{
+		world_mode = o.world;
 		std::error_code ec;
 		const fs::path stage = stage_dir(o.out), work = o.tools / "work";
 		const Plan plan = plan_gpu(o.tools, boot_unix());
@@ -1704,12 +1724,20 @@ namespace hdpack
 			out("@error %s", hdgame::text_no_game().c_str());
 			return 2;
 		}
+		if (world_mode && !hdgame::world_textures)
+		{
+			out("@error --world (level textures) is not supported for this game yet");
+			return 2;
+		}
 
-		const Scan sc = scan_archives(o.usrdir, !o.list);
+		const Scan sc = scan_archives(o.usrdir, !o.list, o.level);
 		if (o.list)
 		{
 			for (const auto& [k, s] : sc.textures)
 				out("%016llx\t%u\t%u\t%s\t%u\t%s\t%s", static_cast<unsigned long long>(k), s.tex.w, s.tex.h, hdui::fmt_name(s.tex.fmt), s.tex.mips,
+					fs::path(s.archive).filename().string().c_str(), s.header.c_str());
+			for (const auto& [k, s] : sc.originals)
+				out("%016llx\t%u\t%u\t%s\t%u\t%s\t%s (half-size)", static_cast<unsigned long long>(k), s.tex.w, s.tex.h, hdui::fmt_name(s.tex.fmt), s.tex.mips,
 					fs::path(s.archive).filename().string().c_str(), s.header.c_str());
 			return 0;
 		}
@@ -1761,10 +1789,20 @@ namespace hdpack
 		// small art (icons, prompts, badges) first: an interrupted run already has the most visible part done
 		std::stable_sort(todo.begin(), todo.end(), [](const Source* a, const Source* b) { return size_t(a->tex.w) * a->tex.h < size_t(b->tex.w) * b->tex.h; });
 		if (o.limit && todo.size() > o.limit) todo.resize(o.limit);
-		out("%zu menu / HUD textures in %u assets of %u archives; %u already in the pack, %zu to make with %s%s",
-			sc.textures.size(), sc.assets, sc.archives, kept, todo.size(), (be.gpu && !gpu_ready ? cpu_model : model)->name,
+		out("%zu %s textures in %u assets of %u archives; %u already in the pack, %zu to make with %s%s",
+			sc.textures.size(), o.world ? "level" : "menu / HUD", sc.assets, sc.archives, kept, todo.size(), (be.gpu && !gpu_ready ? cpu_model : model)->name,
 			left ? hdui::sfmt(" (%u the upscaler could not make: their original textures are used; --force tries them again)", left).c_str() : "");
 		for (const auto& [why, n] : sc.skipped) out("  not packed: %u (%s)", n, why.c_str());
+		// --world: the half-size versions (before the highmips stream in) get the texture's own full-size data
+		std::vector<const Source*> originals;
+		for (const auto& [k, s] : sc.originals)
+		{
+			if (sc.textures.count(k)) continue;
+			const auto it = manifest.find(k);
+			if (o.force || it == manifest.end() || it->second.file.empty() || !fs::is_regular_file(o.out / it->second.file, ec)) originals.push_back(&s);
+		}
+		if (!sc.originals.empty())
+			out("%zu half-size versions (shown until the full textures stream in): %zu to write from the full textures", sc.originals.size(), originals.size());
 		const int threads = cpu_threads(std::max(1u, std::thread::hardware_concurrency()));
 		if (!be.note.empty()) out("@warn %s", be.note.c_str());
 		double px_total = 0;
@@ -1779,7 +1817,7 @@ namespace hdpack
 			out("on the CPU (%d threads, %d px tiles, %zu textures per upscaler run): about %.0f min on a 6-core CPU", threads, cpu_settings.tile,
 				cpu_settings.batch, cpu_minutes(*model, px_total));
 		if (o.dry) return 0;
-		if (todo.empty())
+		if (todo.empty() && originals.empty())
 		{
 			out("@summary The HD UI pack is up to date: %u textures in %s.", kept, o.out.string().c_str());
 			return 0;
@@ -1869,6 +1907,14 @@ namespace hdpack
 			NewFile f{ t.key, name, make_dds(hd, t.w, t.h, t.fmt, t.mips, sc4), Made{ name, m.name, source_of(t) } };
 			bytes += f.data.size();
 			files.push_back(std::move(f));
+			if (s.half_key)
+			{
+				// its half-size version (what the game shows until the highmips stream in): the same file, 2x the scale
+				const std::string hn = pack_name(s.half_key, t.w / 2, t.h / 2, t.fmt, t.mips, sc4 * 2);
+				NewFile h{ s.half_key, hn, {}, Made{ hn, m.name, hdui::sfmt("%ux%u %s m%u", t.w / 2, t.h / 2, hdui::fmt_name(t.fmt), t.mips - 1) } };
+				h.link = name;
+				files.push_back(std::move(h));
+			}
 			made++;
 			px_done += double(t.w) * t.h;
 			remove_pic(pic, in, up);
@@ -1876,7 +1922,12 @@ namespace hdpack
 		};
 		const auto commit = [&](bool now)
 		{
-			if (files.empty() || (!now && files.size() < 32 && std::chrono::steady_clock::now() - last_commit < std::chrono::seconds(30))) return true;
+			// the level pack has thousands of files, which every commit links again: larger batches (and a memory cap)
+			size_t pending = 0;
+			for (const auto& f : files) pending += f.data.size();
+			const size_t max_files = o.world ? 256 : 32;
+			const auto max_wait = std::chrono::seconds(o.world ? 120 : 30);
+			if (files.empty() || (!now && files.size() < max_files && pending < (size_t(512) << 20) && std::chrono::steady_clock::now() - last_commit < max_wait)) return true;
 			if (!commit_pack(o.out, stage, files, manifest, why))
 			{
 				out("@error %s", why.c_str());
@@ -1886,6 +1937,29 @@ namespace hdpack
 			last_commit = std::chrono::steady_clock::now();
 			return true;
 		};
+		// ---- the half-size versions: no upscaling
+		unsigned wrote = 0;
+		if (!originals.empty())
+		{
+			for (const Source* s : originals)
+			{
+				const TexInfo& t = s->tex;
+				NewFile f{ t.key, pack_name(t.key, t.w, t.h, t.fmt, s->full.mips, 2), {}, {} };
+				if (!hdgame::original_dds(*s, f.data)) { failed++; continue; }
+				f.made = Made{ f.name, "original", source_of(t) };
+				bytes += f.data.size();
+				files.push_back(std::move(f));
+				if (!commit(false)) return 2;
+				if (++wrote % 500 == 0) out("  %u / %zu half-size versions written", wrote, originals.size());
+			}
+			if (!commit(true)) return 2;
+			out("wrote %u half-size versions", wrote);
+			if (todo.empty())
+			{
+				out("@summary Wrote %u half-size versions; %u textures were already in %s.", wrote, kept, o.out.string().c_str());
+				return wrote || kept ? 0 : 2;
+			}
+		}
 		// ---- the graphics card: every texture in one upscaler run
 		std::vector<const Source*> rest;   // for the CPU
 		std::string gpu_where;
@@ -2050,7 +2124,7 @@ namespace hdpack
 		if (refused_cpu)
 			out("@warn %u textures came out unlike the original (see the log): the game uses their original textures; later runs "
 				"leave them alone (HDUIPack.exe --force tries them again).", refused_cpu);
-		return made || kept || refused_cpu ? 0 : 2;
+		return made || kept || refused_cpu || wrote ? 0 : 2;
 	}
 }
 
@@ -2082,6 +2156,8 @@ int wmain(int argc, wchar_t** argv)
 		else if (a == L"--remove") o.remove = true;
 		else if (a == L"--safe") o.safe = true;
 		else if (a == L"--status") o.status = true;
+		else if (a == L"--world") o.world = true;
+		else if (a == L"--level") o.level = [&] { const auto l = next(); std::string s; for (wchar_t c : l) s += char(c); return s; }();
 		else
 		{
 			std::printf("HDUIPack.exe [--game <dir>] [--out <pack dir>] [--model x4plus|fast|remacri|ultrasharp] [--force] [--limit N]\n"
@@ -2095,11 +2171,14 @@ int wmain(int argc, wchar_t** argv)
 						"  --cpu      the CPU only (slower)\n"
 						"  --gpu N    the upscaler's Vulkan device N (default: its own choice, the discrete card)\n"
 						"  --safe     on the GPU: conservative mode, 64 px tiles, one image at a time\n"
-						"  --status   prints where the next run upscales (\"@gpu gpu|cpu <note>\"); starts nothing\n");
+						"  --status   prints where the next run upscales (\"@gpu gpu|cpu <note>\"); starts nothing\n"
+						"  --world    level (world) textures instead, from packed\\levels\\*: 2x, into textures_hd\\world (the game\n"
+						"             loads them with RSX_TEXTURES_HD=1); --level <name> only levels whose folder name contains it\n");
 			return a == L"--help" || a == L"-h" ? 0 : 2;
 		}
 	}
-	if (o.out.empty()) o.out = o.root / "mods" / "hd_ui";
+	if (o.out.empty()) o.out = o.world ? o.root / "textures_hd" / "world" : o.root / "mods" / "hd_ui";
+	world_mode = o.world;
 	if (o.tools.empty()) o.tools = o.root / "tools" / "upscaler";
 	if (o.upscaler.empty()) o.upscaler = o.root / "tools" / "hdui_upscaler";
 	// the upscaler runs with its own folder as working directory, so a relative --out / --tools would point elsewhere
