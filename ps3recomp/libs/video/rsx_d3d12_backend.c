@@ -1269,6 +1269,7 @@ static int s_wm_depth;
 static u8 s_wm_stk[32];
 static u64 s_wm_t, s_wm_acc[WM_N], s_wm_cnt[WM_N], s_wm_frames;
 static volatile u64 s_wm_rt_mm, s_wm_rt_mm_n;   /* render thread: deferred motion matching */
+static volatile u64 s_wm_mt_busy;              /* R1_MM_THREAD: matcher thread matching */
 /* Render thread (RSX_ASYNC), rdtsc ticks: whole batches, of it Present calls
  * and GPU fence waits. Says whether a walker "render-thread wait" is the
  * render thread recording, presenting (swap chain backpressure) or waiting
@@ -1299,7 +1300,7 @@ static __forceinline void wm_pop(int pushed)
 }
 static void wm_report(void)
 {
-    static double q0 = 0.0; static u64 c0 = 0, f0 = 0, mm0 = 0, mmn0 = 0, rb0 = 0, rp0 = 0, rg0 = 0;
+    static double q0 = 0.0; static u64 c0 = 0, f0 = 0, mm0 = 0, mmn0 = 0, rb0 = 0, rp0 = 0, rg0 = 0, mt0 = 0;
     static ULONGLONG ms0 = 0;
     const ULONGLONG ms = GetTickCount64();
     if (ms0 && ms - ms0 < 5000) return;
@@ -1315,19 +1316,20 @@ static void wm_report(void)
             fprintf(stderr, "[walker] %.1f s, %llu frames (%.1f fps), %.0f guest draws/frame | ms/frame: busy %.3f = decode %.3f + texture binds %.3f"
                             " + draw record %.3f + constants %.3f + motion match %.3f + vertex copy %.3f (%.0f records) + label flush %.3f"
                             " + present %.3f + frame end %.3f + vertex-convert wait %.3f + render-thread wait %.3f + GPU wait %.3f"
-                            " | outside walker %.3f | render-thread motion match %.3f (%.0f draws)"
+                            " | outside walker %.3f | render-thread motion match %.3f (%.0f draws), matcher thread busy %.3f"
                             " | render thread busy %.3f (of it present %.3f, GPU wait %.3f)%c",
                     el, (unsigned long long)fr, d / el, (double)s_wm_cnt[WM_REC] / d, busy, m[WM_DECODE], m[WM_TEX],
                     m[WM_REC], m[WM_CB], m[WM_MM], m[WM_GF], (double)s_wm_cnt[WM_GF] / d, m[WM_LABEL],
                     m[WM_PRESENT], m[WM_FEND], m[WM_VPDRAIN], m[WM_RTWAIT], m[WM_GPUWAIT],
                     el * 1e3 / d - busy, (double)(rmm - mm0) / tms / d, (double)(rmmn - mmn0) / d,
+                    (double)(s_wm_mt_busy - mt0) / tms / d,
                     (double)(s_wm_rt_busy - rb0) / tms / d, (double)(s_wm_rt_present - rp0) / tms / d,
                     (double)(s_wm_rt_gpu - rg0) / tms / d, 10);
         }
     }
     memset(s_wm_acc, 0, sizeof s_wm_acc); memset(s_wm_cnt, 0, sizeof s_wm_cnt);
     q0 = qn; c0 = cn; f0 = s_wm_frames; mm0 = rmm; mmn0 = rmmn; ms0 = ms;
-    rb0 = s_wm_rt_busy; rp0 = s_wm_rt_present; rg0 = s_wm_rt_gpu;
+    rb0 = s_wm_rt_busy; rp0 = s_wm_rt_present; rg0 = s_wm_rt_gpu; mt0 = s_wm_mt_busy;
 }
 /* A top-level walker region (a FIFO drain pass, a present): opens the phase
  * stack on the walker thread (the first thread to drain). */
@@ -1350,7 +1352,14 @@ static void wm_region_end(int r)
     s_wm_depth = 0;
     wm_report();
 }
-void rsx_walker_meter_drain_begin(int* tok) { *tok = wm_region_begin(WM_DECODE); }
+/* PORT_PPU_SAMPLE_RSX (project/port_ppu_sample.cpp): set while the sampler waits
+ * for the RSX thread it should profile; 1 = FIFO walker, 2 = render thread. */
+void (*volatile g_rsx_sample_hook)(int which);
+void rsx_walker_meter_drain_begin(int* tok)
+{
+    if (g_rsx_sample_hook) g_rsx_sample_hook(1);
+    *tok = wm_region_begin(WM_DECODE);
+}
 void rsx_walker_meter_drain_end(int tok) { wm_region_end(tok); }
 /* Render thread, once per render_frame: every 5 s print and reset. */
 static void mtr_dp_report(double frames);   /* RSX_MT_RECORD counters, after the prepass helpers */
@@ -16287,6 +16296,7 @@ static DWORD WINAPI rt_main(LPVOID p)
         s_present_this_frame = s_rt_job.present; s_in_midflush = s_rt_job.midflush;
         s_batch_cont = s_rt_job.cont;
         if (s_wm_on > 0) t_wm_rt = 1;   /* R1_WALKER_METER: render-thread split */
+        if (g_rsx_sample_hook) g_rsx_sample_hook(2);
         const u64 _wb0 = t_wm_rt ? __rdtsc() : 0;
         fsr_mmd_run(T_DRAWS);   /* R1_MM_RENDER_THREAD: the batch's deferred motion matching */
         render_frame_impl();
@@ -16356,6 +16366,7 @@ static void render_frame_body(void)
           const u64 v = s_batch_fence[b & 7];
           if (v) { const int wm = wm_push(WM_GPUWAIT); fence_wait(v, "rsx_async"); wm_pop(wm); } } }
     vtxr_handoff();   /* R1_VTX_REUSE: render thread idle, every earlier batch submitted */
+    fsr_mmd_seal(T_DRAWS);   /* R1_MM_THREAD: this batch's deferred list is complete */
     InterlockedExchange(&s_rt_busy, 1);
     SetEvent(s_rt_go);
     /* Producer side starts the next batch in the other buffers. */

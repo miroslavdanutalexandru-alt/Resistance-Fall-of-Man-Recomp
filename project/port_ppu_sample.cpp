@@ -541,6 +541,17 @@ static void pps_spu_hook(int img)
     fprintf(stderr, "[ppu-sample] SPU job image %d: sampling its thread (the report says \"main thread\")\n", img);
     pps_start();
 }
+extern "C" void (*volatile g_rsx_sample_hook)(int which);   /* rsx_d3d12_backend.c */
+static int s_rsx_which = 0;
+static volatile LONG s_rsx_claimed;
+static void pps_rsx_hook(int which)
+{
+    if (which != s_rsx_which || s_rsx_claimed || InterlockedExchange(&s_rsx_claimed, 1)) return;
+    g_rsx_sample_hook = NULL;
+    fprintf(stderr, "[ppu-sample] RSX %s thread: sampling it (the report says \"main thread\")\n",
+            which == 1 ? "FIFO walker" : "render");
+    pps_start();
+}
 extern "C" void port_ppu_sample_frame_slow(void)
 {
     const char* e = getenv("PORT_PPU_SAMPLE");
@@ -555,6 +566,11 @@ extern "C" void port_ppu_sample_frame_slow(void)
     { const char* p = getenv("PORT_PPU_SAMPLE_SPU_IMG");
       if (p && *p) { s_spu_img = atoi(p); g_spu_job_begin_hook = pps_spu_hook;
                      fprintf(stderr, "[ppu-sample] waiting for SPU job image %d (SPU_JOB_TIMING=1 needed)\n", s_spu_img);
+                     return; } }
+    /* PORT_PPU_SAMPLE_RSX=1: sample the RSX FIFO walker thread, 2: the render thread. */
+    { const char* p = getenv("PORT_PPU_SAMPLE_RSX");
+      if (p && (atoi(p) == 1 || atoi(p) == 2)) { s_rsx_which = atoi(p); g_rsx_sample_hook = pps_rsx_hook;
+                     fprintf(stderr, "[ppu-sample] waiting for the RSX %s thread\n", s_rsx_which == 1 ? "walker" : "render");
                      return; } }
     pps_start();
 }

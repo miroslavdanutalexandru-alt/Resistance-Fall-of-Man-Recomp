@@ -1269,21 +1269,40 @@ typedef struct {
 #define MMD_MAX   (MAX_DRAWS * 2u)
 static FsrMmd* s_mmd_e[2]; static u8* s_mmd_a[2]; static u32 s_mmd_n[2], s_mmd_used[2];
 static u32 s_mmd_over, s_mmd_fail;
-static const FsrMmd* s_mmd_cur;   /* render thread: the deferred draw being matched (NULL = live call) */
+static const FsrMmd* s_mmd_cur;   /* matcher: the deferred draw being matched (NULL = live call) */
+/* R1_MM_THREAD (default 1; 0 = off, implies R1_MM_RENDER_THREAD): the deferred list is matched
+ * by its own thread while the walker is still recording the batch, so the
+ * render thread only waits for the tail before it replays. The walker
+ * publishes each filled entry (s_mmd_pub) and seals the list when it hands
+ * the batch off (s_mmd_sealed); the matcher walks batches in hand-off order
+ * (they alternate between the two draw buffers) and counts the batches it
+ * finished (s_mmd_fin); the render thread waits for fin == sealed and resets
+ * the list. Same entries, same order, same matcher as R1_MM_RENDER_THREAD;
+ * only the thread that runs it differs. */
+static int s_mm_thread;
+static volatile LONG s_mmd_pub[2];
+static volatile LONG s_mmd_sealed;   /* batches the walker has handed off */
 static int rsx_async(void);
+static DWORD WINAPI mmd_thread(LPVOID p);
 static int mm_rt_on(void)
 {
     static int en = -1;
     if (en < 0) {
         const char* e = getenv("R1_MM_RENDER_THREAD");
-        en = (e && atoi(e) > 0 && rsx_async()) ? 1 : 0;
+        const char* t = getenv("R1_MM_THREAD");
+        s_mm_thread = (t && *t) ? (atoi(t) > 0) : 1;   /* default on; R1_MM_THREAD=0 = off */
+        en = (((e && atoi(e) > 0) || s_mm_thread) && rsx_async()) ? 1 : 0;
+        if (!en) s_mm_thread = 0;
         if (en) {
             for (int b = 0; b < 2; b++) {
                 s_mmd_e[b] = (FsrMmd*)malloc(sizeof(FsrMmd) * MMD_MAX);
                 s_mmd_a[b] = (u8*)_aligned_malloc(MMD_ARENA, 64);
                 if (!s_mmd_e[b] || !s_mmd_a[b]) en = 0;
             }
-            fprintf(stderr, "[FSR] R1_MM_RENDER_THREAD: motion matching on the render thread%s%c", en ? "" : " FAILED (out of memory)", 10);
+            if (!en) s_mm_thread = 0;
+            if (s_mm_thread && !CreateThread(NULL, 1u << 20, mmd_thread, (LPVOID)(intptr_t)(T_DRAWS == s_draws_buf[1]), 0, NULL)) s_mm_thread = 0;
+            fprintf(stderr, "[FSR] R1_MM_RENDER_THREAD: motion matching on %s%s%c",
+                    s_mm_thread ? "its own thread (R1_MM_THREAD)" : "the render thread", en ? "" : " FAILED (out of memory)", 10);
         }
     }
     return en;
@@ -1297,6 +1316,24 @@ static FsrMmd* mmd_new(u32 bytes)
     return e;
 }
 /* FIFO walker: queue a scene draw's matching for the render thread. */
+#pragma comment(lib, "synchronization.lib")
+/* R1_MM_THREAD: entries 0..n of list b are filled; hand them to the matcher thread. */
+static void mmd_publish(int b)
+{
+    _ReadWriteBarrier();
+    const LONG n = (LONG)s_mmd_n[b];
+    s_mmd_pub[b] = n;
+    if (!(n & 15)) WakeByAddressSingle((PVOID)&s_mmd_pub[b]);
+}
+/* FIFO walker, at hand-off of the batch in draws[]: its list is complete. */
+static void fsr_mmd_seal(const D3D12DrawRecord* draws)
+{
+    if (!s_mm_thread) return;
+    const int b = draws == s_draws_buf[1];
+    mmd_publish(b);
+    InterlockedIncrement(&s_mmd_sealed);
+    WakeByAddressSingle((PVOID)&s_mmd_pub[b]);
+}
 static void mmd_push(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi)
 {
     dr->fsr = 0; dr->fsr_up = 0.0f;
@@ -1327,38 +1364,86 @@ static void mmd_push(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csr
         const size_t n = (size_t)ve->crun[r][1] * 16u;
         memcpy(a, csrc + (size_t)ve->crun[r][0] * 16u, n); a += n;
     }
+    if (s_mm_thread) mmd_publish(b);
 }
 static void fsr_record_timed(D3D12DrawRecord* dr, int vs_idx, char* dst, const char* csrc, const float* epi);
+static volatile LONG s_mmd_fin;   /* R1_MM_THREAD: batches the matcher thread has finished */
+/* Match deferred entry i of list b (render thread or matcher thread; cs = that thread's constant bank). */
+static int mmd_run_one(int b, u32 i, char* cs)
+{
+    const FsrMmd* e = &s_mmd_e[b][i];
+    if (e->kind == 1) { fsr_fm_frame_end(e->fr); return 0; }
+    const u8* a = s_mmd_a[b] + e->coff;
+    if (e->full) memcpy(cs, a, 512u * 16u);
+    else {
+        const VPVSEntry* ve = &s_d3d.vp_vs[e->vs_idx];
+        for (u32 r = 0; r < ve->crun_n; r++) {
+            const size_t k = (size_t)ve->crun[r][1] * 16u;
+            memcpy(cs + (size_t)ve->crun[r][0] * 16u, a, k); a += k;
+        }
+    }
+    s_mmd_cur = e;
+    fsr_record_timed(e->dr, e->vs_idx, e->dst, cs, e->epi);
+    s_mmd_cur = NULL;
+    return 1;
+}
+static DWORD WINAPI mmd_thread(LPVOID p)
+{
+    static __declspec(align(16)) char cs[512u * 16u];
+    LONG k = 0; int m = (int)(intptr_t)p; LONG d = 0; u32 idle = 0;
+    for (;;) {
+        const LONG s = s_mmd_sealed;
+        _ReadWriteBarrier();
+        const LONG pb = s_mmd_pub[m];
+        _ReadWriteBarrier();
+        if (pb > d) {
+            const u64 t0 = __rdtsc();
+            for (LONG i = d; i < pb; i++) mmd_run_one(m, (u32)i, cs);
+            d = pb; idle = 0;
+            if (s_wm_on > 0) s_wm_mt_busy += __rdtsc() - t0;
+            continue;
+        }
+        if (s > k) {   /* sealed: pub[m] is final */
+            _mm_sfence();   /* jitter rows (write-combined upload memory) out before the render thread replays */
+            d = 0; k++; m ^= 1;
+            InterlockedExchange(&s_mmd_fin, k);
+            WakeByAddressAll((PVOID)&s_mmd_fin);
+            continue;
+        }
+        if (++idle < 32) { _mm_pause(); continue; }   /* sleep, don't spin: on laptops spinning costs the game threads boost clock */
+        LONG want = pb;
+        WaitOnAddress(&s_mmd_pub[m], &want, sizeof want, 1);
+    }
+    return 0;
+}
 /* Render thread, before it replays the batch in draws[] (R1_MM_RENDER_THREAD). */
 static void fsr_mmd_run(const D3D12DrawRecord* draws)
 {
     if (!s_mmd_e[0]) return;
     const int b = draws == s_draws_buf[1];
-    const u32 n = s_mmd_n[b];
-    if (!n) return;
-    const u64 t0 = s_wm_on > 0 ? __rdtsc() : 0;
-    static __declspec(align(16)) char cs[512u * 16u];   /* render thread only */
-    u32 nd = 0;
-    for (u32 i = 0; i < n; i++) {
-        const FsrMmd* e = &s_mmd_e[b][i];
-        if (e->kind == 1) { fsr_fm_frame_end(e->fr); continue; }
-        const u8* a = s_mmd_a[b] + e->coff;
-        if (e->full) memcpy(cs, a, sizeof cs);
-        else {
-            const VPVSEntry* ve = &s_d3d.vp_vs[e->vs_idx];
-            for (u32 r = 0; r < ve->crun_n; r++) {
-                const size_t k = (size_t)ve->crun[r][1] * 16u;
-                memcpy(cs + (size_t)ve->crun[r][0] * 16u, a, k); a += k;
-            }
+    if (s_mm_thread) {   /* R1_MM_THREAD: the walker sealed this batch at hand-off; wait for the matcher's tail */
+        const u64 t0 = s_wm_on > 0 ? __rdtsc() : 0;
+        const LONG want = s_mmd_sealed;
+        u32 spin = 0;
+        for (;;) {
+            LONG f = s_mmd_fin;
+            if (f >= want) break;
+            if (++spin < 2000) { _mm_pause(); continue; }
+            WaitOnAddress(&s_mmd_fin, &f, sizeof f, 1);
         }
-        s_mmd_cur = e;
-        fsr_record_timed(e->dr, e->vs_idx, e->dst, cs, e->epi);
-        s_mmd_cur = NULL;
-        nd++;
+        if (t0) { s_wm_rt_mm += __rdtsc() - t0; s_wm_rt_mm_n += s_mmd_n[b]; }
+        s_mmd_n[b] = 0; s_mmd_used[b] = 0; s_mmd_pub[b] = 0;
+    } else {
+        const u32 n = s_mmd_n[b];
+        if (!n) return;
+        const u64 t0 = s_wm_on > 0 ? __rdtsc() : 0;
+        static __declspec(align(16)) char cs[512u * 16u];   /* render thread only */
+        u32 nd = 0;
+        for (u32 i = 0; i < n; i++) nd += (u32)mmd_run_one(b, i, cs);
+        s_mmd_n[b] = 0; s_mmd_used[b] = 0;
+        _mm_sfence();   /* the jitter rows written into the batch's constant slots */
+        if (t0) { s_wm_rt_mm += __rdtsc() - t0; s_wm_rt_mm_n += nd; }
     }
-    s_mmd_n[b] = 0; s_mmd_used[b] = 0;
-    _mm_sfence();   /* the jitter rows written into the batch's constant slots */
-    if (t0) { s_wm_rt_mm += __rdtsc() - t0; s_wm_rt_mm_n += nd; }
     if (s_mmd_over) {
         static u32 logged = 0;
         if (s_mmd_over != logged && s_mmd_fail++ < 20) {
@@ -1774,7 +1859,7 @@ static void fsr_record_impl(D3D12DrawRecord* dr, int vs_idx, char* dst, const ch
 static void fsr_record_frame_end(void)
 {
     FsrMmd* e = mm_rt_on() ? mmd_new(0) : NULL;   /* R1_MM_RENDER_THREAD: in order, on the render thread */
-    if (e) { e->kind = 1; e->fr = s_fsr_rec_frame; }
+    if (e) { e->kind = 1; e->fr = s_fsr_rec_frame; if (s_mm_thread) mmd_publish(T_DRAWS == s_draws_buf[1]); }
     else fsr_fm_frame_end(s_fsr_rec_frame);
     { const float n = g_up_next; if (n > 0.0f && n <= 1.0f && n != g_up_frac) g_up_frac = n; }   /* between frames: one share per frame */
     s_fsr_rec_frame++;

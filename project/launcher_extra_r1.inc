@@ -306,11 +306,12 @@ static void lx_register()
            "the game clock's 30 fps steps, so every enemy keeps the PS3 pace at any frame rate. At 30 fps nothing changes. "
            "Off: the old frame count.",
            "RFOM_AI_RATE30", { {"On", "1"}, {"Off", "0"} });
-    lx_add(6, "t_mmrender", "Motion matching on the render thread",
-           "Speed test: the per-draw motion matching for DLSS / FSR / frame generation (about 1.4 ms a frame) runs on the "
-           "render thread instead of the command walker the game waits on. Motion vectors can differ very slightly. "
-           "Only matters with an upscaler or frame generation on. Off: as before.",
-           "R1_MM_RENDER_THREAD", { {"Off", "0"}, {"On", "1"} });
+    lx_add(6, "t_mmthread", "Motion matching on its own thread",
+           "Speed (on by default; level 50 with DLSS about +7-10%): the per-draw motion matching for DLSS / FSR / frame generation "
+           "(about 5 ms a frame in busy scenes) runs on its own thread while the game's draws are still being recorded, "
+           "instead of on the command walker the game waits on. Motion vectors can differ very slightly. "
+           "Only matters with an upscaler or frame generation on. Off: matched on the command walker as before.",
+           "R1_MM_THREAD", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_vtxreuse2", "Reuse unchanged vertex data",   // key renamed when the default became On (old saved Off ignored)
            "Speed (on by default; level20 +7%): large vertex ranges the game has not rewritten (checked exactly with the memory write watch) "
            "are copied to the GPU once and reused in later frames instead of being copied every frame. Uses 64 MB "
