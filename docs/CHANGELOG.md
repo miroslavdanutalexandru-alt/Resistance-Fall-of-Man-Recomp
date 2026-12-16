@@ -6,6 +6,8 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **Benchmark no longer measures scripted intros**: a level that opens with a scripted player walk ran the benchmark at that sequence's original 30 fps (level 72: 29 fps measured, 83 fps in play). The benchmark now waits for the sequence to end (`RFOM_BENCH_SCRIPT_WAIT`, default 60 s). `RSX_START_BACKGROUND=2`: fully invisible test window.
+
 - **Start without taking the focus** (for testing while the PC is in use): `RSX_START_BACKGROUND=1` opens the game window behind the others without activating it; with `RSX_FOCUS_PAUSE=0` it keeps running there. Off by default.
 
 - **Faster in busy scenes (about +7% in level 20)**: large vertex data the game hasn't changed is now copied to the GPU once and reused, instead of every frame (it checks exactly, through the memory write watch, that the game hasn't rewritten it). In level 20 at 1080p it saved about 1.5 GB of copies a second; 6 runs each: 69.7 -> 75.5 fps. `R1_VTX_REUSE=0` = copy every frame as before (Advanced › Testing › *Reuse unchanged vertex data*).

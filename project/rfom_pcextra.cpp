@@ -62,6 +62,7 @@ extern volatile int g_rfom_input_block;                      /* cellPad.c: the g
 extern volatile unsigned long long g_pad_inj_until;          /* cellPad.c: injected presses on port 0 */
 extern volatile uint32_t g_pad_inj_btn, g_pad_inj_sticks, g_pad_inj_clear;
 extern volatile int g_rfom_space_start;                      /* cellPad.c: a level card waits for Start */
+int rfom_zoom_hold_blocked(void);                            /* stubs.cpp: 1 while a scripted player sequence runs */
 void cellpad_reload_controls(void);                          /* cellPad.c */
 extern void (*volatile g_port_xi_hook)(int port, void* gamepad);
 extern void (*volatile g_vfs_override_hook)(char* path, size_t cap, int writing);   /* sys_fs.c: every path the game opens */
@@ -581,6 +582,15 @@ static void bench_tick(HWND game)
     }
     if (s_bench_state == 0) {
         if (s_first_frame <= 0 || now_s() - s_first_frame < s_bench_settle || s_movie_on || g_rfom_space_start) return;
+        /* A scripted player sequence (chapter opening walk) runs at the original 30 fps (stubs.cpp
+           RFOM_SCRIPT30), so measuring it reads ~30 fps however fast the PC is. Wait for it to end,
+           at most RFOM_BENCH_SCRIPT_WAIT s (default 60; 0 = measure right away). */
+        { static int w = -1; if (w < 0) w = envi("RFOM_BENCH_SCRIPT_WAIT", 60);
+          static int said = 0;
+          if (w > 0 && rfom_zoom_hold_blocked() && now_s() - s_first_frame < s_bench_settle + w) {
+              if (!said) { said = 1; LOG("benchmark: waiting for the scripted sequence (30 fps) to end"); }
+              return; }
+          if (said == 1) { said = 2; LOG("benchmark: scripted sequence %s", rfom_zoom_hold_blocked() ? "still running, measuring anyway" : "ended"); } }
         if (s_cap_on) cap_stop_report();     /* a hotkey capture still running is saved first */
         s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin();
         s_bench_dpf_sum = s_bench_upd_sum = 0; s_bench_prof_n = 0;
