@@ -69,12 +69,14 @@ foreach ($k in $envs.Keys) { [Environment]::SetEnvironmentVariable($k, $(if ($en
 $csv = Join-Path $dir 'logs\bench\bench_history.csv'
 $rows = if (Test-Path $csv) { @(Get-Content $csv).Count } else { 0 }
 $t0 = Get-Date
+# RSX_START_BACKGROUND in -Env: no console window (unattended runs while the PC is in use)
+$ws = if ($Env.ContainsKey('RSX_START_BACKGROUND')) { 'Hidden' } else { 'Normal' }
 $p = if ($Wrap) {
          # -Wrap: start the level program through another tool (e.g. rdc capture --trigger --keep-alive --)
          Start-Process $Wrap[0] -ArgumentList (@($Wrap | Select-Object -Skip 1) + @("`"$exe`"", "`"$(Join-Path $dir 'game\game.elf')`"")) -WorkingDirectory $dir -PassThru `
            -RedirectStandardError (Join-Path $dir 'logs\run.log') -RedirectStandardOutput (Join-Path $dir 'logs\run_out.log')
      } else {
-         Start-Process $exe -ArgumentList "`"$(Join-Path $dir 'game\game.elf')`"" -WorkingDirectory $dir -PassThru `
+         Start-Process $exe -ArgumentList "`"$(Join-Path $dir 'game\game.elf')`"" -WorkingDirectory $dir -PassThru -WindowStyle $ws `
            -RedirectStandardError (Join-Path $dir 'logs\run.log') -RedirectStandardOutput (Join-Path $dir 'logs\run_out.log')
      }
 if ($Play) { Write-Host "started PID $($p.Id) (log: logs\run.log)"; exit 0 }

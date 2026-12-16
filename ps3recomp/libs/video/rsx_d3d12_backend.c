@@ -2189,9 +2189,12 @@ static HWND create_window(u32 width, u32 height, const char* title)
     /* RSX_START_BACKGROUND=1 (default off; for test runs while someone else uses the PC): the window opens behind
      * the others and is never activated, so starting the game doesn't take the keyboard focus. */
     const char* sbg = getenv("RSX_START_BACKGROUND");
-    const int start_bg = sbg && sbg[0] == '1';
+    const int start_bg = sbg && (sbg[0] == '1' || sbg[0] == '2');
+    /* RSX_START_BACKGROUND=2: also off screen and off the taskbar (unattended benchmark runs: nothing appears) */
+    const int start_off = sbg && sbg[0] == '2';
+    if (start_off) { wx = -32000; wy = -32000; }
     HWND hw = CreateWindowExA(
-        0, "ps3recomp_d3d12",
+        start_off ? (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) : 0, "ps3recomp_d3d12",
         title ? title : "ps3recomp (D3D12)",
         pc_win_style() | (start_bg ? 0 : WS_VISIBLE),
         wx, wy,
