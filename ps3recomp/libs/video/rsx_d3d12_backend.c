@@ -385,7 +385,7 @@ static int vtxr_on(void)
     static int en = -1;
     if (en < 0) {
         const char* e = getenv("R1_VTX_REUSE");
-        en = (e && atoi(e) > 0) ? 1 : 0;
+        en = (e && *e) ? (atoi(e) > 0) : 1;   /* default on (level20 A/B: +7%); R1_VTX_REUSE=0 = copy every frame */
         const char* m = getenv("R1_VTX_REUSE_MIN");
         if (m && atoi(m) >= 256) s_vtxr_min = (u32)atoi(m);
     }

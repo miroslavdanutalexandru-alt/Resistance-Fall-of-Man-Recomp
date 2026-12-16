@@ -311,11 +311,11 @@ static void lx_register()
            "render thread instead of the command walker the game waits on. Motion vectors can differ very slightly. "
            "Only matters with an upscaler or frame generation on. Off: as before.",
            "R1_MM_RENDER_THREAD", { {"Off", "0"}, {"On", "1"} });
-    lx_add(6, "t_vtxreuse", "Reuse unchanged vertex data",
-           "Speed test: large vertex ranges the game has not rewritten (checked exactly with the memory write watch) "
+    lx_add(6, "t_vtxreuse2", "Reuse unchanged vertex data",   // key renamed when the default became On (old saved Off ignored)
+           "Speed (on by default; level20 +7%): large vertex ranges the game has not rewritten (checked exactly with the memory write watch) "
            "are copied to the GPU once and reused in later frames instead of being copied every frame. Uses 64 MB "
            "more GPU-visible memory. Off: copied every frame as before.",
-           "R1_VTX_REUSE", { {"Off", "0"}, {"On", "1"} });
+           "R1_VTX_REUSE", { {"On", "1"}, {"Off", "0"} });
     lx_add(6, "t_dispscanrev", "Faster end-of-frame display check",
            "Speed: on every flip the renderer asks whether the frame drew to the screen yet. It looked through the "
            "~3000 scene draws first; it now starts from the last draw, where the HUD and composite are. Same answer. "

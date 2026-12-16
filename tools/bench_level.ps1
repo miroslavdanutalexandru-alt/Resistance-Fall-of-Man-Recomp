@@ -47,6 +47,8 @@ if (-not $envs.Contains('PS3_VFS_ROOT')) { $envs['PS3_VFS_ROOT'] = if ($envs['PO
 if (Test-Path portable.txt) { $envs['RFOM_SAVE_DIR'] = 'portable' }
 foreach ($k in $Env.Keys) { $envs[$k] = [string]$Env[$k] }
 foreach ($k in @($envs.Keys)) { if ($k -like 'CHILD_*') { $envs[$k.Substring(6)] = $envs[$k] } }
+# -Env always wins over the CHILD_ defaults above (CHILD_RFOM_FPS=60 overrode -Env @{RFOM_FPS='144'})
+foreach ($k in $Env.Keys) { $envs[$k] = [string]$Env[$k]; if ($envs.Contains("CHILD_$k")) { $envs["CHILD_$k"] = [string]$Env[$k] } }
 $envs['PS3_BOOT_PATH'] = '/dev_bdvd/PS3_GAME/USRDIR/game.self'
 # game.elf's main (func_00012fa4) restores its start globals from the hand-off at 0x10: continue flag (1 byte),
 # level (4 bytes, big-endian), ... With the flag clear and a level set, func_0003fe68 loads that level directly.

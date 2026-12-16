@@ -6,6 +6,8 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **Faster in busy scenes (about +7% in level 20)**: large vertex data the game hasn't changed is now copied to the GPU once and reused, instead of every frame (it checks exactly, through the memory write watch, that the game hasn't rewritten it). In level 20 at 1080p it saved about 1.5 GB of copies a second; 6 runs each: 69.7 -> 75.5 fps. `R1_VTX_REUSE=0` = copy every frame as before (Advanced › Testing › *Reuse unchanged vertex data*).
+
 - **Launcher responds faster (hovering and scrolling the settings pages)**: every repaint took 20-55 ms, most of it in copying the finished picture to the window with GDI+; long pages like Advanced and Saves & tools felt sluggish. The picture is now drawn into a Windows bitmap and copied with BitBlt: 5-7 ms per repaint, same picture. `LAUNCHER_FAST_PAINT=0` = old copy.
 - **Performance page tidied**: the six *Experimental* renderer switches (batched barriers, Resizable BAR uploads, pipeline memo, present clear skip, fast motion matching, cheaper water checks) are no longer listed. They never changed the picture, but an A/B in level 20 (3 runs each) showed no gain, so they stay Off; their `RSX_*` variables still work.
 - **Updates and rebuilds show a progress window instead of a console window** (Resistance3Port#54): *Update now* / Auto-install and the rebuild after a RecompLauncher update now run hidden behind one small window with a progress bar, the current step and the time left (download, install, then the build's own estimate). If something fails it says why, with *Open log*. `PORT_UPDATE_CONSOLE=1` = the old console window.
