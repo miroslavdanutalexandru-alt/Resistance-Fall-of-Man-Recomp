@@ -6,6 +6,9 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **Menu frame rate no longer sticks during play (#55)**: with a menu frame rate set (e.g. 30), some play states (aiming down sights, vehicles, the weapon wheel) were taken for "a menu is up" and stayed at the menu rate. "Menu up" now means the player update itself has stopped running.
+- **Shared shader list**: 2,445 more pipelines from a full playthrough (thanks popdaniel942), 5,019 in total, so fewer first-time shader hitches.
+
 - **Free camera in photo mode** *(opt-in)*: with `RFOM_FREECAM=1` (launcher: *Photo mode free camera*) F7 freezes the world and lets you fly the camera (WASD, Q / E down / up, right mouse or arrow keys to look, Shift / Ctrl faster / slower); culling and level of detail follow the camera. F7 again returns to the player.
 - **HD world textures** *(opt-in)*: `HDUIPack.exe --world` now makes AI-upscaled (2x) level textures from your own game files (all campaign and multiplayer levels, ~8,400 textures, about 2-3 hours on the CPU) into `textures_hd\world`; the game uses them with `RSX_TEXTURES_HD=1` (launcher: *HD world textures*). Every mipmapped level texture is matched; missing or damaged files fall back to the game's own textures.
 - **Faster with DLSS / FSR / frame generation in busy scenes (level 50: about 54.6 -> 58.3 fps)**: the per-draw motion matching (~5 ms a frame there) now runs on its own thread while the game's draws are still being recorded, instead of on the command walker the game waits on. Match quality is unchanged. `R1_MM_THREAD=0` = old way (launcher: Advanced › Testing › *Motion matching on its own thread*).

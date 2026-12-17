@@ -597,6 +597,8 @@ static double rfom_dl_scale(double v)
     if (use) t_rf_dl_scaled = 1;
     return rfom_dl_min_step(v, use);
 }
+static volatile unsigned long long s_rf_upd_ms;
+extern "C" void rfom_player_tick(void) { s_rf_upd_ms = GetTickCount64(); }
 #include "rfom_freecam.inc"   /* RFOM_FREECAM: photo mode free camera (clock frozen below) */
 extern "C" double rfom_dt_min(uint32_t bits)
 {
@@ -610,9 +612,16 @@ extern "C" double rfom_dt_min(uint32_t bits)
      * menu's full-screen dimming layer was left out of some frames (the game's
      * menu code skips it now and then at high rates): a visible flicker every
      * few seconds. The look code not running for 200 ms = a menu is up. */
-    /* RFOM_MENU_FPS=<n> (default 90; 0 = off) */
+    /* RFOM_MENU_FPS=<n> (default 90; 0 = off). #55: "a menu is up" = the player update itself
+     * (func_002A4D14, rfom_player_tick) has not run for 200 ms. The look code alone also stops while
+     * driving, scoped or in some animations, which left the menu rate on in play. */
     { static int en = -1; if (en < 0) { const char* e = getenv("RFOM_MENU_FPS"); en = e ? atoi(e) : 90; }
-      if (en > 0 && g_rfom_play_ms && GetTickCount64() - g_rfom_play_ms > 200) {
+      const unsigned long long u = s_rf_upd_ms;
+      const int menu = en > 0 && u && GetTickCount64() - u > 200;
+      static int was = 0;
+      if (menu != was) { was = menu; static int n = 0;
+          if (n++ < 40) fprintf(stderr, "[menufps] %s\n", menu ? "menu up: menu frame rate" : "play: full frame rate"); }
+      if (menu) {
           const float m = 1.0f / (float)en; return rfom_dl_scale((double)(s_rf_min > m ? s_rf_min : (m < v ? m : v))); } }
     return rfom_dl_scale((double)(s_rf_min < v ? s_rf_min : v));
 }

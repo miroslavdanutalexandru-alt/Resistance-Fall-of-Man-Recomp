@@ -523,6 +523,14 @@
 ],
 "func_002A4D14": [
 {
+"at": 44,
+"ctx": "        vm_write64_stk(R_1 + 0x130, R_0);",
+"rm": [],
+"add": [
+"        rfom_player_tick();   /* #55: the player update ran (menu frame rate: stubs.cpp rfom_dt_min) */"
+]
+},
+{
 "at": 253,
 "ctx": "loc_002A5060:",
 "rm": [],
@@ -1394,6 +1402,7 @@
 "extern \"C\" void rfom_pad_slot_note(uint32_t obj, uint32_t slot);",
 "extern \"C\" void rfom_mouselook(uint32_t player);",
 "extern \"C\" void rfom_mouselook_pre(uint32_t player);",
+"extern \"C\" void rfom_player_tick(void);",
 "#define _RCX_RL do { R_0 = ctx->gpr[0]; R_1 = ctx->gpr[1]; R_2 = ctx->gpr[2]; R_3 = ctx->gpr[3]; R_4 = ctx->gpr[4]; R_5 = ctx->gpr[5]; R_9 = ctx->gpr[9]; R_10 = ctx->gpr[10]; R_11 = ctx->gpr[11]; R_24 = ctx->gpr[24]; R_25 = ctx->gpr[25]; R_26 = ctx->gpr[26]; R_27 = ctx->gpr[27]; R_28 = ctx->gpr[28]; R_29 = ctx->gpr[29]; R_30 = ctx->gpr[30]; R_31 = ctx->gpr[31]; R_cr = ctx->cr; R_lr = ctx->lr; R_ctr = ctx->ctr; R_xer = ctx->xer; } while (0)",
 "#define _RCX_RL do { R_0 = ctx->gpr[0]; R_1 = ctx->gpr[1]; R_2 = ctx->gpr[2]; R_3 = ctx->gpr[3]; R_4 = ctx->gpr[4]; R_5 = ctx->gpr[5]; R_6 = ctx->gpr[6]; R_7 = ctx->gpr[7]; R_8 = ctx->gpr[8]; R_9 = ctx->gpr[9]; R_10 = ctx->gpr[10]; R_11 = ctx->gpr[11]; R_12 = ctx->gpr[12]; R_23 = ctx->gpr[23]; R_24 = ctx->gpr[24]; R_25 = ctx->gpr[25]; R_26 = ctx->gpr[26]; R_27 = ctx->gpr[27]; R_28 = ctx->gpr[28]; R_29 = ctx->gpr[29]; R_30 = ctx->gpr[30]; R_31 = ctx->gpr[31]; R_cr = ctx->cr; R_lr = ctx->lr; R_ctr = ctx->ctr; R_xer = ctx->xer; } while (0)",
 "#define _RCX_RL do { R_0 = ctx->gpr[0]; R_1 = ctx->gpr[1]; R_2 = ctx->gpr[2]; R_3 = ctx->gpr[3]; R_9 = ctx->gpr[9]; R_11 = ctx->gpr[11]; R_30 = ctx->gpr[30]; R_cr = ctx->cr; R_ctr = ctx->ctr; R_xer = ctx->xer; } while (0)",
