@@ -6,6 +6,7 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- **HD world textures** *(opt-in)*: `HDUIPack.exe --world` now makes AI-upscaled (2x) level textures from your own game files (all campaign and multiplayer levels, ~8,400 textures, about 2-3 hours on the CPU) into `textures_hd\world`; the game uses them with `RSX_TEXTURES_HD=1` (launcher: *HD world textures*). Every mipmapped level texture is matched; missing or damaged files fall back to the game's own textures.
 - **Faster with DLSS / FSR / frame generation in busy scenes (level 50: about 54.6 -> 58.3 fps)**: the per-draw motion matching (~5 ms a frame there) now runs on its own thread while the game's draws are still being recorded, instead of on the command walker the game waits on. Match quality is unchanged. `R1_MM_THREAD=0` = old way (launcher: Advanced › Testing › *Motion matching on its own thread*).
 - **A bit faster again with DLSS / FSR / frame generation in busy scenes (level 50: about 54.5 -> 59.5 fps)**: the motion matcher now gets only the shader constants that changed since the previous draw instead of a full copy for every draw. `R1_MM_DELTA=0` = old way.
 

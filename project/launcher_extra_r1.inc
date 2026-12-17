@@ -982,6 +982,11 @@ static void lx_register()
            "Saves & tools > Create HD UI pack. Missing or damaged files fall back to the game's own textures. "
            "Experimental.",
            "RSX_HD_UI", { {"Off", ""}, {"On  (mods\\hd_ui)", "1"} });
+    lx_add(6, "texhd", "HD world textures (textures_hd)",
+           "Loads AI-upscaled (2x) level textures from textures_hd\\world, made on this PC from your game files with "
+           "HDUIPack.exe --world (about 2-3 hours on the CPU). Missing or damaged files fall back to the game's own "
+           "textures. Off is the PS3 look.",
+           "RSX_TEXTURES_HD", { {"Off  (PS3 original)", ""}, {"On  (textures_hd)", "1"} });
     // "ONLINE PLAY" (Multiplayer page). Off by default: offline, the game's network calls get the offline
     // answers exactly as before. On: real sockets, net_hosts.txt and the community server's TLS root
     // (main.cpp online_setup).

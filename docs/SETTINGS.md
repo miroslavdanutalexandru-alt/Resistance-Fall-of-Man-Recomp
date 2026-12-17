@@ -146,6 +146,7 @@ Privacy: the server sees your IP address and player name, and may log the lobby 
 | Mods folder | **Off**, On | `RFOM_MODS=0\|1\|<folder>` | See *Mods*. |
 | Texture packs | **Off**, Load mods\textures, Dump to texdump | `RSX_TEXPACK=0\|1\|<folder>`, `RSX_TEXDUMP=0\|1\|<folder>` | See *Texture packs*. |
 | HD UI pack | **Off**, On (mods\hd_ui) | `RSX_HD_UI=1\|<folder>` | Experimental. See *HD UI pack*. |
+| HD world textures | **Off**, On (textures_hd) | `RSX_TEXTURES_HD=1\|<folder>` | 2x AI-upscaled level textures from textures_hd\world, made with `HDUIPack.exe --world`. See *HD UI pack*. |
 | Save location | **Saved Games folder**, Game folder (portable) | `RFOM_SAVE_DIR=` (empty) \| `portable` \| a folder path | See *Saves* below. |
 | Back up saves before playing | **On (keep 10)**, keep 5, keep 30, Off | `RFOM_SAVE_BACKUP` | |
 | Updates | Notify, **Auto-install**, Off | — (launcher only) | `PORT_NO_UPDATE_CHECK=1` = Off |

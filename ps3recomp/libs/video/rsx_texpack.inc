@@ -15,6 +15,8 @@
  *                        the launcher's Create HD UI pack (GPU) button (HDUIPack.exe). The texture is created at the
  *                        replacement's size; sampling uses normalized coordinates, so nothing else changes. Missing,
  *                        damaged or mismatched files fall back to the game's own texture.
+ *   RSX_TEXTURES_HD=1|<dir> HD level (world) textures: 2x replacements from textures_hd\world\ (or <dir>), made by
+ *                        HDUIPack.exe --world; loaded and checked like the HD UI pack (both can be on).
  *   RSX_HD_UI_CACHE_MB=n MB of loaded replacements kept in memory (64..8192, default 512). */
 
 #include "r1_hd_ui.h"
@@ -398,14 +400,28 @@ static int hd_cmp(const void* a, const void* b)
 
 static void hd_init(void)
 {
-    s_hd_on = r1hd_env_dir(getenv("RSX_HD_UI"), s_hd_dir, sizeof s_hd_dir);
+    char wdir[MAX_PATH];
+    const int ui = r1hd_env_dir(getenv("RSX_HD_UI"), s_hd_dir, sizeof s_hd_dir);
+    /* RSX_TEXTURES_HD=1|<dir>: the level (world) pack, textures_hd\world (HDUIPack.exe --world) */
+    const char* we = getenv("RSX_TEXTURES_HD");
+    const int world = we && *we && strcmp(we, "0") && _stricmp(we, "off");
+    if (world) snprintf(wdir, sizeof wdir, "%s", (!strcmp(we, "1") || !_stricmp(we, "on")) ? "textures_hd\\world" : we);
+    s_hd_on = ui || world;
     if (!s_hd_on) return;
     { const char* e = getenv("RSX_TEX_MIPS"); s_hd_mips_env = e ? atoi(e) : 1; }
     s_hd_budget = r1hd_cache_budget(getenv("RSX_HD_UI_CACHE_MB"));
-    hd_scan(s_hd_dir, 0);
+    if (ui) {
+        hd_scan(s_hd_dir, 0);
+        fprintf(stderr, "[texpack] HD UI pack: %u texture(s) in %s%s%c", s_hd_n, s_hd_dir,
+                s_hd_n ? "" : " (none: make it with the launcher's Create HD UI pack button)", 10);
+    }
+    if (world) {
+        const u32 n0 = s_hd_n;
+        hd_scan(wdir, 0);
+        fprintf(stderr, "[texpack] HD world textures: %u texture(s) in %s%s%c", s_hd_n - n0, wdir,
+                s_hd_n > n0 ? "" : " (none: make them with HDUIPack.exe --world)", 10);
+    }
     if (s_hd_n) qsort(s_hd, s_hd_n, sizeof(HdEntry), hd_cmp);
-    fprintf(stderr, "[texpack] HD UI pack: %u texture(s) in %s%s%c", s_hd_n, s_hd_dir,
-            s_hd_n ? "" : " (none: make it with the launcher's Create HD UI pack button)", 10);
     if (!s_hd_n) s_hd_on = 0;
 }
 
@@ -460,7 +476,7 @@ static void hd_fill(const HdEntry* e, u8* map, u32 pitch0, const u32* lvl_off, c
         r1hd_copy_level(map + (l ? lvl_off[l] : 0), l ? lvl_pitch[l] : pitch0, e->file, &e->dds, l, w, h, gcm);
     if (r1hd_milestone(++s_hd_replaced)) {
         const char* b = strrchr(e->path, '\\');
-        fprintf(stderr, "[texpack] HD UI pack: %u texture upload(s) replaced so far (latest %s, %ux%u -> %ux%u)%c",
+        fprintf(stderr, "[texpack] HD textures: %u texture upload(s) replaced so far (latest %s, %ux%u -> %ux%u)%c",
                 s_hd_replaced, b ? b + 1 : e->path, w, h, w * e->dds.scale, h * e->dds.scale, 10);
     }
 }

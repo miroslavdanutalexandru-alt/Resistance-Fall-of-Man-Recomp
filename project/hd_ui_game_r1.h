@@ -123,6 +123,43 @@ namespace hdgame
 			const auto it = idx_.find(name);
 			return it != idx_.end() && read_entry(it->second, out);
 		}
+		// Bytes [off, off + size) of a member, reading only the blocks that hold them
+		bool read_range(const std::string& name, uint64_t off, uint64_t size, std::vector<uint8_t>& out)
+		{
+			out.clear();
+			const auto it = idx_.find(name);
+			if (it == idx_.end() || it->second >= ent_.size()) return false;
+			const Entry& e = ent_[it->second];
+			if (off + size > e.size || size > (1ull << 31)) return false;
+			const uint64_t b0 = off / bs_;
+			uint64_t pos = e.offset;
+			for (uint64_t b = 0; b < b0; ++b)
+			{
+				if (e.block + b >= z_.size()) return false;
+				pos += z_[size_t(e.block + b)] ? z_[size_t(e.block + b)] : bs_;
+			}
+			if (_fseeki64(f_, int64_t(pos), SEEK_SET)) return false;
+			std::vector<uint8_t> in, tmp(bs_), chunkv;
+			out.reserve(size_t(size));
+			for (uint64_t b = b0; out.size() < size; ++b)
+			{
+				if (e.block + b >= z_.size()) return false;
+				const uint64_t start = b * bs_;
+				const size_t chunk = size_t(std::min<uint64_t>(bs_, e.size - start));
+				const size_t stored = z_[size_t(e.block + b)] ? z_[size_t(e.block + b)] : bs_;
+				in.resize(stored);
+				if (std::fread(in.data(), 1, stored, f_) != stored) return false;
+				mz_ulong n = mz_ulong(bs_);
+				const uint8_t* src;
+				if (stored != chunk && mz_uncompress(tmp.data(), &n, in.data(), mz_ulong(stored)) == MZ_OK && n == chunk) src = tmp.data();
+				else if (stored >= chunk) src = in.data();
+				else return false;
+				const size_t from = size_t(std::max<uint64_t>(off, start) - start);
+				const size_t take = std::min<size_t>(chunk - from, size_t(size - out.size()));
+				out.insert(out.end(), src + from, src + from + take);
+			}
+			return true;
+		}
 
 	private:
 		struct Entry
@@ -190,6 +227,7 @@ namespace hdgame
 		uint32_t mips_reg = 1;  // SET_TEXTURE_FORMAT's level count
 		uint32_t pitch = 0;
 		size_t data_off = 0;    // into the texel member
+		uint64_t need = 0;      // bytes the key reads from data_off
 		uint64_t key = 0;
 		std::string skip;       // why it is not packed ("" = it is)
 	};
@@ -202,12 +240,11 @@ namespace hdgame
 		return tl;
 	}
 
-	// Parses a header / texel pair: one TexInfo per texture record, keyed from the texel bytes
-	inline std::vector<TexInfo> parse_textures(const std::vector<uint8_t>& header, const std::vector<uint8_t>& texel)
+	// rcount 0x20-byte texture records {u32 offset, FORMAT, ADDRESS, CONTROL0, REMAP, FILTER, IMAGE_RECT, CONTROL3} at
+	// roff of `header`; a texture's data is at toff + offset of `texel`
+	inline std::vector<TexInfo> parse_records(const std::vector<uint8_t>& header, uint32_t roff, uint32_t rcount, const std::vector<uint8_t>& texel, uint32_t toff)
 	{
 		std::vector<TexInfo> outv;
-		uint32_t roff = 0, rcount = 0, toff = 0, tcount = 0;
-		if (!ighw_section(header, 0x5300, roff, rcount) || !ighw_section(texel, 0x5400, toff, tcount)) return outv;
 		for (uint32_t i = 0; i < rcount && roff + size_t(i + 1) * 0x20 <= header.size(); ++i)
 		{
 			const uint8_t* r = &header[roff + size_t(i) * 0x20];
@@ -236,10 +273,19 @@ namespace hdgame
 					t.skip = "texel data truncated";
 				else if (r1hd_is_fe_atlas(p, layout0(t).row_bytes, t.gcm, t.w, t.h))
 					t.skip = "the menu button atlas (the port draws its own buttons)";
+				t.need = need;
 			}
 			outv.push_back(t);
 		}
 		return outv;
+	}
+
+	// Parses a header / texel pair: one TexInfo per texture record, keyed from the texel bytes
+	inline std::vector<TexInfo> parse_textures(const std::vector<uint8_t>& header, const std::vector<uint8_t>& texel)
+	{
+		uint32_t roff = 0, rcount = 0, toff = 0, tcount = 0;
+		if (!ighw_section(header, 0x5300, roff, rcount) || !ighw_section(texel, 0x5400, toff, tcount)) return {};
+		return parse_records(header, roff, rcount, texel, toff);
 	}
 
 	// Menu, HUD, font, map and splash art: the Anark menus' texture banks, the GUI sheets, the fonts, the level maps
@@ -261,6 +307,9 @@ namespace hdgame
 		bool image = false;                   // a loose image (none in R1; see hd_ui_pack.cpp's pack_name)
 		TexInfo full;                         // HDUIPack --world (unused here)
 		uint64_t half_key = 0;
+		// a level texture (--world): bytes [tex_off, +tex_size) of the texel member, tex.data_off = 0 into them
+		uint64_t tex_off = 0, tex_size = 0;
+		std::string level;
 	};
 
 	// Every packable texture of the archive, by key (the first asset wins a duplicate)
@@ -321,7 +370,9 @@ namespace hdgame
 	inline bool read_texel(const Source& s, std::vector<uint8_t>& tb)
 	{
 		Psarc pa;
-		return pa.open(fs::path(s.archive)) && pa.read(s.texel, tb) && s.tex.data_off < tb.size();
+		if (!pa.open(fs::path(s.archive))) return false;
+		if (s.tex_size) return pa.read_range(s.texel, s.tex_off, s.tex_size, tb) && tb.size() == s.tex_size;
+		return pa.read(s.texel, tb) && s.tex.data_off < tb.size();
 	}
 
 	// Block rows of a DXT texture are this many bytes apart
@@ -334,9 +385,85 @@ namespace hdgame
 		rsx_texture_decode_reference(rgba, t.w * 4u, d, t.w, t.h, &tl, 0);
 	}
 
-	// HDUIPack --world (level textures): not for this game yet
-	constexpr bool world_textures = false;
-	inline Scan scan_levels(const fs::path&, const std::string&, const std::function<void(unsigned, unsigned)>&) { return {}; }
+	// ---- level textures (HDUIPack --world): game.psarc /packed/levels/<level>/ps3levelmain.dat (IGHW; section 0x5300
+	// = the level's texture records, offsets straight into ps3leveltexs.dat, raw texels with no header), each level's
+	// ps3fxsystem.tph/.tp, and the shared effect / level headers outside the menus (/built/effects, /built/levels).
+	constexpr bool world_textures = true;
+	inline Scan scan_levels(const fs::path& usrdir, const std::string& only, const std::function<void(unsigned, unsigned)>& progress)
+	{
+		Scan sc;
+		const fs::path arc = usrdir / archive_name;
+		Psarc pa;
+		if (!pa.open(arc)) return sc;
+		sc.archives = 1;
+		const std::string want = lower_ascii(only);
+		std::set<std::string> have(pa.names().begin(), pa.names().end());
+		std::vector<std::string> levels;   // level folder names with a levelmain / leveltexs pair
+		std::vector<std::pair<std::string, std::string>> pairs;
+		const std::string pre = "/packed/levels/", main_name = "/ps3levelmain.dat";
+		for (const auto& n : pa.names())
+		{
+			const std::string ln = lower_ascii(n);
+			if (ln.compare(0, pre.size(), pre) == 0 && ln.size() > pre.size() + main_name.size() &&
+				ln.compare(ln.size() - main_name.size(), main_name.size(), main_name) == 0)
+			{
+				const std::string lv = n.substr(pre.size(), n.size() - pre.size() - main_name.size());
+				if (lv.find('/') == std::string::npos && have.count(pre + lv + "/ps3leveltexs.dat") &&
+					(want.empty() || lower_ascii(lv).find(want) != std::string::npos))
+					levels.push_back(lv);
+				continue;
+			}
+			const auto ends = [&](const char* s) { const size_t k = std::strlen(s); return ln.size() >= k && ln.compare(ln.size() - k, k, s) == 0; };
+			if (!ends(".tph") || is_ui_member(ln)) continue;
+			if (ln.compare(0, pre.size(), pre) != 0 && ln.compare(0, 15, "/built/effects/") != 0 && ln.compare(0, 14, "/built/levels/") != 0) continue;
+			if (!want.empty() && ln.compare(0, 15, "/built/effects/") != 0 && ln.find(want) == std::string::npos) continue;
+			const std::string tx = n.substr(0, n.size() - 1);
+			if (have.count(tx)) pairs.emplace_back(n, tx);
+		}
+		const unsigned total = unsigned(levels.size() + pairs.size());
+		unsigned done = 0;
+		const auto add = [&](const TexInfo& t0, const std::string& header, const std::string& texel, bool ranged, const std::string& lv)
+		{
+			if (!t0.skip.empty()) { sc.skipped[t0.skip]++; return; }
+			if (sc.textures.count(t0.key)) return;
+			Source s{ t0, arc.string(), header, texel };
+			s.level = lv;
+			if (ranged)
+			{
+				s.tex_off = t0.data_off;
+				s.tex_size = t0.need;
+				s.tex.data_off = 0;
+			}
+			sc.textures[t0.key] = std::move(s);
+		};
+		for (const auto& lv : levels)
+		{
+			if (progress) progress(done, total);
+			done++;
+			std::vector<uint8_t> hb, tb;
+			const std::string mn = pre + lv + main_name, tn = pre + lv + "/ps3leveltexs.dat";
+			uint32_t roff = 0, rcount = 0;
+			if (!pa.read(mn, hb) || !ighw_section(hb, 0x5300, roff, rcount) || !pa.read(tn, tb)) continue;
+			const auto texs = parse_records(hb, roff, rcount, tb, 0);
+			if (texs.empty()) continue;
+			sc.assets++;
+			for (const auto& t : texs) add(t, mn, tn, true, lv);
+		}
+		for (const auto& [h, tx] : pairs)
+		{
+			if (progress) progress(done, total);
+			done++;
+			std::vector<uint8_t> hb, tb;
+			if (!pa.read(h, hb) || !pa.read(tx, tb)) continue;
+			const auto texs = parse_textures(hb, tb);
+			if (texs.empty()) continue;
+			sc.assets++;
+			for (const auto& t : texs) add(t, h, tx, false, {});
+		}
+		if (progress) progress(total, total);
+		return sc;
+	}
+	// no streamed half-size versions in R1 (no highmips)
 	inline bool original_dds(const Source&, std::vector<uint8_t>&) { return false; }
 
 	inline fs::path find_usrdir(const fs::path& root, const fs::path& given)
