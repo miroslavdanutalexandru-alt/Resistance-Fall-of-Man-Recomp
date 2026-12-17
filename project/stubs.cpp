@@ -196,6 +196,9 @@ static void hle_game_process_exitspawn(ppu_context* ctx)
  *                     into <file>; the answer is appended to <file>.out
  *   WATCHDOG_AT=a,b   dump every thread's stack at a and b seconds */
 #include <cstdarg>
+extern "C" void rfom_freecam_input(double, double, double, double, double);   /* rfom_freecam.inc */
+extern "C" void rfom_photo_toggle_request(void);   /* rfom_pcextra.cpp */
+extern "C" void port_bench_shot(const wchar_t* path);   /* rsx_d3d12_backend.c */
 #include "debugtools.inc"
 
 /* Resistance port: PHYS_ABANDON (default on). The physics job waits print
@@ -594,10 +597,12 @@ static double rfom_dl_scale(double v)
     if (use) t_rf_dl_scaled = 1;
     return rfom_dl_min_step(v, use);
 }
+#include "rfom_freecam.inc"   /* RFOM_FREECAM: photo mode free camera (clock frozen below) */
 extern "C" double rfom_dt_min(uint32_t bits)
 {
     rfom_fps_init();
     t_rf_dl_scaled = 0;
+    if (g_rfom_freecam) return 0.0001;
     float v; memcpy(&v, &bits, 4);
     if (s_rf_mode < 0 || !(v > 0.0f)) return (double)v;
     if (g_rfom_scripted || rfom_replay_pinned(bits)) return (double)v;
@@ -632,6 +637,7 @@ extern "C" uint64_t rfom_ai_rr(uint32_t frame, uint32_t p, uint64_t orig)
 extern "C" double rfom_dt_max(uint32_t bits)
 {
     rfom_fps_init();
+    if (g_rfom_freecam) return 0.0001;
     float v; memcpy(&v, &bits, 4);
     if (s_rf_mode < 0 || !(v > 0.0f)) return (double)v;
     return (double)(s_rf_max > v ? s_rf_max : v);

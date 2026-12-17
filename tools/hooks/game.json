@@ -1345,6 +1345,16 @@
 "        ctx->gpr[9] = R_9 = rfom_ai_rr((uint32_t)R_9, (uint32_t)R_11, R_9 - R_0);"
 ]
 }
+],
+"func_000B54B4": [
+{
+"at": 18,
+"ctx": "        uint64_t _cs_29 = R_29;",
+"rm": [],
+"add": [
+"        rfom_freecam_hook(ctx);   /* RFOM_FREECAM: photo mode free camera (project/rfom_freecam.inc) */"
+]
+}
 ]
 },
 "preamble": [
@@ -1406,7 +1416,8 @@
 "extern \"C\" int rfom_cheat_item(uint32_t player, uint32_t type, int32_t delta);",
 "extern \"C\" int rfom_unlock_skill(void);   /* PORT_CHEAT_UNLOCK (project/rfom_cheats.cpp) */",
 "extern \"C\" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32_t table);   /* #47 RFOM_CATHEDRAL_ASSIST (project/stubs.cpp) */",
-"extern \"C\" uint64_t rfom_ai_rr(uint32_t frame, uint32_t p, uint64_t orig);   /* RFOM_AI_RATE30 (project/stubs.cpp) */"
+"extern \"C\" uint64_t rfom_ai_rr(uint32_t frame, uint32_t p, uint64_t orig);   /* RFOM_AI_RATE30 (project/stubs.cpp) */",
+"extern \"C\" void rfom_freecam_hook(ppu_context* ctx);   /* RFOM_FREECAM (project/rfom_freecam.inc) */"
 ],
 "header": [
 {

@@ -131,6 +131,7 @@ Privacy: the server sees your IP address and player name, and may log the lobby 
 | Performance overlay | **Off** (F3 shows it), On at start, Disabled | `RFOM_OVERLAY=\|1\|0` | See *Performance overlay*. |
 | Overlay corner | **Top left**, Top right, Bottom left, Bottom right | `RFOM_OVERLAY_POS=tl\|tr\|bl\|br` | Notifications appear in the opposite top corner. |
 | Photo mode (F7), Discord Rich Presence | **On** / **Off** | `RFOM_PHOTO=0`, `RFOM_DISCORD=1` | See *PC features*. |
+| Photo mode free camera | **Off** / On | `RFOM_FREECAM=1` | F7 freezes the world and flies the camera (WASD, Q / E, right mouse / arrows, Shift / Ctrl). |
 
 **Advanced**
 

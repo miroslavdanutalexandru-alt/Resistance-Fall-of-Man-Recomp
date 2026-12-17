@@ -1098,6 +1098,17 @@ static DWORD WINAPI debug_console(LPVOID param)
             dbg_printf("  vm_base  %s%c", vm_base ? "live" : "not mapped", 10);
         } else if (!strcmp(verb, "mem") && sscanf(cmd, "%*s %x %u", &a, &b) >= 1) {
             dbg_mem(a, b);
+        } else if (!strcmp(verb, "freecam")) {
+            /* freecam toggle: photo mode on/off (F7); freecam fly <right> <up> <fwd> <yaw deg> <pitch deg>: move it once */
+            char sub[16] = {0}; double r = 0, u = 0, fw = 0, yw = 0, pt = 0;
+            sscanf(cmd, "%*s %15s %lf %lf %lf %lf %lf", sub, &r, &u, &fw, &yw, &pt);
+            if (!strcmp(sub, "fly")) rfom_freecam_input(r, u, fw, yw * 0.017453292519943295, pt * 0.017453292519943295);
+            else rfom_photo_toggle_request();
+            dbg_printf("  freecam %s%c", sub, 10);
+        } else if (!strcmp(verb, "shot")) {
+            /* shot <path.png>: the backend's screenshot (swapchain readback, safe in a hidden window) */
+            char pa[MAX_PATH] = {0}; wchar_t pw[MAX_PATH] = {0};
+            if (sscanf(cmd, "%*s %259s", pa) == 1) { MultiByteToWideChar(CP_UTF8, 0, pa, -1, pw, MAX_PATH); port_bench_shot(pw); dbg_printf("  shot %s%c", pa, 10); }
         } else if (!strcmp(verb, "poke32") && sscanf(cmd, "%*s %x %x", &a, &b) == 2) {
             if (vm_base) {
                 uint32_t be = ((b & 0xFF) << 24) | ((b & 0xFF00) << 8) |

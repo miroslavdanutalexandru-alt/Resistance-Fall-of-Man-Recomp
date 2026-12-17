@@ -650,6 +650,7 @@ static std::vector<XOpt> s_opts;
 static int s_photo_on = 0;
 static int s_crosshair = 0;             /* 0 off, 1 dot, 2 cross */
 static int s_disc_pause_on = 1, s_photo_allowed = 1, s_skip_intro = 1;
+static int s_freecam = 0;   /* RFOM_FREECAM (see freecam_tick) */
 static void live_cvd(const std::string& v) { g_pc_cvd_mode = atoi(v.c_str()); }
 extern "C" void pc_set_gamma(float g);   /* rsx_d3d12_backend.c: PS3_DISPLAY_GAMMA, live */
 static void live_gamma(const std::string& v) { pc_set_gamma(v.empty() ? 0.0f : (float)atof(v.c_str())); }
@@ -1322,6 +1323,8 @@ static void init_once(void)
     opts_init();
     for (auto& o : s_opts) if (o.live) o.live(o.ch[o.run].value);   /* apply the start-up values */
     s_photo_allowed = envi("PHOTO", 1) != 0;
+    s_freecam = s_photo_allowed && envi("FREECAM", 0) != 0;
+    if (s_freecam) LOG("photo mode: free camera on (RFOM_FREECAM=1): WASD / Q E move, right mouse button + mouse or arrow keys look, Shift fast, Ctrl slow");
     s_prev_vfs_hook = g_vfs_override_hook;    /* rfom_mods.cpp sets its hook at static init */
     g_vfs_override_hook = vfs_hook;
     if (envi("DISCORD", 0)) { HANDLE t = CreateThread(NULL, 0, discord_thread, NULL, 0, NULL); if (t) CloseHandle(t); }
@@ -1390,6 +1393,33 @@ static void cheat_key(int which, const char* key)
     LOG("cheat: %s %s (hotkey)", name, on ? "on" : "off");
 }
 static int s_want_pause = 0;
+/* RFOM_FREECAM=1 (opt-in): photo mode flies a free camera (rfom_freecam.inc rfom_freecam_hook) instead of pausing:
+ * the game keeps drawing with its clock frozen (g_rfom_freecam), our keys move the camera. */
+extern "C" volatile int g_rfom_freecam;
+extern "C" void rfom_freecam_input(double right, double up, double fwd, double dyaw, double dpitch);
+static volatile LONG s_photo_req = 0;   /* debug console "freecam toggle": F7 without focus */
+extern "C" void rfom_photo_toggle_request(void) { InterlockedExchange(&s_photo_req, 1); }
+static void freecam_tick(int focused)
+{
+    static ULONGLONG last = 0; static POINT cur0; static int drag = 0;
+    const ULONGLONG t = GetTickCount64();
+    double dt = last ? (double)(t - last) / 1000.0 : 0.0; last = t;
+    if (dt > 0.1) dt = 0.1;
+    if (!g_rfom_freecam || !focused) { drag = 0; return; }
+    auto k = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    double sp = 4.0 * dt, rot = 1.6 * dt;   /* m/s, rad/s */
+    if (k(VK_SHIFT)) { sp *= 5.0; rot *= 2.0; }
+    if (k(VK_CONTROL)) { sp *= 0.2; rot *= 0.3; }
+    const double fwd = (k('W') ? 1 : 0) - (k('S') ? 1 : 0), right = (k('D') ? 1 : 0) - (k('A') ? 1 : 0),
+                 up = (k('E') ? 1 : 0) - (k('Q') ? 1 : 0);
+    double dyaw = ((k(VK_RIGHT) ? 1 : 0) - (k(VK_LEFT) ? 1 : 0)) * rot, dpitch = ((k(VK_DOWN) ? 1 : 0) - (k(VK_UP) ? 1 : 0)) * rot;   /* + = look down */
+    if (k(VK_RBUTTON)) {
+        POINT p; GetCursorPos(&p);
+        if (drag) { dyaw += (p.x - cur0.x) * 0.003; dpitch += (p.y - cur0.y) * 0.003; SetCursorPos(cur0.x, cur0.y); }
+        else { cur0 = p; drag = 1; }
+    } else drag = 0;
+    if (fwd || right || up || dyaw || dpitch) rfom_freecam_input(right * sp, up * sp, fwd * sp, dyaw, dpitch);
+}
 static volatile ULONGLONG s_shot_run_until = 0;      /* photo mode: let the game present a frame for F12 */
 static int want_pause(void) { return s_want_pause && GetTickCount64() >= s_shot_run_until; }
 static void ui_tick(void* hwnd_, int focused, int other_prompt)
@@ -1429,16 +1459,18 @@ static void ui_tick(void* hwnd_, int focused, int other_prompt)
 
     /* photo mode */
     { static int was = 0; const int d = focused && (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
-      if (d && !was && s_photo_allowed && !s_open) {
+      const int req = InterlockedExchange(&s_photo_req, 0) != 0;
+      if (((d && !was) || req) && s_photo_allowed && !s_open) {
           s_photo_on = !s_photo_on;
+          g_rfom_freecam = s_photo_on && s_freecam;
           static int ov_was = 0;
           /* RFOM_PHOTO_HIDEHUD (default 1; 0 = HUD stays): the backend presents the HUD-less frame from the
            * HUD split, and the game runs ~120 ms more so one such frame reaches the screen before the pause */
           static const int hide_hud = envi("PHOTO_HIDEHUD", 1) != 0;
           g_pc_photo_nohud = s_photo_on && hide_hud;
           if (s_photo_on && hide_hud) s_shot_run_until = now + 120;
-          if (s_photo_on) { ov_was = rfpf_overlay_get(); rfpf_overlay_set(0); s_msg1 = L"Photo mode"; s_msg2 = L"F12 screenshot    F7 back to the game";
-                            ov_show(2); s_photo_ov = 1; LOG("photo mode on"); }
+          if (s_photo_on) { ov_was = rfpf_overlay_get(); rfpf_overlay_set(0); s_msg1 = L"Photo mode"; s_msg2 = s_freecam ? L"WASD / Q E move, right mouse look, Shift fast, F12 screenshot, F7 back" : L"F12 screenshot    F7 back to the game";
+                            ov_show(2); s_photo_ov = 1; LOG("photo mode on%s", s_freecam ? " (free camera)" : ""); }
           else { rfpf_overlay_set(ov_was); ov_hide(); s_photo_ov = 0; s_release = 1; LOG("photo mode off"); }
       }
       was = d; }
@@ -1514,7 +1546,8 @@ static void ui_tick(void* hwnd_, int focused, int other_prompt)
     const int on_foot = g_rfom_play_ms && now - g_rfom_play_ms < 250;
     crosshair_tick(s_crosshair && focused && on_foot && !s_open && !s_photo_on);
 
-    s_want_pause = s_open || s_photo_on || s_disc_paused;
+    freecam_tick(focused);
+    s_want_pause = s_open || (s_photo_on && !g_rfom_freecam) || s_disc_paused;
     /* the game gets no input while any of ours is up; released once, when they all end */
     { static int held = 0;
       if (s_open || s_release || s_photo_on || s_disc_paused) { g_rfom_input_block = 1; held = 1; }

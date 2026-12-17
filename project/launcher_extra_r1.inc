@@ -136,8 +136,12 @@ static void lx_register()
            "Stretched stretches the HUD with the picture.", "RSX_HUD_FIX",
            { {"Centred 16:9", ""}, {"Stretched", "0"} });
     lx_add(0, "photo", "Photo mode  (F7)",
-           "F7 in game pauses, hides the port's overlays and lets you take clean F12 screenshots. No free camera "
-           "(see the README).", "RFOM_PHOTO", on_def);
+           "F7 in game pauses, hides the port's overlays and lets you take clean F12 screenshots. Free camera below "
+           "makes it a fly-around camera.", "RFOM_PHOTO", on_def);
+    lx_add(0, "freecam", "Photo mode free camera",
+           "Photo mode (F7) freezes the world and lets you fly the camera: WASD move, Q / E down / up, right mouse "
+           "or arrow keys look, Shift faster, Ctrl slower. F7 again returns to the player.", "RFOM_FREECAM",
+           { {"Off", ""}, {"On", "1"} });
     lx_add(0, "discord", "Discord Rich Presence",
            "Shows \"Playing Resistance: Fall of Man\" in your Discord status. Needs the Discord app running and an "
            "application id in discord_appid.txt (or the RFOM_DISCORD_APPID variable); does nothing otherwise.",

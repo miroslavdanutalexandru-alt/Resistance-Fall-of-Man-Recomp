@@ -23,7 +23,7 @@ These were researched in the game code. Each one is blocked for the reason given
 
 | Idea | Why not yet |
 |---|---|
-| Free-camera photo mode | F7 photo mode pauses the game and hides the HUD. A free camera needs the game's camera position and matrices, which haven't been decoded. Moving the view in the renderer alone would break culling and the fog / lighting the game computes for its own camera. |
+| Free-camera photo mode | **Done** (`RFOM_FREECAM=1`): F7 freezes the world and flies the camera; the game's own view matrix is replaced, so culling and fog follow it. |
 | Chapter name in the Discord status | All chapter titles sit in one global text table. Nothing found so far says which one is current, and the level files don't map one-to-one to chapters. |
 | Longer-lasting shell casings and bullet holes | Their lifetime comes from fixed-size pools (the oldest are reused), not from a timer. Making the pools bigger means moving game memory, which isn't safe. |
 | Subtitle background box, recolouring the game's own reticle | The renderer sees the HUD as anonymous textured quads, so subtitles and the reticle can't be told apart reliably. The port's own crosshair options do have colours. |
