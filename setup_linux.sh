@@ -5,7 +5,7 @@
 #
 #   ./setup_linux.sh [--game <.iso or game folder>] [--jobs N] [--nopgo] [--regen] [--check-only]
 #                    [--ffmpeg-zip <zip>] [--accept-microsoft-license]
-#     --game         your disc copy of Resistance: Fall of Man (US, BCUS98107): a decrypted .iso or a folder with
+#     --game         your disc copy of Resistance: Fall of Man (US BCUS98107 or EU BCES00001): a decrypted .iso or a folder with
 #                    PS3_GAME in it (the same kinds RPCS3 uses). Asked for when needed and not given.
 #     --jobs N       compile jobs (default 4); 16 GB RAM: 4 at most, 8 GB: 2
 #     --nopgo        build without the PGO profile (needed with LLVM older than 22)
@@ -191,7 +191,7 @@ game_present() {
 if ! game_present; then
     while [ -z "$GAME" ]; do
         [ -t 0 ] || fail "the game copy is missing: run with --game <your .iso or game folder>."
-        echo "   Where is your copy of $GAME_NAME (US disc, $TITLE_ID)? A decrypted .iso, or the folder with PS3_GAME"
+        echo "   Where is your copy of $GAME_NAME (US disc $TITLE_ID or EU disc BCES00001)? A decrypted .iso, or the folder with PS3_GAME"
         echo "   in it (for example RPCS3's games folder). You can drag it into this window."
         read -r -p "   Path: " GAME
         GAME="${GAME%\'}"; GAME="${GAME#\'}"; GAME="${GAME%\"}"; GAME="${GAME#\"}"; GAME="$(abs_path "$GAME")"
@@ -214,8 +214,9 @@ elif [ -n "$CHECK_ONLY" ]; then
     info "Game files: $GF (already copied)"
     echo; echo "Check finished (--check-only: nothing was changed)."; exit 0
 fi
-mkdir -p "$GF/cache/$TITLE_ID" "$GF/game/$TITLE_ID/USRDIR"
-info "Game files: $GF"
+DISC_ID="$("$PY" tools/linux/port_linux.py disc-id "$GF" "$TITLE_ID")"
+mkdir -p "$GF/cache/$DISC_ID" "$GF/game/$DISC_ID/USRDIR"
+info "Game files: $GF ($DISC_ID)"
 
 # ---------------------------------------------------------------- 3. decrypt
 step "3/5  Decrypting the game program files"
@@ -236,7 +237,7 @@ if [ -n "$need" ]; then
     for e in "${ELF_SHA1[@]}"; do
         n="${e%%=*}"; h="${e#*=}"
         [ "$("$PY" tools/linux/port_linux.py hash sha1 "game/$n")" = "$h" ] \
-            || fail "game/$n is not the expected version. The port supports the unpatched disc ($TITLE_ID v1.00); a game update or another release won't match."
+            || fail "game/$n is not the expected version. The port supports the unpatched US (BCUS98107) or EU (BCES00001) disc v1.00; a game update or another release won't match."
     done
 fi
 info "${ELF_SHA1[*]%%=*}: OK"

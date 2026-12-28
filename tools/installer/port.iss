@@ -12,7 +12,7 @@
 #define PortShort     "ResistancePort"
 #define PortAppId     "{{6C1E6A0B-2F4D-4C55-9A4E-1F0A9B3D7E01}"
 #define PortUrl       "https://github.com/miroslavdanutalexandru-alt/Resistance-Fall-of-Man-Recomp"
-#define GameTitle     "Resistance: Fall of Man (US disc, BCUS98107)"
+#define GameTitle     "Resistance: Fall of Man (US disc BCUS98107 or EU disc BCES00001)"
 ; UserDir: the folder under %USERPROFILE%\Saved Games for the settings backup
 #define UserDir       "Resistance Fall of Man"
 

@@ -37,6 +37,7 @@
 
 extern "C" int (*volatile g_trophy_unlock_hook)(const char* comm_id, int trophy_id, const unsigned char* unlocked, unsigned count);
 extern "C" const char* ppu_vfs_root;
+extern "C" const char* cellGame_get_title_id(void);
 extern "C" void rfpf_toast(const char* title, const char* text, char badge);
 extern "C" void rfpf_trophy(const char* line1, const char* name, char grade);
 extern "C" unsigned long long rfpf_trophy_ticket(const char* line1, const char* name, char grade);
@@ -129,7 +130,9 @@ unsigned long long announce_achievement(const rfach::Achievement& a, bool test)
 std::string profile_path()
 {
     const char* gd = getenv("PS3_GAMEDATA_ROOT");   // set by the port at start-up
-    return std::string(gd && *gd ? gd : "gamedata") + "\\dev_hdd0\\home\\00000001\\savedata\\BCUS98107_PROFILE\\PROFILE.SAV";
+    const char* tid = cellGame_get_title_id();
+    const std::string id = (tid && *tid && strcmp(tid, "BLES00000") != 0) ? tid : "BCUS98107";
+    return std::string(gd && *gd ? gd : "gamedata") + "\\dev_hdd0\\home\\00000001\\savedata\\" + id + "_PROFILE\\PROFILE.SAV";
 }
 
 DWORD WINAPI achievement_thread(void*)

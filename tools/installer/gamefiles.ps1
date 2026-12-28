@@ -197,9 +197,38 @@ function Get-RegionName([string]$id) {
         default { return 'another region' }
     }
 }
+function Test-ProfileId($Prof, [string]$Id) {
+    if ($Id -eq $Prof.TitleId) { return $true }
+    return [bool]($Prof.AltTitleIds -and $Prof.AltTitleIds.ContainsKey($Id))
+}
+function Get-WantLabel($Prof) {
+    $s = "$($Prof.GameName) ($($Prof.TitleId), $($Prof.RegionLabel) disc"
+    if ($Prof.AltLabel) { $s += " $($Prof.AltLabel)" }
+    return "$s)"
+}
+function Get-SplitParts([string]$FullPath) {
+    $first = "$FullPath.66600"
+    if (-not (Test-Path -LiteralPath $first -PathType Leaf)) { return $null }
+    $dir = Split-Path -Parent $FullPath
+    $leaf = Split-Path -Leaf $FullPath
+    $all = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name.StartsWith("$leaf.666", [StringComparison]::OrdinalIgnoreCase) -and $_.Name.Substring($leaf.Length) -match '^\.666\d\d$'
+    } | Sort-Object Name)
+    $parts = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        $wantName = '{0}.666{1:D2}' -f $leaf, $i
+        if ($all[$i].Name -ine $wantName) {
+            return @{ Ok = $false; Missing = $wantName; Parts = @(); Bytes = [int64]0 }
+        }
+        [void]$parts.Add($all[$i].FullName)
+    }
+    $sum = [int64](($all | Measure-Object Length -Sum).Sum)
+    return @{ Ok = $true; Missing = ''; Parts = @($parts); Bytes = $sum }
+}
 function New-Check([string]$Path) {
     return [ordered]@{ Path = $Path; Status = 'ok'; Code = 'OK'; Problem = ''; Fix = ''; Kind = ''; Root = ''; Sub = '';
-                       Title = ''; TitleId = ''; Version = ''; Bytes = [int64]0; Notes = New-Object System.Collections.ArrayList }
+                       Title = ''; TitleId = ''; Version = ''; Bytes = [int64]0; Notes = New-Object System.Collections.ArrayList;
+                       Splits = New-Object System.Collections.ArrayList }
 }
 function Set-Bad($c, [string]$status, [string]$code, [string]$problem, [string]$fix) {
     if ($c.Status -eq 'error') { return }
@@ -213,7 +242,7 @@ function Format-GB([int64]$b) { return ('{0:N1} GB' -f ($b / 1GB)) }
 function Test-GameSource($Prof, [string]$Path) {
     $Path = "$Path".Trim().Trim('"').Trim()
     $c = New-Check $Path
-    $name = $Prof.GameName; $want = "$($Prof.GameName) ($($Prof.TitleId), $($Prof.RegionLabel) disc)"
+    $name = $Prof.GameName; $want = Get-WantLabel $Prof
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
         Set-Bad $c 'error' 'NOT_FOUND' "Nothing was found at this path." "Check the path, or pick the .iso or the game folder again."; return $c
     }
@@ -252,6 +281,7 @@ function Find-DumpRoot([string]$p) {
 }
 
 function Test-SfoAndIds($Prof, $c, $sfo, [string]$where) {
+    $want = Get-WantLabel $Prof
     if (-not $sfo) {
         Set-Bad $c 'error' 'ENCRYPTED' "The game files can't be read: PARAM.SFO is not valid. This usually means an encrypted disc image." `
             "Use a decrypted .iso or a game folder. An encrypted image (for example a Redump .iso with a .dkey file) can be decrypted first with PS3Dec and its disc key."
@@ -264,7 +294,7 @@ function Test-SfoAndIds($Prof, $c, $sfo, [string]$where) {
             "Pick the disc copy: the .iso, or the folder that contains PS3_GAME and PS3_DISC.SFB."
         return $false
     }
-    if ($c.TitleId -eq $Prof.TitleId) { return $true }
+    if (Test-ProfileId $Prof $c.TitleId) { return $true }
     $sameGame = $c.Title -match $Prof.TitleMatch
     if ($c.TitleId -match '^NP') {
         Set-Bad $c 'error' 'PSN' "This is the PlayStation Store version of $($c.Title) ($($c.TitleId))." "Only the disc version is supported: $want."
@@ -290,7 +320,8 @@ function Test-ProgramFile($Prof, $c, [string]$rel, [byte[]]$head, [scriptblock]$
     if ($known -and $hash) {
         $h = & $hash
         if ($h -ne $known) {
-            Set-Bad $c 'warn' 'MODIFIED' "$rel is different from the known file of $($Prof.TitleId) version $($Prof.AppVer). The copy may be modified or a different release." `
+            $idLabel = if ($c.TitleId) { $c.TitleId } else { $Prof.TitleId }
+            Set-Bad $c 'warn' 'MODIFIED' "$rel is different from the known file of $idLabel version $($Prof.AppVer). The copy may be modified or a different release." `
                 "Use an original, unmodified copy if you can. Setup checks the file again after decrypting it and stops if it is not the supported version."
         }
     }
@@ -317,7 +348,22 @@ function Test-GameFolder($Prof, $c, [string]$Path) {
     $c.Root = $root
     $sfo = $null; try { $sfo = Read-Sfo ([IO.File]::ReadAllBytes((Join-Path $root 'PS3_GAME\PARAM.SFO'))) } catch {}
     if (-not (Test-SfoAndIds $Prof $c $sfo $root)) { return $c }
-    $missing = @($Prof.Required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_)) })
+    $missing = New-Object System.Collections.ArrayList
+    foreach ($r in $Prof.Required) {
+        $full = Join-Path $root ($r -replace '/', '\')
+        if (Test-Path -LiteralPath $full -PathType Leaf) { continue }
+        $sp = Get-SplitParts $full
+        if ($sp) {
+            if (-not $sp.Ok) {
+                Set-Bad $c 'error' 'MISSING' "Split game file $r is incomplete (missing $($sp.Missing))." "Copy or dump the game again, then try again."; return $c
+            }
+            [void]$c.Splits.Add(@{ Rel = $r; Parts = $sp.Parts; Bytes = $sp.Bytes })
+            $last = '{0:D2}' -f ($sp.Parts.Count - 1)
+            [void]$c.Notes.Add("$r is split into $($sp.Parts.Count) parts (.66600-.666$last); Setup will merge them when copying.")
+            continue
+        }
+        [void]$missing.Add($r)
+    }
     if ($missing.Count) {
         Set-Bad $c 'error' 'MISSING' "Some game files are missing: $($missing -join ', ')." "The copy is incomplete. Copy or dump the game again, then try again."; return $c
     }
@@ -395,7 +441,11 @@ function Test-GameSpace($Prof, $c, [string]$Dest, [switch]$Move) {
     $root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Dest))
     $sameDrive = $c.Kind -eq 'folder' -and ([IO.Path]::GetPathRoot($c.Root) -eq $root)
     $inPlace = $c.Kind -eq 'folder' -and [IO.Path]::GetFullPath($c.Root).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Dest).TrimEnd('\')
-    $need = [int64]$Prof.BuildBytes; if (-not ($Move -and $sameDrive) -and -not $inPlace) { $need += [int64]$c.Bytes }
+    $splitBytes = [int64]0
+    if ($c.Splits) { foreach ($sp in $c.Splits) { $splitBytes += [int64]$sp.Bytes } }
+    $need = [int64]$Prof.BuildBytes
+    if ($Move -and $sameDrive) { $need += $splitBytes }
+    elseif (-not $inPlace) { $need += [int64]$c.Bytes }
     try { $free = [int64]([IO.DriveInfo]::new($root)).AvailableFreeSpace } catch { return }
     if ($free -lt $need) {
         Set-Bad $c 'error' 'SPACE' "Not enough free space on $root ($(Format-GB $free) free, about $(Format-GB $need) needed for the game files and the build)." `
@@ -408,17 +458,73 @@ $script:GfMountedIso = $null
 function Dismount-GameSource {
     if ($script:GfMountedIso) { try { Dismount-DiskImage -ImagePath $script:GfMountedIso | Out-Null } catch {}; $script:GfMountedIso = $null }
 }
+function Merge-SplitFile([string[]]$Parts, [string]$OutPath, [int64]$ExpectedBytes) {
+    $dir = Split-Path -Parent $OutPath
+    if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $tmp = "$OutPath.part"
+    $buf = New-Object byte[] (4MB)
+    $written = [int64]0
+    $out = [IO.File]::Create($tmp)
+    try {
+        foreach ($p in $Parts) {
+            $in = [IO.File]::OpenRead($p)
+            try {
+                while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                    $out.Write($buf, 0, $n)
+                    $written += $n
+                }
+            } finally { $in.Close() }
+        }
+    } catch {
+        $out.Close()
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw
+    }
+    $out.Close()
+    if ($written -ne $ExpectedBytes) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw "Merged size mismatch for $OutPath (got $written bytes, expected $ExpectedBytes)."
+    }
+    Move-Item -LiteralPath $tmp -Destination $OutPath -Force
+}
 # Returns $null on success, else an error message.
 function Copy-GameSource($Prof, $c, [string]$Dest, [switch]$Move) {
-    if ($c.Kind -eq 'folder' -and [IO.Path]::GetFullPath($c.Root).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Dest).TrimEnd('\')) { return $null }   # already in place
+    if ($c.Kind -eq 'folder' -and [IO.Path]::GetFullPath($c.Root).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Dest).TrimEnd('\')) {
+        if ($c.Splits -and $c.Splits.Count) {
+            return "Your game files folder $Dest has split files (.66600) that must be merged before the game can run. Copy the game into another folder with Setup, or merge the .66600.. parts first."
+        }
+        return $null   # already in place
+    }
     if ($c.Kind -eq 'folder') {
         if ($Move) {
             if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
             try { Move-Item -LiteralPath $c.Root -Destination $Dest -ErrorAction Stop } catch { return "Moving the game folder failed: $($_.Exception.Message)" }
+            if ($c.Splits -and $c.Splits.Count) {
+                foreach ($sp in $c.Splits) {
+                    $dstFile = Join-Path $Dest ($sp.Rel -replace '/', '\')
+                    $dstParts = @($sp.Parts | ForEach-Object { Join-Path (Split-Path -Parent $dstFile) (Split-Path -Leaf $_) })
+                    Write-Host "   Merging $($sp.Rel) ($($dstParts.Count) split parts)..."
+                    try { Merge-SplitFile $dstParts $dstFile $sp.Bytes } catch { return "Merging $($sp.Rel) failed: $($_.Exception.Message)" }
+                    foreach ($dp in $dstParts) { Remove-Item -LiteralPath $dp -Force -ErrorAction SilentlyContinue }
+                }
+            }
             return $null
         }
-        & robocopy $c.Root $Dest /E /NFL /NDL /NJH /NJS /NP /XD @($script:GfSkipDirs | ForEach-Object { Join-Path $c.Root $_ }) | Out-Null
+        $rcArgs = @($c.Root, $Dest, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/XD') + @($script:GfSkipDirs | ForEach-Object { Join-Path $c.Root $_ })
+        if ($c.Splits -and $c.Splits.Count) {
+            $xf = @($c.Splits | ForEach-Object { $_.Parts } | ForEach-Object { Split-Path -Leaf $_ })
+            if ($xf.Count) { $rcArgs += '/XF'; $rcArgs += $xf }
+        }
+        & robocopy @rcArgs | Out-Null
         if ($LASTEXITCODE -ge 8) { return "Copying the game files failed (robocopy code $LASTEXITCODE). Check the free space and that the source is readable." }
+        if ($c.Splits -and $c.Splits.Count) {
+            foreach ($sp in $c.Splits) {
+                $dstFile = Join-Path $Dest ($sp.Rel -replace '/', '\')
+                if ((Test-Path -LiteralPath $dstFile -PathType Leaf) -and (Get-Item -LiteralPath $dstFile).Length -eq $sp.Bytes) { continue }
+                Write-Host "   Merging $($sp.Rel) ($($sp.Parts.Count) split parts)..."
+                try { Merge-SplitFile $sp.Parts $dstFile $sp.Bytes } catch { return "Merging $($sp.Rel) failed: $($_.Exception.Message)" }
+            }
+        }
         return $null
     }
     # .iso: let Windows open it as a drive and copy from there; read it directly if that is not possible
@@ -517,7 +623,7 @@ function Find-GameSources($Prof, [string]$PortDir = '') {
         $c = Quick-Identify $Prof $p
         if ($c) { [void]$found.Add($c) }
     }
-    return @($found | Sort-Object @{ e = { if ($_.TitleId -eq $Prof.TitleId) { 0 } else { 1 } } }, Path)
+    return @($found | Sort-Object @{ e = { if ($_.TitleId -eq $Prof.TitleId) { 0 } elseif (Test-ProfileId $Prof $_.TitleId) { 1 } else { 2 } } }, Path)
 }
 # Cheap identification for the search: reads only PARAM.SFO, so it stays fast with many images.
 function Quick-Identify($Prof, [string]$p) {
@@ -546,9 +652,9 @@ function Quick-Identify($Prof, [string]$p) {
     } catch { return $null }
     if (-not $sfo) { return $null }
     $id = "$($sfo.TITLE_ID)"; $title = "$($sfo.TITLE)" -replace '[\r\n]+', ' ' -replace '[\u2122\u00AE]', ''
-    if ($id -ne $Prof.TitleId -and $title -notmatch $Prof.TitleMatch) { return $null }
+    if (-not (Test-ProfileId $Prof $id) -and $title -notmatch $Prof.TitleMatch) { return $null }
     $c = New-Check $p; $c.TitleId = $id; $c.Title = $title
-    if ($id -ne $Prof.TitleId) { $c.Status = 'error'; $c.Code = 'WRONG_REGION'; $c.Problem = "$(Get-RegionName $id) ($id): not supported" }
+    if (-not (Test-ProfileId $Prof $id)) { $c.Status = 'error'; $c.Code = 'WRONG_REGION'; $c.Problem = "$(Get-RegionName $id) ($id): not supported" }
     return $c
 }
 
@@ -578,7 +684,7 @@ function Test-IsWine {
 # typed, pasted or dragged-in path. The Windows file picker is offered as an option only.
 # Returns a checked source ($c, Status ok or an accepted warn), or $null if the player quits.
 function Select-GameSource($Prof, [string]$Game, [string]$Dest, [string]$PortDir = '') {
-    $want = "$($Prof.GameName) ($($Prof.TitleId), $($Prof.RegionLabel) disc)"
+    $want = Get-WantLabel $Prof
     $check = {
         param($path)
         $c = Test-GameSource $Prof $path

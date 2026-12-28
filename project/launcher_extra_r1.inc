@@ -1705,9 +1705,13 @@ static void lx_gf_pick()
     const std::string id = port_gamefiles_title_id(dir);
     bool known = false;
     for (const char* const* k = k_gf_title_ids; *k; k++) known = known || id == *k;
-    if (!known && MessageBoxA(g_hw, ("This copy of the game is " + (id.empty() ? std::string("of an unknown version") : id) +
-                                     ", but the port is made for " + k_gf_title_ids[0] + " (the version Setup checks). Use it anyway?").c_str(),
-                              "Game files folder", MB_YESNO | MB_ICONWARNING) != IDYES) return;
+    if (!known) {
+        std::string want;
+        for (const char* const* k = k_gf_title_ids; *k; k++) { if (!want.empty()) want += " / "; want += *k; }
+        if (MessageBoxA(g_hw, ("This copy of the game is " + (id.empty() ? std::string("of an unknown version") : id) +
+                               ", but the port is made for " + want + " (the versions Setup checks). Use it anyway?").c_str(),
+                        "Game files folder", MB_YESNO | MB_ICONWARNING) != IDYES) return;
+    }
     lx_gf_apply(dir);
 }
 static void lx_gf_default()

@@ -123,7 +123,8 @@ $LogName = if ($CheckOnly) { 'setup_check.log' } elseif ($Unattended) { 'setup_s
 try { Start-Transcript -Path (Join-Path $Port "logs\$LogName") -Force | Out-Null } catch {}
 trap { Write-Host ""; Write-Host "SETUP STOPPED with an unexpected error: $_" -ForegroundColor Red; Write-Host "The details are in logs\$LogName."; try { Stop-Transcript | Out-Null } catch {}; if (-not $CheckOnly -and -not $Unattended) { Read-Host "Press Enter to close" }; exit 1 }
 
-# The supported version: Resistance: Fall of Man, BCUS98107 (US disc), v1.00.
+# Supported versions: Resistance: Fall of Man, BCUS98107 (US disc) or BCES00001 (EU disc), v1.00
+# (both discs ship identical EBOOT.BIN and game.self). Keep $TitleId for tools\update.ps1.
 $TitleId = 'BCUS98107'
 $Sha1 = @{ 'EBOOT.elf' = 'a33494999e0bc60296bb7ab159d4da420f4e25e5'; 'game.elf' = '45cca7e7ec8e3cec0b9bccc1d204f3cf7159b468' }
 
@@ -527,7 +528,7 @@ function Test-ThisPC([switch]$Full) {
         if ($haveGame) { Chk-Ok "Game files: $GameFilesDir (from $($GameFilesInfo.Source))" }
         else { Chk-Warn "Game files: $GameFilesDir (from $($GameFilesInfo.Source)) is missing or incomplete. Connect its drive, or pick the folder again in the launcher (Saves & tools > Game files folder)." }
     }
-    elseif ($haveGame) { Chk-Ok "Game files: gamefiles\" } else { Chk-Todo "Ask for your copy of the game ($TitleId) and copy it into gamefiles\ ($GameGB GB)." }
+    elseif ($haveGame) { Chk-Ok "Game files: gamefiles\" } else { Chk-Todo "Ask for your copy of the game ($TitleId$(if ($GameProfile.AltLabel) { " $($GameProfile.AltLabel)" })) and copy it into gamefiles\ ($GameGB GB)." }
     $dec = $true
     foreach ($n in $Sha1.Keys) { $p = Join-Path $Port "game\$n"; if (-not (Test-Path $p) -or (Sha1Of $p) -ne $Sha1[$n]) { $dec = $false } }
     if ($dec) { Chk-Ok "Decrypted program file(s): game\ (version checked)" } else { Chk-Todo "Decrypt the game's program file(s) into game\ and check the version." }
@@ -814,6 +815,13 @@ Step "2/5  Your copy of the game"
 $gf = $GameFilesDir
 $usr = Join-Path $gf 'PS3_GAME\USRDIR'
 if ((Test-Path -LiteralPath "$gf.copying") -or -not (Test-Path (Join-Path $usr 'EBOOT.BIN')) -or -not (Test-Path (Join-Path $usr 'game.self')) -or @($GameProfile.Required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $gf $_)) }).Count) {
+    $hasSplit = @($GameProfile.Required | Where-Object {
+        $p = Join-Path $gf ($_ -replace '/', '\')
+        (-not (Test-Path -LiteralPath $p -PathType Leaf)) -and (Test-Path -LiteralPath "$p.66600" -PathType Leaf)
+    })
+    if ($hasSplit.Count) {
+        Fail "Your game files folder $gf has split files ($($hasSplit -join ', ').66600) that cannot be read in place. Run Setup with -Game `"$gf`" (without -GameFiles) to copy and merge them into gamefiles\, or merge the .66600.. parts first."
+    }
     # a folder the player chose (launcher / PS3_VFS_ROOT) is never filled by Setup: it is their copy, maybe on a drive
     # that is not connected now
     if ($GameFilesInfo.Custom -and $GameFilesInfo.Source -ne '-GameFiles') { Fail "Your game files folder $gf (set by $($GameFilesInfo.Source)) is missing or not complete. Connect its drive, or pick the folder again in the launcher (Saves & tools > Game files folder), or choose Use default there to copy the game into gamefiles\ again." }
@@ -821,9 +829,17 @@ if ((Test-Path -LiteralPath "$gf.copying") -or -not (Test-Path (Join-Path $usr '
     $err = Install-GameFiles $GameProfile $Game $gf $Port -Mode $GameCopyMode
     if ($err) { Fail $err }
 }
+$DiscId = $TitleId
+$sfoPath = Join-Path $gf 'PS3_GAME\PARAM.SFO'
+if (Test-Path -LiteralPath $sfoPath) {
+    try {
+        $sfo = Read-Sfo ([IO.File]::ReadAllBytes($sfoPath))
+        if ($sfo -and $sfo.TITLE_ID) { $DiscId = "$($sfo.TITLE_ID)" }
+    } catch {}
+}
 # the PS3's hard-drive cache and game-data folders the game expects to exist
-New-Item -ItemType Directory -Force -Path (Join-Path $gf "cache\$TitleId"), (Join-Path $gf "game\$TitleId\USRDIR") | Out-Null
-Info "Game files: $gf$(if ($GameFilesInfo.Custom) { " (from $($GameFilesInfo.Source))" })"
+New-Item -ItemType Directory -Force -Path (Join-Path $gf "cache\$DiscId"), (Join-Path $gf "game\$DiscId\USRDIR") | Out-Null
+Info "Game files: $gf ($DiscId)$(if ($GameFilesInfo.Custom) { " (from $($GameFilesInfo.Source))" })"
 
 # ---------------------------------------------------------------- 3. decrypt
 Step "3/5  Decrypting the game program files"
@@ -841,11 +857,11 @@ if ($need) {
     if ($LASTEXITCODE -ne 0) { Fail "Decrypting EBOOT.BIN / game.self failed." }
     foreach ($n in $Sha1.Keys) {
         if ((Sha1Of (Join-Path $Port "game\$n")) -ne $Sha1[$n]) {
-            Fail "game\$n is not the expected version. The port supports the unpatched US disc (BCUS98107 v1.00); a game update or another release won't match."
+            Fail "game\$n is not the expected version. The port supports the unpatched US (BCUS98107) or EU (BCES00001) disc v1.00; a game update or another release won't match."
         }
     }
 }
-Info "EBOOT.elf and game.elf: OK (BCUS98107 v1.00)"
+Info "EBOOT.elf and game.elf: OK ($DiscId v1.00)"
 
 # ---------------------------------------------------------------- 4. game code
 Step "4/5  Generating the game code from your copy"

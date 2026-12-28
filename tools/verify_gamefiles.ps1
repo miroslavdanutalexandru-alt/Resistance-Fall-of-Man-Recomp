@@ -18,6 +18,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent $PSScriptRoot
+$CustomManifest = [bool]$Manifest
 if (-not $Manifest) { $Manifest = Join-Path $PSScriptRoot 'gamefiles_sha256.txt' }
 if (-not $GameFiles) {
     $GameFiles = Join-Path $Repo 'gamefiles'
@@ -35,8 +36,42 @@ $want = @()
 foreach ($l in [IO.File]::ReadAllLines($Manifest)) {
     if ($l -match '^([0-9A-Fa-f]{64})\s+(\d+)\s+(.+?)\s*$') { $want += [pscustomobject]@{ Sha = $matches[1].ToUpperInvariant(); Size = [int64]$matches[2]; Path = $matches[3] } }
 }
+# EU disc (BCES00001 v1.00) ships the exact same executables and assets as US (BCUS98107 v1.00);
+# only PS3_DISC.SFB and PS3_GAME/PARAM.SFO differ.
+$RegionOverrides = @{
+    'BCES00001' = @{
+        'PS3_DISC.SFB'       = @{ Sha = '5FD26226BFA83DABE47EE81989CF4687AD3B67A524603EEAD520654EC66E4560'; Size = [int64]1536 }
+        'PS3_GAME/PARAM.SFO' = @{ Sha = '507D6C5E249B05F704928B4472A3EEA27171435FC554C50CBE0AE24C58D1665A'; Size = [int64]1284 }
+    }
+}
+$discId = ''
+$sfoPath = Join-Path $GameFiles 'PS3_GAME\PARAM.SFO'
+if (-not $CustomManifest -and (Test-Path -LiteralPath $sfoPath -PathType Leaf)) {
+    try {
+        $b = [IO.File]::ReadAllBytes($sfoPath)
+        if ($b.Length -ge 20 -and $b[0] -eq 0 -and $b[1] -eq 0x50 -and $b[2] -eq 0x53 -and $b[3] -eq 0x46) {
+            $kt = [BitConverter]::ToUInt32($b, 8); $dt = [BitConverter]::ToUInt32($b, 12); $n = [BitConverter]::ToUInt32($b, 16)
+            for ($i = 0; $i -lt $n; $i++) {
+                $e = 20 + 16 * $i; if ($e + 16 -gt $b.Length) { break }
+                $ko = $kt + [BitConverter]::ToUInt16($b, $e); $len = [BitConverter]::ToUInt32($b, $e + 4); $do = $dt + [BitConverter]::ToUInt32($b, $e + 12)
+                if ($ko -ge $b.Length -or $do + $len -gt $b.Length) { continue }
+                $ke = $ko; while ($ke -lt $b.Length -and $b[$ke] -ne 0) { $ke++ }
+                if ([Text.Encoding]::ASCII.GetString($b, $ko, $ke - $ko) -eq 'TITLE_ID') {
+                    $s = [Text.Encoding]::UTF8.GetString($b, $do, $len); $z = $s.IndexOf([char]0); if ($z -ge 0) { $s = $s.Substring(0, $z) }
+                    $discId = $s; break
+                }
+            }
+        }
+    } catch {}
+}
+if ($discId -and $RegionOverrides.ContainsKey($discId)) {
+    $ov = $RegionOverrides[$discId]
+    foreach ($w in $want) {
+        if ($ov.ContainsKey($w.Path)) { $w.Sha = $ov[$w.Path].Sha; $w.Size = $ov[$w.Path].Size }
+    }
+}
 $total = ($want | Measure-Object Size -Sum).Sum
-Write-Host ("Checking {0} files ({1:N1} GB) in {2}{3}" -f $want.Count, ($total / 1GB), $GameFiles, $(if ($Quick) { ' (sizes only)' } else { '' }))
+Write-Host ("Checking {0} files ({1:N1} GB) in {2}{3}{4}" -f $want.Count, ($total / 1GB), $GameFiles, $(if ($discId) { " [$discId]" } else { '' }), $(if ($Quick) { ' (sizes only)' } else { '' }))
 
 $missing = @(); $size = @(); $hash = @(); $done = 0
 $sha = [Security.Cryptography.SHA256]::Create()
