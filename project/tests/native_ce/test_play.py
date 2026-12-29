@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import play
 import test_capture
+import york_ab
 
 
 class PlayTests(unittest.TestCase):
@@ -34,6 +35,20 @@ class PlayTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Changed play input"):
             play.main(["--play"])
         self.run_game.assert_not_called()
+
+    def test_york_rejects_upscaled_720p_window(self):
+        log = self.root / "render.log"
+        log.write_text("output 1920x1080, guest frame 1280x720 rendered at 1280x720")
+        with self.assertRaisesRegex(RuntimeError, "1080p"):
+            york_ab.verify_render(log, False)
+        log.write_text("output 1920x1080, guest frame 1280x720 rendered at 1920x1080")
+        york_ab.verify_render(log, False)
+
+    def test_york_slowest_percent_rounds_up(self):
+        avg, low, p99, missed = york_ab.metrics([10] * 99 + [20, 30])
+        self.assertAlmostEqual(avg, 101000 / 1040)
+        self.assertEqual((low, p99), (40, 20))
+        self.assertAlmostEqual(missed, 200 / 101)
 
     def test_training_uses_private_stage_and_forwards_mode(self):
         import profile_level40 as profile

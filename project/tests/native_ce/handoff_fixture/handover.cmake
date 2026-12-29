@@ -52,6 +52,11 @@ foreach(unit IN ITEMS main stubs rfom_pcextra ppu_loader)
         return r1_handover::video_fixture();
     if (argc == 2 && (!strcmp(argv[1], "--profile-level40") || !strcmp(argv[1], "--york"))) {
         if (!r1_handover::direct_level(!strcmp(argv[1], "--profile-level40"))) return 88;
+#ifdef R1_CE_YORK_BENCH
+        if (strcmp(argv[1], "--york")) return 88;
+        strcpy_s(r1_handover::boot.args[0], "-nomovies");
+        r1_handover::boot.argc = 1;
+#endif
         return r1_handover::supervise();
     } else if (!getenv(r1_handover::channel)) {
         if (argc != 2 || strcmp(argv[1], "--menu")) return 88;
@@ -74,6 +79,10 @@ extern "C" void r1_ce_play_tick(void)
 {
     init_once();
     movie_tick();
+#ifdef R1_CE_YORK_BENCH
+    bench_tick(nullptr);
+    if (s_bench_state == 2) ExitProcess(0);
+#endif
     static const bool profiling = getenv("R1_CE_LEVEL40_PROFILE") && getenv("RSX_START_BACKGROUND");
     if (profiling && !s_movie_on && s_is_level_exe) {
         static ULONGLONG retry;

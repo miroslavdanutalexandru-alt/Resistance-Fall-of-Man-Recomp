@@ -23,8 +23,7 @@ def stage_path(training):
     return BASE / ("user-play-11-phase-a-spu-training" if training else "user-play-11-phase-a-spu")
 
 
-def worker(out, training=False):
-    stage = stage_path(training)
+def verify_desktop(stage):
     name = ctypes.create_unicode_buffer(128)
     needed = ctypes.c_ulong()
     user = ctypes.windll.user32
@@ -34,6 +33,12 @@ def worker(out, training=False):
                                            ctypes.byref(needed)) or not name.value.startswith("R1CE_")
             or name.value != os.environ.get("R1_CE_DESKTOP") or Path.cwd() != stage):
         raise RuntimeError("Expected isolated job")
+
+
+def worker(out, training=False):
+    stage = stage_path(training)
+    verify_desktop(stage)
+    user = ctypes.windll.user32
     env = play.environment(stage=stage, menu=True)
     if training:
         env = {k: v for k, v in env.items() if not k.upper().startswith("CE_")}

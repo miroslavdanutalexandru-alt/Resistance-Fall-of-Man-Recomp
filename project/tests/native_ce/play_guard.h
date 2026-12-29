@@ -23,7 +23,13 @@ static bool r1_ce_play_ready()
         if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
             (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
     }
-    for (const char* key : {"RFOM_BENCH", "RFOM_BENCH_SCRIPT", "RFOM_BENCH_QUIT",
+#ifdef R1_CE_YORK_BENCH
+    for (const char* key : {"RFOM_BENCH", "RSX_START_BACKGROUND", "PS3_MUTE"})
+        if (!getenv(key) || strcmp(getenv(key), "1")) return false;
+#else
+    if (getenv("RFOM_BENCH")) return false;
+#endif
+    for (const char* key : {"RFOM_BENCH_SCRIPT", "RFOM_BENCH_QUIT",
                             "PAD_SCRIPT", "PAD_STICK", "PAD_AUTOPRESS", "PAD_FILE",
                             "PAD_SWEEP", "PAD_AIM_TEST", "YDKJ_INJECT_PAD", "FREEZE_RELAUNCH",
                             "PS3RECOMP_FRAME_GRAB", "R1_CE_DESKTOP"})
