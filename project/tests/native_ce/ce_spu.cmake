@@ -55,6 +55,9 @@ void spu_indirect_branch(spu_context* ctx)
     if (hook && ctx->policy_mode && (ctx->pc & SPU_LS_MASK) >= 0x4000u &&
         (ctx->pc & SPU_LS_MASK) < 0x3E000u && (ctx->gpr[0]._u32[0] & SPU_LS_MASK) == 0x2AA0u)
         hook(ctx->resident_ovl);")
+    if(WIN32 AND R1_CE_SPU_STOP_FIXTURE)
+        r1_hook_spu_stop()
+    endif()
     set(src "${out}/spu_channels.c")
     file(CONFIGURE OUTPUT "${src}" CONTENT "@channels@
 SPU_THREAD_LOCAL uint32_t g_spu_grp_entry;
@@ -121,6 +124,9 @@ unsigned long spu_raw_host_tid(unsigned n)
                     const u32 holder = vm_read8(ea + wkl_info_off(peer->wid) + 0x18 + identity);
                     if ((!holder || priority >= holder) && GetTickCount64() - peer->busy_since < 50) continue;
                 }")
+    if(WIN32 AND R1_CE_SPU_STOP_FIXTURE)
+        string(APPEND spurs "\n#include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/spu_fixture/spurs_stop.inc\"\n")
+    endif()
     file(CONFIGURE OUTPUT "${out}/cellSpurs.c" CONTENT "@spurs@
 unsigned long spurs_lane_host_tid(unsigned lane)
 {
@@ -141,4 +147,24 @@ unsigned long spurs_lane_host_tid(unsigned lane)
     r1_hook(events "ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */" "")
     file(CONFIGURE OUTPUT "${out}/sys_event.c" CONTENT "@events@" @ONLY)
     set(${output} "${src};${out}/spu_raw.c;${out}/cellSpurs.c;${out}/sys_event.c" PARENT_SCOPE)
+endfunction()
+
+function(r1_hook_spu_stop)
+    set(honour "static void spu_honour_stop_request(spu_context* ctx)")
+    r1_hook(channels "${honour}"
+        "#include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/spu_fixture/spu_stop.inc\"\n${honour}")
+    r1_hook(channels "if (!ctx->stop_request) return;"
+        "if (!ctx->stop_request && !r1_spu_stopping()) return;")
+    set(run "int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)\n{")
+    r1_hook(channels "${run}" "${run}
+    r1_spu_run frame;
+    if (!r1_run_enter(&frame, ctx)) { ctx->status = SPU_STATUS_STOPPED; return 1; }")
+    r1_hook(channels "    spu_float_mode_leave(fpcr_outer);\n    return halted;"
+        "    spu_float_mode_leave(fpcr_outer);\n    r1_run_leave(&frame);\n    return halted;")
+    set(wrch "void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)\n{")
+    r1_hook(channels "${wrch}" "${wrch}\n    spu_honour_stop_request(ctx);")
+    r1_hook(channels "if (ctx->stop_request) {\n                yz_lockstep_block_end(ctx);"
+        "if (ctx->stop_request || r1_spu_stopping()) {\n                yz_lockstep_block_end(ctx);")
+    r1_hook(channels "&& !ctx->stop_request)\n" "&& !ctx->stop_request && !r1_spu_stopping())\n")
+    set(channels "${channels}" PARENT_SCOPE)
 endfunction()

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(r1_callback_fixture LANGUAGES C CXX)
+enable_testing()
+add_executable(test_callback test_callback.cpp test_adapter.c)
+target_compile_features(test_callback PRIVATE c_std_11 cxx_std_17)
+add_test(NAME callback_fence COMMAND test_callback)
+set_tests_properties(callback_fence PROPERTIES TIMEOUT 15)
