@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 
+import psutil
+
 import capture
 import desktop
 import play
@@ -26,11 +28,13 @@ CE_STAGE = BASE / "user-play-11-phase-a-spu-york-pgo"
 def acquire():
     deadline = time.monotonic() + 600
     while True:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("York needs a free game slot and CPU below 30%")
+        if psutil.cpu_percent(interval=2) >= 30:
+            continue
         try:
             return LOCK.open("x")
         except FileExistsError:
-            if time.monotonic() >= deadline:
-                raise
             time.sleep(2)
 
 

@@ -50,6 +50,19 @@ class PlayTests(unittest.TestCase):
         self.assertEqual((low, p99), (40, 20))
         self.assertAlmostEqual(missed, 200 / 101)
 
+    def test_york_waits_without_holding_the_slot(self):
+        lock = self.root / "RUN.lock"
+        loads = iter((99, 30, 29))
+
+        def load(interval):
+            self.assertFalse(lock.exists())
+            return next(loads)
+
+        with patch.object(york_ab, "LOCK", lock), patch.object(york_ab.psutil, "cpu_percent", load):
+            with york_ab.acquire():
+                self.assertTrue(lock.exists())
+            self.assertIsNone(next(loads, None))
+
     def test_training_uses_private_stage_and_forwards_mode(self):
         import profile_level40 as profile
         from contextlib import nullcontext

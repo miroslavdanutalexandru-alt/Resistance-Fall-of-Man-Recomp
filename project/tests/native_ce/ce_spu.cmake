@@ -1,3 +1,12 @@
+function(r1_quiet_channels)
+    if(channels MATCHES "CE_SPU_CH_REPOLL_MS")
+        set(anchor "if (n <= 50 || (n % 512) == 0)\n        fprintf(stderr, \"[ch-block]")
+        r1_hook(channels "${anchor}"
+            "if (n <= 50 || ((n % 512) == 0 && ps3_log_verbose()))\n        fprintf(stderr, \"[ch-block]")
+        set(channels "#include \"${R1_CE_ROOT}/runtime/ps3_log.h\"\n${channels}" PARENT_SCOPE)
+    endif()
+endfunction()
+
 # The solver guard consumes a per-thread DMA ring. Keep that title diagnostic
 # alongside CE's channel implementation, without changing the shared headers.
 function(r1_ce_channels output)
@@ -8,6 +17,7 @@ function(r1_ce_channels output)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${spu}/spu_channels.c" "${spu}/spu_dma.h" "${old}")
     file(READ "${spu}/spu_channels.c" channels)
+    r1_quiet_channels()
     file(READ "${spu}/spu_dma.h" dma)
     # R1 keeps command jobs alive while the PPU has no new work. Zero
     # disables the halt deadline, not CE's yield/backoff or repeat tracking.
