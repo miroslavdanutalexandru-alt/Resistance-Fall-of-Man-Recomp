@@ -152,14 +152,21 @@ if(R1_CE_CONSTANT_BARRIER)
     string(REPLACE "${anchor}" "#include \"${CMAKE_CURRENT_SOURCE_DIR}/constant_barrier.inc\"\n${anchor}" engine "${engine}")
     file(CONFIGURE OUTPUT "${generated}/rsx_draw_engine.c" CONTENT "@engine@" @ONLY)
 endif()
-option(R1_CE_BATCH_PACKETS "Enable private R1 draw packet experiments" OFF)
+option(R1_CE_BATCH_PACKETS "Compile opt-in R1 FIFO packet experiments" ON)
 if(R1_CE_BATCH_PACKETS)
     include(source_hook.cmake)
     file(READ "${generated}/rsx_draw_engine.c" engine)
+    # Keep INLINE_ARRAY on CE's default CALL case unless the entire run fits.
+    # The class is assigned only after CE's diagnostic/RSX_METHOD_RUNS gates.
+    r1_hook(engine "ENG_RUN_BATCH, ENG_RUN_CALL };" "ENG_RUN_BATCH, ENG_RUN_CALL, R1_RUN_INLINE };")
+    r1_hook(engine "s_run_class[m >> 2] = c;"
+        "if (m == 0x1818u && !s_method_watch[m >> 2]) c = R1_RUN_INLINE;
+        s_run_class[m >> 2] = c;")
     set(entry "void rsx_draw_engine_method_run(u32 method, u32 step, u32 count, const u8* be)\n{")
     r1_hook(engine "${entry}" "#include \"${CMAKE_CURRENT_SOURCE_DIR}/ce_packets.h\"\n${entry}")
     set(run "    const u32 inc = step ? 1u : 0u;\n    u32 idx = idx0;")
-    r1_hook(engine "${run}" "    if (!step && count > 1 && s_run_class[idx0] == ENG_RUN_BATCH) {
+    r1_hook(engine "${run}" "    if (!step && count > 1 &&
+        (s_run_class[idx0] == ENG_RUN_BATCH || s_run_class[idx0] == R1_RUN_INLINE)) {
         static int quick = -1, indexed;
         if (quick < 0) {
             const char* q = getenv(\"R1_CHIMERA_QUICK_RUNS\");

@@ -49,5 +49,26 @@ int main(void)
             memcmp(events[0], events[1], sizeof events[0]) ||
             memcmp(&reference, &trial, sizeof trial)) return 2;
     }
+    reference.inline_len = trial.inline_len = 4;
+    if (r1_ce_batches(&trial, 0x1818, 0, 2, p, 0, 1) ||
+        r1_ce_batches(&trial, 0x1818, 4, 2, p, 1, 0) ||
+        r1_ce_batches(&trial, 0x1818, 0, 1, p, 1, 0) ||
+        r1_ce_batches(&trial, 0x3818, 0, 2, p, 1, 0) ||
+        memcmp(&reference, &trial, sizeof trial)) return 3;
+    for (u32 pass = 0; pass < 3; ++pass) {
+        const u32 n = pass ? 3 : 2047;
+        if (pass) reference.inline_len = trial.inline_len =
+            RSX_DSP_INLINE_MAX_BYTES - (pass == 1 ? 12 : 4);
+        const int handled = r1_ce_batches(&trial, 0x1818, 0, n, p, 1, 0);
+        if (handled != (pass != 2) || (!handled && memcmp(&reference, &trial, sizeof trial)))
+            return 4;
+        for (u32 i = 0; i < n; ++i) {
+            u32 v;
+            memcpy(&v, p + 4*i, sizeof v);
+            rsx_dispatch_method(&reference, 0x1818, __builtin_bswap32(v));
+            if (!handled) rsx_dispatch_method(&trial, 0x1818, __builtin_bswap32(v));
+        }
+        if (memcmp(&reference, &trial, sizeof trial)) return 5;
+    }
     return 0;
 }

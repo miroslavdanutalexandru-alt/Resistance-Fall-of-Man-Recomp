@@ -8,8 +8,8 @@ cmake --build out --config Release
 ctest --test-dir out -C Release --output-on-failure
 ```
 
-One executable contains two synthetic entry points. No game files, subprocesses,
-environment overrides or payload files are used. The model follows
+`test_handoff` contains two synthetic entry points. No game files, subprocesses,
+environment overrides or payload files are used by this model. It follows
 `project\stubs.cpp` (`hle_game_process_exitspawn`):
 
 1. Select by exact case-insensitive `EBOOT.BIN` or `game.self` basename
@@ -26,11 +26,29 @@ Tests cover direct selection, a frontend → game → frontend round trip, inval
 addresses and targets, snapshot ownership, padding and truncation, competing
 requests, closed mailboxes, failed entry and budget exhaustion.
 
-## What remains for a real host
+## Windows supervisor and opt-in CE host
 
-`..\native_game.cmake` selects one lift directory via `R1_CE_FRONTEND`.
-A dual host needs distinct generated symbols and per-image dispatch, TOC and
-loader state. Replace the process-spawning HLE path with a scheduler handoff,
-stop and join guest workers, drain callbacks and GPU/audio work, reset VM,
-TLS and service globals, then rebuild the real stack and registers. The toy
-RAM and synchronous callback contract do not validate any of that teardown.
+`test_supervisor` exercises the production `handover.h` protocol with synthetic
+memory and three fresh child processes of the same fixture executable. Following
+the supervisor pattern in Simon3Sarkis's `kit/runtime/src/handover.cpp`, the
+parent waits for each child to exit before selecting the next image. A private
+inherited mapping replaces a disk handover file. Only a dedicated exit code and
+a valid packet allow another boot. No live VM, threads or renderer are reused.
+The transfer accepts 30 strings per vector (511 bytes per string), a 1023-byte
+guest path and a zero-padded or truncated 4096-byte payload. Invalid requests
+terminate with status 91. Priority and flags do not affect scheduling.
+
+In a separate manual Phase A play configuration, add `-DR1_CE_HANDOVER=ON`
+with `R1_CE_HOST_RUNTIME=ON`, `R1_CE_USER_PLAY=ON`, `R1_CE_FRONTEND=OFF` and
+`R1_CE_YORK_AUTOSTART=OFF`. The `r1_ce_play` target uses `llvm-nm` and
+`llvm-objcopy` to namespace copies of the existing frontend COFF lifts. Only
+its generated main, loader, PC hooks and exitspawn HLE are adapted; the
+default direct-level build is unchanged.
+
+`play.py --menu` verifies the pinned Phase B executable, map and both ELFs.
+Add `--prepare` to stage them under the configured private `R1_PLAY_STAGE`
+without launching. Only `--menu --play` starts the supervisor. It retains
+private saves, HDD1, mute and cache guards without injecting a York payload
+or level arguments.
+The fixture does not exercise real guest dispatch, saves, graphics, audio,
+window continuity or the full host link.

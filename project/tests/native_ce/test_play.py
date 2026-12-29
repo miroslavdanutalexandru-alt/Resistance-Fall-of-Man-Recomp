@@ -66,6 +66,46 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(save.read_bytes(), b"progress")
         play.capture.verify_saves(self.original)
 
+    def test_menu_stages_both_images_without_york_overrides(self):
+        build = self.root / "phase-b-dual-link"
+        build.mkdir()
+        paths = [build / "r1_ce_play.exe", build / "play.map", self.root / play.EBOOT]
+        paths[-1].parent.mkdir()
+        for path in paths:
+            path.write_bytes(path.name.encode())
+        pins = tuple(play.capture.digest(path).upper() for path in paths)
+        with patch.object(play.capture, "PORT", self.root), patch.object(play, "MENU_REVIEW", pins):
+            play.main(["--menu", "--prepare"])
+            self.run_game.assert_not_called()
+            play.main(["--menu", "--play"])
+        args, opts = self.run_game.call_args
+        stage = opts["cwd"]
+        self.assertEqual(args[0], [stage / play.HOST, "--menu"])
+        self.assertFalse(self.stage.exists())
+        for image in (play.ELF, play.EBOOT):
+            self.assertTrue((stage / image).is_file())
+        for name in (play.HAND, r"logs\play.bin"):
+            self.assertFalse((stage / name).exists())
+        for key in ("PS3_BOOT_PATH", "PS3_ARGV", "PS3_EXITSPAWN_DATA"):
+            self.assertNotIn(key, opts["env"])
+        self.assertEqual(opts["env"]["RFOM_SAVE_DIR"], str(stage / "saves"))
+
+    def test_verified_seed_never_replaces_learned_pipelines(self):
+        seed = self.root / "phase-b-york-independent" / "vk_pipelines.bin"
+        seed.parent.mkdir()
+        seed.write_bytes(b"reviewed")
+        cache = self.stage / "cache" / seed.name
+        with self.assertRaisesRegex(RuntimeError, "Changed York pipeline seed"):
+            play.main(["--prepare"])
+        self.assertFalse(cache.exists())
+        with patch.object(play, "YORK_SEED_SHA256", play.capture.digest(seed)):
+            play.main(["--prepare"])
+            self.assertEqual(cache.read_bytes(), seed.read_bytes())
+            cache.write_bytes(b"learned")
+            play.main(["--prepare"])
+            self.assertEqual(cache.read_bytes(), b"learned")
+        self.run_game.assert_not_called()
+
     def test_private_hdd1_follows_staged_profile(self):
         play.main(["--prepare"])
         profile = self.stage / r"saves\dev_hdd0\home\00000001\savedata\BCUS98107_PROFILE\PROFILE.SAV"
