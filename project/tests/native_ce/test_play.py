@@ -58,10 +58,22 @@ class PlayTests(unittest.TestCase):
             self.assertFalse(lock.exists())
             return next(loads)
 
-        with patch.object(york_ab, "LOCK", lock), patch.object(york_ab.psutil, "cpu_percent", load):
+        with patch.object(york_ab, "LOCK", lock), patch.object(york_ab.psutil, "cpu_percent", load), \
+                patch.object(york_ab.psutil, "process_iter", return_value=[]):
             with york_ab.acquire():
                 self.assertTrue(lock.exists())
             self.assertIsNone(next(loads, None))
+
+    def test_profile_still_waits_for_another_game(self):
+        lock = self.root / "RUN.lock"
+        game = type("Process", (), {"info": {"name": "Resistance3.exe"}})()
+        with patch.object(york_ab, "LOCK", lock), \
+                patch.object(york_ab.psutil, "process_iter", side_effect=[[game], []]), \
+                patch.object(york_ab.psutil, "cpu_percent") as load, \
+                patch.object(york_ab.time, "sleep") as wait:
+            with york_ab.acquire(profile=True):
+                wait.assert_called_once_with(2)
+                load.assert_not_called()
 
     def test_training_uses_private_stage_and_forwards_mode(self):
         import profile_level40 as profile

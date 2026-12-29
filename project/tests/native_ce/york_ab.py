@@ -25,12 +25,16 @@ MAP_PIN = "57CB5FAE6A1F1D503331CFFB7A668501BA1B70B07D08D47F2DA8BB0173003818"
 CE_STAGE = BASE / "user-play-11-phase-a-spu-york-pgo"
 
 
-def acquire():
+def acquire(profile=False):
     deadline = time.monotonic() + 600
     while True:
         if time.monotonic() >= deadline:
-            raise TimeoutError("York needs a free game slot and CPU below 30%")
-        if psutil.cpu_percent(interval=2) >= 30:
+            raise TimeoutError("York launch conditions not met within ten minutes")
+        if not profile and psutil.cpu_percent(interval=2) >= 30:
+            continue
+        if any((p.info["name"] or "").lower().startswith(("resistancefom", "resistance2", "resistance3", "r1_ce_", "r2_ce_", "r3_ce_"))
+               for p in psutil.process_iter(["name"])):
+            time.sleep(2)
             continue
         try:
             return LOCK.open("x")
@@ -71,7 +75,7 @@ def inputs(ce):
     return files
 
 
-def sample(ce, stage, out):
+def sample(ce, stage, out, profile=False):
     files = inputs(ce)
     if shutil.disk_usage(BASE).free < 768 * 1024**2:
         raise RuntimeError("Insufficient space for an isolated York stage")
@@ -94,7 +98,7 @@ def sample(ce, stage, out):
                RFOM_BENCH_SETTLE="12", RFOM_BENCH_SECONDS="30", RFOM_SKIP_INTRO="0")
     if not ce:
         env["PS3_ARGV"] = "-nomovies"
-    with acquire() as lock:
+    with acquire(profile) as lock:
         owned = False
         try:
             lock.write(f"R1 York {os.getpid()}")
@@ -103,8 +107,9 @@ def sample(ce, stage, out):
                 capture.verify_saves(capture.ORIGINAL)
                 prepared.rename(stage)
                 owned = True
+                worker = "--profile-worker" if profile else "--worker"
                 desktop.run_isolated([sys.executable, "-B", Path(__file__).resolve(),
-                                      "--worker", str(out)], cwd=stage, env=env, timeout=210)
+                                      worker, str(out)], cwd=stage, env=env, timeout=210)
         finally:
             lock.close()
             LOCK.unlink()
@@ -134,30 +139,32 @@ def sample(ce, stage, out):
     return row["level"], metrics(times)
 
 
-def run():
+def run(profile=False):
     batch = BASE / f"york-{time.time_ns()}"
     batch.mkdir()
     print(batch, flush=True)
     level = None
-    for i, mode in enumerate("011001"):
+    for i, mode in enumerate("01" if profile else "011001"):
         out = batch / f"{i}-{'CE' if mode == '1' else 'OLD'}"
         out.mkdir()
         stage = CE_STAGE if mode == "1" else out / "stage"
-        scene, values = sample(mode == "1", stage, out)
+        scene, values = sample(mode == "1", stage, out, profile)
         if level is not None and scene != level:
             raise RuntimeError(f"Different York settings: {level} vs {scene}")
         level = scene
-        print(out.name, scene, *(round(v, 3) for v in values), flush=True)
+        print(out.name, scene, "profile only" if profile else tuple(round(v, 3) for v in values), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--run", action="store_true")
+    group.add_argument("--profile", action="store_true")
+    group.add_argument("--profile-worker", type=Path)
     group.add_argument("--worker", type=Path)
     args = parser.parse_args()
-    if args.worker is not None:
-        out = args.worker
+    if args.worker or args.profile_worker:
+        out = args.worker or args.profile_worker
         ce = out.name.endswith("-CE")
         stage = CE_STAGE if ce else out / "stage"
         verify_desktop(stage)
@@ -168,11 +175,18 @@ if __name__ == "__main__":
             raise RuntimeError("Unexpected York executable")
         del os.environ["R1_CE_DESKTOP"]
         with (out / "run.log").open("xb") as log:
-            subprocess.run([exe, arg], check=True, creationflags=subprocess.CREATE_NO_WINDOW,
-                           stdout=log, stderr=subprocess.STDOUT, timeout=200)
+            if args.profile_worker:
+                from york_profile import record
+                os.environ.update(SPU_INTERP_STATS="5", CE_SPU_WAIT_STATS="1", SPU_DMA_REPEAT_LOG="8")
+            host = subprocess.Popen([exe, arg], creationflags=subprocess.CREATE_NO_WINDOW,
+                                    stdout=log, stderr=subprocess.STDOUT)
+            if args.profile_worker:
+                record(host, exe, ce, out)
+            if host.wait(timeout=200):
+                raise SystemExit(host.returncode)
     else:
         inputs(False)
         inputs(True)
         capture.verify_saves(capture.ORIGINAL)
-        if args.run:
-            run()
+        if args.run or args.profile:
+            run(args.profile)
