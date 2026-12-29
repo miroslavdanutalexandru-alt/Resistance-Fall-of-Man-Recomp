@@ -1,7 +1,12 @@
+/* Keep play-only entry points local so clang drops them and their game imports. */
+#include <stdint.h>
+static int rsx_vulkan_engine_init(uint32_t, uint32_t, const char*);
+static void rsx_vulkan_engine_shutdown(void);
+static int rsx_vulkan_engine_pump_messages(void);
 /* Include the configured CE engine to exercise its private list and PSO paths. */
 #include "rsx_vulkan_engine.c"
 
-double g_rsx_frame_pso_ms; /* CE draw-thread telemetry, no draw thread here. */
+double g_rsx_frame_pso_ms, g_rsx_frame_gpu_wait_ms; /* Draw-thread telemetry only. */
 static PFN_vkCreateGraphicsPipelines create_pipelines;
 static unsigned created, rejected;
 

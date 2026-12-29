@@ -16,10 +16,11 @@ def build(root):
     flags = []
     for line in rule.splitlines():
         if line.startswith(("  DEFINES = ", "  INCLUDES = ", "  FLAGS = ")):
-            flags.extend(shlex.split(line.split(" = ", 1)[1], posix=False))
+            flags.extend(token.replace('\\"', '"') for token in
+                         shlex.split(line.split(" = ", 1)[1], posix=False))
     video = root / "CMakeFiles" / "r1_native_ce_video.dir"
     glslang = root / "_deps" / "chimera_glslang-build" / "glslang"
-    subprocess.run(["clang-cl", *flags, "/Gy", "/Gw", "/I" + str(root / "r1_native_ce_video"),
+    subprocess.run(["clang-cl", "/I" + str(root / "r1_native_ce_video"), *flags,
                     "/c", Path(__file__).with_name("verify.c")], check=True)
     subprocess.run(["lld-link", "/out:verify.exe", "/opt:ref", "/stack:67108864", "verify.obj",
                     next(video.rglob("rsx_shader_spirv.cpp.obj")),
