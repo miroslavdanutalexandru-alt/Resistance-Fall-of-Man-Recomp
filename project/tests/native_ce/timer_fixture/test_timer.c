@@ -18,6 +18,11 @@ int sys_event_queue_push_periodic_by_id(uint32_t id, uint64_t source, uint64_t a
     return -1;
 }
 
+static DWORD WINAPI delayed_exit(void* release)
+{
+    return WaitForSingleObject(release, 3000);
+}
+
 int main(void)
 {
     ppu_context ctx = {0};
@@ -43,5 +48,25 @@ int main(void)
     ctx.gpr[3] = 3000;
     if (sys_timer_usleep(&ctx) || blocks != 2) return 5;
     if (!lv2_deadline_passed(deadline) || ppu_timebase_now() <= start) return 6;
+    ctx.gpr[3] = 1;
+    ctx.gpr[5] = 1000;
+    sys_timer_info* t = &g_sys_timers[0];
+    HANDLE release = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE thread = CreateThread(NULL, 0, delayed_exit, release, 0, NULL);
+    if (!release || !stop || !thread) return 7;
+    t->active = t->running = 1;
+    t->stop_event = stop;
+    t->thread_handle = thread;
+    if (sys_timer_stop(&ctx) != (int32_t)CELL_EBUSY ||
+        sys_timer_start(&ctx) != (int32_t)CELL_EBUSY ||
+        sys_timer_destroy(&ctx) != (int32_t)CELL_EBUSY) return 8;
+    if (!t->active || t->stop_event != stop || t->thread_handle != thread ||
+        WaitForSingleObject(stop, 0) != WAIT_OBJECT_0) return 9;
+    SetEvent(release);
+    if (WaitForSingleObject(thread, 2000) != WAIT_OBJECT_0 ||
+        sys_timer_stop(&ctx) || t->thread_handle || t->stop_event ||
+        sys_timer_destroy(&ctx) || t->active) return 10;
+    CloseHandle(release);
     return 0;
 }

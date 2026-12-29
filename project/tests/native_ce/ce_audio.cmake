@@ -141,6 +141,16 @@ static volatile int s_host_silenced")
 
     u64 t = s_audio_start_us + tag * 256000000ULL / 48000ULL;" "u64 global_counter = s_ports[portNum].read_index;\n    ${stamp}")
 
+    r1_hook(audio "static void audio_stop_mix_thread(void)"
+        "static int audio_stop_mix_thread(void)")
+    r1_hook(audio "        WaitForSingleObject(s_mix_thread, 2000);"
+        "        if (WaitForSingleObject(s_mix_thread, 2000) != WAIT_OBJECT_0) return 0;")
+    r1_hook(audio "        s_mix_thread_live = 0;\n    }\n#endif\n}"
+        "        s_mix_thread_live = 0;\n    }\n#endif\n    return 1;\n}")
+    r1_hook(audio "    audio_stop_mix_thread();\n    audio_backend_shutdown();"
+        "    if (!audio_stop_mix_thread()) return CELL_AUDIO_ERROR_AUDIOSYSTEM;
+    memset(s_notify_queues, 0, sizeof(s_notify_queues));
+    audio_backend_shutdown();")
     file(CONFIGURE OUTPUT "${out}/cellAudio.c" CONTENT "@audio@" @ONLY)
     file(CONFIGURE OUTPUT "${out}/cellAtrac.c" CONTENT "@decoder@" @ONLY)
     foreach(pair IN ITEMS audio/cellAudio codec/cellAtrac)

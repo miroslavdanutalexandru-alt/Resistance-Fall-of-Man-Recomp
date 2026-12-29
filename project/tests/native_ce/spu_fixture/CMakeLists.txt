@@ -7,8 +7,10 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${spu}/spu_chann
 file(READ "${spu}/spu_channels.c" channels)
 r1_hook_spu_stop()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/channels.inc" CONTENT "@channels@" @ONLY)
-add_executable(test_stop test_stop.c)
-foreach(unit IN ITEMS spu_lockstep spu_coherency spu_drain spu_workload spurs_policy
+include(workers.cmake)
+r1_tracked_workload(tracked)
+add_executable(test_stop test_stop.c ${tracked})
+foreach(unit IN ITEMS spu_lockstep spu_coherency spu_drain spurs_policy
         spurs_job spu_tsp_weak spu_vm_pagemap spurs_policy_blob_weak spu_interp
         ../platform/env_cache tests/fork_runtime_standins)
     target_sources(test_stop PRIVATE "${spu}/${unit}.c")
@@ -22,6 +24,7 @@ enable_testing()
 set(scheduler "${R1_CE_ROOT}/libs/spurs/cellSpurs.c")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${scheduler}")
 file(READ "${scheduler}" spurs)
+r1_track_spurs()
 string(FIND "${spurs}" "#define MAX_SPURS_INST" begin)
 string(FIND "${spurs}" "static SRWLOCK s_inst_directory_lock" end)
 math(EXPR length "${end} - ${begin}")
@@ -38,5 +41,11 @@ target_include_directories(test_scheduler PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME scheduler_stop COMMAND test_scheduler)
 set_tests_properties(scheduler_stop PROPERTIES TIMEOUT 10)
 add_test(NAME channel_stop COMMAND test_stop)
-set_tests_properties(channel_stop PROPERTIES TIMEOUT 10 ENVIRONMENT "SPU_CH_BLOCK=1"
+set_tests_properties(channel_stop PROPERTIES TIMEOUT 10 ENVIRONMENT "SPU_CH_BLOCK=1;CE_SPU_PRECISE_WAKE=0"
     ENVIRONMENT_MODIFICATION "SPU_LOCKSTEP=unset:")
+if(channels MATCHES "CE_SPU_PRECISE_WAKE")
+    add_test(NAME address_stop COMMAND test_stop)
+    set_tests_properties(address_stop PROPERTIES TIMEOUT 10
+        ENVIRONMENT "SPU_CH_BLOCK=1;CE_SPU_PRECISE_WAKE=1;CE_SPU_CH_REPOLL_MS=1000;CE_SPU_CH_SPIN_US=20"
+        ENVIRONMENT_MODIFICATION "SPU_LOCKSTEP=unset:")
+endif()

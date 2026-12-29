@@ -2,6 +2,10 @@
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
 #include "channels.inc"
+#include "detached.h"
+int r1_test_idle_worker(void);
+int r1_close_pool(void);
+void r1_free_retired_pool(void);
 
 /* Windows links the unrelated policy paths too. No guest service may run. */
 uint32_t g_ydkj_real_spurs_ea, g_ydkj_real_taskset_ea, g_ydkj_real_taskid;
@@ -33,6 +37,11 @@ static DWORD WINAPI worker(void* arg)
 {
     return !spu_run_with_halt(arg == &reader ? read_entry : write_entry, arg);
 }
+static DWORD WINAPI stalled(void* arg)
+{
+    WaitForSingleObject(arg, INFINITE);
+    return 0;
+}
 int main(void)
 {
     spu_context_init(&reader, 0);
@@ -50,13 +59,22 @@ int main(void)
     HANDLE b = CreateThread(NULL, 0, worker, &writer, 0, NULL);
     CHECK(b && WaitForSingleObject(ready, 2000) == WAIT_OBJECT_0);
     CHECK(!r1_spu_stop_runs(30));
-    CHECK(WaitForSingleObject(a, 2000) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(a, 300) == WAIT_OBJECT_0);
     CHECK(reader.status == SPU_STATUS_STOPPED && !reader.ch_waiting);
     CHECK(WaitForSingleObject(b, 0) == WAIT_TIMEOUT);
     CHECK(SetEvent(proceed) && r1_spu_stop_runs(2000));
     CHECK(WaitForSingleObject(b, 2000) == WAIT_OBJECT_0);
     CHECK(writer.status == SPU_STATUS_STOPPED && !writer.ch_out_mbox.count);
     CHECK(spu_run_with_halt(read_entry, &reader) == 1);
+    CHECK(ResetEvent(proceed));
+    CHECK(r1_test_idle_worker());
+    CHECK(r1_spawn_detached(0, stalled, proceed, 0));
+    CHECK(!r1_join_detached(0));
+    CHECK(r1_close_detached() && r1_close_pool());
+    CHECK(!r1_spawn_detached(0, stalled, proceed, 0));
+    CHECK(!r1_join_detached(30));
+    CHECK(SetEvent(proceed) && r1_join_detached(2000));
+    r1_free_retired_pool();
     CloseHandle(a); CloseHandle(b); CloseHandle(ready); CloseHandle(proceed);
     return 0;
 }

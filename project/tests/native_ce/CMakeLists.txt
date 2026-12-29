@@ -27,6 +27,8 @@ execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD WORKING_DIRECTORY "${
 execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=all -- libs runtime include
     WORKING_DIRECTORY "${R1_CE_ROOT}" OUTPUT_VARIABLE changes COMMAND_ERROR_IS_FATAL ANY)
 option(R1_CE_USER_PLAY "Build the interactive Vulkan level host by default" ON)
+option(R1_CE_SPU_STOP_FIXTURE "Compile experimental one-way worker and sysutil shutdown adapters" OFF)
+set(ce_threading_pin "7be2446428cd4225620b6b49f606f7ca4031c381")
 if(R1_NATIVE_CE_GAME AND NOT R1_CE_FRONTEND AND R1_CE_USER_PLAY AND changes)
     # Pin the complete shared renderer batch, including untracked headers.
     string(REPLACE "\n" ";" batch "${changes}")
@@ -40,7 +42,13 @@ if(R1_NATIVE_CE_GAME AND NOT R1_CE_FRONTEND AND R1_CE_USER_PLAY AND changes)
         string(APPEND manifest "${row}:${digest}\n")
     endforeach()
     string(SHA256 batch_id "${manifest}")
-    if(batch_id STREQUAL "0dab635dbd5225b9af2c8e3039534d9a736a720d27f4b801b20881973da468e5" OR
+    if(pin STREQUAL ce_threading_pin)
+        # CE11's reviewed title overlay applied over main's Vulkan inflight changes.
+        if(NOT batch_id STREQUAL "c95b8891816b32cb31dad7a48fadae48edbb1bc7ffbe7551664fbdcc1abbae67")
+            message(FATAL_ERROR "Unexpected R1 threading overlay: ${batch_id}")
+        endif()
+        set(changes "")
+    elseif(batch_id STREQUAL "0dab635dbd5225b9af2c8e3039534d9a736a720d27f4b801b20881973da468e5" OR
        batch_id STREQUAL "cc96f299e3a14b155239fa87d24baf24a1988cbb40f35f8046a5c94f0459c89e" OR
        batch_id STREQUAL "9868de269ec91e25cf01841d398632591553b3e189718645b4e90bd797b7a4b6")
         set(changes "")
@@ -71,8 +79,11 @@ if(R1_NATIVE_CE_GAME AND NOT R1_CE_FRONTEND AND R1_CE_USER_PLAY AND changes)
     review_video(rsx_vulkan_pipeline_list.inc " M" 5ffce723d8626a8e1747b746182757e2fec6ea93c7d3a6191135ed9c42364b61)
     review_video(rsx_vulkan_driver_cache.inc "??" a0194c006ca120ff3991f75132566a130b4c54dc50e0da325e068801e1b44639)
 endif()
-if(NOT pin STREQUAL "e8d2bd077277ad38ea731c3dd93b124a33917b78" OR changes)
-    message(FATAL_ERROR "Expected clean pinned CE e8d2bd07")
+if((NOT pin STREQUAL "e8d2bd077277ad38ea731c3dd93b124a33917b78" AND NOT pin STREQUAL ce_threading_pin) OR changes)
+    message(FATAL_ERROR "Expected pinned CE e8d2bd07 or 7be24464")
+endif()
+if(pin STREQUAL ce_threading_pin AND R1_CE_USER_PLAY AND NOT batch_id)
+    message(FATAL_ERROR "CE 7be24464 requires the reviewed R1 input and video overlay")
 endif()
 
 # The shared host selector is R2/R3-specific. Compose only R1's pinned CE units.
@@ -354,7 +365,6 @@ if(R1_NATIVE_CE_GAME)
                 "${R1_CE_ROOT}/runtime/spu/spu_raw.c" "${R1_CE_ROOT}/libs/spurs/cellSpurs.c"
                 "${sdk}/runtime/syscalls/sys_event.c")
             list(APPEND migrated "${channels}" "${CMAKE_CURRENT_SOURCE_DIR}/ce_spu_trace.c")
-            list(APPEND migrated "${R1_CE_ROOT}/runtime/spu/spu_workload.c")
             foreach(unit IN LISTS migrated)
                 if(unit IN_LIST channels OR unit MATCHES "^${R1_CE_ROOT}/(runtime/spu/|runtime/syscalls/(spu_|lv2_register)|libs/spurs/)")
                     set_property(SOURCE "${unit}" TARGET_DIRECTORY ps3recomp_runtime PROPERTY

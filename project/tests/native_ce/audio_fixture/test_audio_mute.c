@@ -150,6 +150,15 @@ static int surround(const char *mode)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "shutdown")) {
+        HANDLE done = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!done) return 1;
+        s_mix_thread = done;
+        s_mix_thread_running = 1;
+        if (audio_stop_mix_thread() || s_mix_thread_running || s_mix_thread != done) return 2;
+        if (!SetEvent(done) || !audio_stop_mix_thread() || s_mix_thread) return 3;
+        return 0;
+    }
     IAudioClientVtbl client_ops = {.GetCurrentPadding = padding, .GetMixFormat = mix_format,
         .Initialize = initialize, .SetEventHandle = set_event};
     IAudioRenderClientVtbl render_ops = {.GetBuffer = acquire, .ReleaseBuffer = release};

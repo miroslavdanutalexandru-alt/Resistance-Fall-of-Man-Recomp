@@ -49,6 +49,14 @@ int r1_spu_stop_runs(DWORD budget)
             const int empty = !r1_runs;
             for (r1_spu_run* run = r1_runs; run; run = run->next) {
                 spu_context* ctx = run->ctx;
+#ifdef R1_SPU_ADDRESS_WAKE
+                if (spu_precise_wake_on()) {
+                    volatile LONG* word = spu_wake_word_of(ctx);
+                    InterlockedIncrement(word);
+                    WakeByAddressAll((PVOID)word);
+                    continue;
+                }
+#endif
                 SRWLOCK* lock = (SRWLOCK*)&ctx->ch_wait_lock;
                 if (TryAcquireSRWLockExclusive(lock)) {
                     WakeAllConditionVariable((CONDITION_VARIABLE*)&ctx->ch_wait_cv);

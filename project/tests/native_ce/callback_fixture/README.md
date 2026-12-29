@@ -1,8 +1,11 @@
 # CE11 callback shutdown — offline fixture only
 
-Not linked into the title. C dispatch is synthetic; the C++ test uses the
-adjacent real `GuestEpoch` gate. A worker drain alone does not imply that
-callbacks have finished. Persistent threads do not bind as guest workers.
+The C++ test uses synthetic dispatch and the adjacent `GuestEpoch` gate.
+With `R1_CE_ROOT` set, `test_sysutil` also builds CE's queue and callback
+implementation with fake host pumps. `R1_CE_SPU_STOP_FIXTURE=ON` compiles
+the same one-way sysutil fence into the private host. It does not trigger
+shutdown or enable an in-process guest swap. A worker drain alone does not
+imply that callbacks have finished.
 
 Build from this directory with an empty external output directory `$out`:
 
@@ -10,7 +13,7 @@ Build from this directory with an empty external output directory `$out`:
 & D:\Games\buildlock.ps1 -Cwd $out -MinFreeGB 5 -Cmd "cmake -S `"$pwd`" -B . && cmake --build . --config Release && ctest -C Release --output-on-failure"
 ```
 
-## Proposed wiring (not applied)
+## Remaining integration
 
 Use one stable, zero-initialized `callback_fence` per guest domain. Open with
 `callback_begin` using the new `GuestEpoch::begin()` ID before publishing the
@@ -32,7 +35,10 @@ not to the generated files:
   continue. Also cover 1299–1303 on the alternate path. A denied block must
   skip guest buffers and notifications. Synchronize notify-slot changes with
   1065–1068. Quiesce device output and discard buffered old audio separately.
-* `ce_filesystem.cmake:71–81` → `r1_ce_filesystem\cellSysutil.c`: protect
+* `ce_filesystem.cmake` → `r1_ce_filesystem\cellSysutil.c`: the opt-in
+  `r1_sysutil_close` rejects new work, including later callbacks in a detached
+  batch. `r1_sysutil_drain` retains queues on timeout. Stop external producers
+  first. Before allowing another generation, extend the one-shot fence to protect
   `cellSysutilQueueEvent` (76), `cellSysutilQueueGuestCallbackArgs` (118),
   registration changes (169/198), and `cellSysutilCheckCallback` (225)
   including preliminary pumps, detached completions and event dispatch.
@@ -52,7 +58,6 @@ workers. Require successful `callback_drain`, guest drain and verified worker
 joins before purging state or resetting VM/video. Share one controller
 deadline. On timeout or error retain the closed gate, VM, handles and source
 state; inspect the live source/tag/TID report and retry, never force reset.
-Audio stop (1353) and timer destroy/stop (808/946) currently close handles
-without checking for `WAIT_OBJECT_0`; fix those paths before live reuse.
-Queue synchronization, cancellation, join enforcement and other callback
-sources are not implemented by this fixture.
+Audio quit and timer destroy/stop now retain handles on failed joins. This
+does not stop those services automatically or serialize concurrent API calls.
+Other callback sources and coordinated restart remain outside this fixture.

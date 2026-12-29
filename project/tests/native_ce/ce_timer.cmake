@@ -43,6 +43,19 @@ function(r1_ce_timer output)
             if (!s_tcache) CloseHandle(timer);
             if (ul > 0)")
 
+    if(WIN32)
+        r1_hook(ce_timer "WaitForSingleObject(t->thread_handle, 3000);"
+            "if (WaitForSingleObject(t->thread_handle, R1_TIMER_JOIN_MS) != WAIT_OBJECT_0)
+                return (int64_t)(int32_t)CELL_EBUSY;")
+        r1_hook(ce_timer "    /* Stop if running */\n    if (t->running) {"
+            "    /* A timed-out stop still owns the thread and event. */
+    if (t->running || t->thread_handle) {")
+        r1_hook(ce_timer "    if (!t->running)\n        return CELL_OK;"
+            "    if (!t->running && !t->thread_handle)\n        return CELL_OK;")
+        r1_hook(ce_timer "    if (t->running)\n        return (int64_t)(int32_t)CELL_EBUSY;"
+            "    if (t->running || t->thread_handle)\n        return (int64_t)(int32_t)CELL_EBUSY;")
+        string(PREPEND ce_timer "#ifndef R1_TIMER_JOIN_MS\n#define R1_TIMER_JOIN_MS 3000\n#endif\n")
+    endif()
     set(unit "${CMAKE_CURRENT_BINARY_DIR}/ce_timer/sys_timer.c")
     file(CONFIGURE OUTPUT "${unit}" CONTENT "@ce_timer@" @ONLY)
     set_property(SOURCE "${unit}" TARGET_DIRECTORY ps3recomp_runtime PROPERTY

@@ -23,6 +23,7 @@ endforeach()
 
 enable_testing()
 file(READ "${CMAKE_CURRENT_BINARY_DIR}/ce_audio/cellAudio.c" title)
+_r1_audio_section(stop_mixer "static int audio_stop_mix_thread(void)" "\n}")
 _r1_audio_section(open_stream "unsigned dev_ch = 2, dev_mask" "s_wasapi_client->lpVtbl->GetBufferSize(")
 _r1_audio_section(mixer "static inline float ld_be_f32(" "static void audio_notify_event_queues(")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ports.c" ports)
@@ -38,6 +39,8 @@ _r1_audio_section(body "static void audio_backend_submit(" "\n}")
 string(FIND "${prefix}" "#if AUDIO_BACKEND_SDL2" split REVERSE)
 string(SUBSTRING "${prefix}" 0 ${split} state)
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/device.inc" CONTENT "@state@
+@stop_mixer@
+}
 static IAudioClient *s_wasapi_client;
 static IAudioRenderClient *s_wasapi_render;
 static UINT32 s_wasapi_buf_frames;
@@ -57,6 +60,8 @@ target_include_directories(test_audio_mute PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${R1_CE_ROOT}/libs/audio" "${R1_CE_ROOT}/include" "${sdk}/include")
 target_compile_definitions(test_audio_mute PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME audio_mute COMMAND test_audio_mute)
+add_test(NAME audio_shutdown COMMAND test_audio_mute shutdown)
+set_tests_properties(audio_shutdown PROPERTIES TIMEOUT 8)
 add_test(NAME audio_unmuted COMMAND test_audio_mute unmuted)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/logs")
 foreach(mode IN ITEMS surround swap forced)
