@@ -28,7 +28,9 @@ execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files
     WORKING_DIRECTORY "${R1_CE_ROOT}" OUTPUT_VARIABLE changes COMMAND_ERROR_IS_FATAL ANY)
 option(R1_CE_USER_PLAY "Build the interactive Vulkan level host by default" ON)
 option(R1_CE_SPU_STOP_FIXTURE "Compile experimental one-way worker and sysutil shutdown adapters" OFF)
-set(ce_threading_pin "7be2446428cd4225620b6b49f606f7ca4031c381")
+set(ce_threading_pins
+    "7be2446428cd4225620b6b49f606f7ca4031c381"
+    "5f0935ba9c8ecadee0b095c9805602f08d0ab3ed")
 if(R1_NATIVE_CE_GAME AND NOT R1_CE_FRONTEND AND R1_CE_USER_PLAY AND changes)
     # Pin the complete shared renderer batch, including untracked headers.
     string(REPLACE "\n" ";" batch "${changes}")
@@ -42,7 +44,7 @@ if(R1_NATIVE_CE_GAME AND NOT R1_CE_FRONTEND AND R1_CE_USER_PLAY AND changes)
         string(APPEND manifest "${row}:${digest}\n")
     endforeach()
     string(SHA256 batch_id "${manifest}")
-    if(pin STREQUAL ce_threading_pin)
+    if(pin IN_LIST ce_threading_pins)
         # CE11's reviewed title overlay applied over main's Vulkan inflight changes.
         if(NOT batch_id STREQUAL "c95b8891816b32cb31dad7a48fadae48edbb1bc7ffbe7551664fbdcc1abbae67")
             message(FATAL_ERROR "Unexpected R1 threading overlay: ${batch_id}")
@@ -79,11 +81,20 @@ if(R1_NATIVE_CE_GAME AND NOT R1_CE_FRONTEND AND R1_CE_USER_PLAY AND changes)
     review_video(rsx_vulkan_pipeline_list.inc " M" 5ffce723d8626a8e1747b746182757e2fec6ea93c7d3a6191135ed9c42364b61)
     review_video(rsx_vulkan_driver_cache.inc "??" a0194c006ca120ff3991f75132566a130b4c54dc50e0da325e068801e1b44639)
 endif()
-if((NOT pin STREQUAL "e8d2bd077277ad38ea731c3dd93b124a33917b78" AND NOT pin STREQUAL ce_threading_pin) OR changes)
-    message(FATAL_ERROR "Expected pinned CE e8d2bd07 or 7be24464")
+if((NOT pin STREQUAL "e8d2bd077277ad38ea731c3dd93b124a33917b78" AND NOT pin IN_LIST ce_threading_pins) OR changes)
+    message(FATAL_ERROR "Expected pinned CE e8d2bd07, 7be24464 or 5f0935ba")
 endif()
-if(pin STREQUAL ce_threading_pin AND R1_CE_USER_PLAY AND NOT batch_id)
-    message(FATAL_ERROR "CE 7be24464 requires the reviewed R1 input and video overlay")
+if(pin IN_LIST ce_threading_pins AND R1_CE_USER_PLAY AND NOT batch_id)
+    message(FATAL_ERROR "CE ${pin} requires the reviewed R1 input and video overlay")
+endif()
+if(pin STREQUAL "5f0935ba9c8ecadee0b095c9805602f08d0ab3ed")
+    # title_sdk owns this target, so CE's top-level runtime options are not inherited.
+    option(PS3RECOMP_RUNTIME_FAST_FLAGS "Use CE release inlining, global and C TLS optimizations" ON)
+    if(PS3RECOMP_RUNTIME_FAST_FLAGS)
+        target_compile_options(ps3recomp_runtime PRIVATE
+            "$<$<NOT:$<CONFIG:Debug>>:/Gw;/Ob2>"
+            "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<COMPILE_LANGUAGE:C>>:/Zc:tlsGuards->")
+    endif()
 endif()
 
 # The shared host selector is R2/R3-specific. Compose only R1's pinned CE units.

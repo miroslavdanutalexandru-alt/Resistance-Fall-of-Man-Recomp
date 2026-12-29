@@ -37,9 +37,9 @@ def inputs(menu=False, direct=False, *, training=False):
     if training:
         if not (menu and direct):
             raise RuntimeError("Training requires direct Level 40 boot")
-        build = build.with_name("host-training")
-        pins = ("628043D42AD61EF65A05F782E6E4973A7F299B033846F4D017BD219BC2A16F29",
-                "9073D6657CFB5C0717E140CDD6EE59586D3326F96505AF9E57FB656A77021F37",
+        build = build.with_name("host-fair-training")
+        pins = ("B9CD8850C4A0EB434E868D30643B6F79E8D91064A15AC50C76423762EC9C2AEF",
+                "6B8FD8C3E2147B9389FD52575A986F9BE486D50F79F0ABE1836353F9C44F1068",
                 MENU_REVIEW[2])
     if pins is None:
         raise RuntimeError("Play executable and map not reviewed")
