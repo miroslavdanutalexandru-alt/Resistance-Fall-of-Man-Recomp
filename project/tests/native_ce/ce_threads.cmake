@@ -42,8 +42,92 @@ function(r1_ce_threads output)
         "        extern uint32_t g_ppu_main_stack_top;
         *addr = g_ppu_main_stack_top ? g_ppu_main_stack_top - VM_PPU_STACK_SIZE : VM_STACK_BASE;")
 
-    file(CONFIGURE OUTPUT "${out}/sys_ppu_thread.c" CONTENT "@threads@" @ONLY)
+    # A signalled finish event is not proof that the host epilogue is done.
+    string(FIND "${threads}" "    WaitForSingleObject(t->finish_event, INFINITE);" join_start)
+    string(FIND "${threads}" "after exit -- freeing the slot anyway" unsafe_join)
+    if(join_start LESS 0 OR unsafe_join LESS_EQUAL join_start)
+        message(FATAL_ERROR "CE PPU join contract changed; recheck the host completion guard")
+    endif()
+    string(SUBSTRING "${threads}" ${join_start} -1 tail)
+    string(FIND "${tail}" "#else" join_size)
+    if(join_size LESS 0)
+        message(FATAL_ERROR "Missing PPU join platform boundary")
+    endif()
+    string(SUBSTRING "${tail}" 0 ${join_size} old_join)
+    r1_hook(threads "${old_join}" [=[#ifndef R1_PPU_EPILOGUE_MS
+#define R1_PPU_EPILOGUE_MS 5000
+#endif
+    DWORD waited = WaitForSingleObject(t->finish_event, INFINITE);
+    if (waited == WAIT_OBJECT_0)
+        waited = t->host_thread ? WaitForSingleObject(t->host_thread, R1_PPU_EPILOGUE_MS) : WAIT_FAILED;
+    if (waited != WAIT_OBJECT_0) {
+        fprintf(stderr, "[SYS] join tid=%llu host wait=%lu; retaining slot and stack\n",
+                (unsigned long long)tid, (unsigned long)waited);
+        table_lock();
+        t->joining = 0;
+        table_unlock();
+        return (int64_t)(int32_t)CELL_EBUSY;
+    }
+]=])
+    set(detach "    if (t->state == PPU_THREAD_STATE_FINISHED) {\n        /* Already finished, free it */")
+    r1_hook(threads "${detach}" "    if (t->joining) {
+        table_unlock();
+        return (int64_t)(int32_t)CELL_EBUSY;
+    }
+${detach}")
+    # Past proc_out the epilogue can no longer reclaim a newly detached slot.
+    # It may still be signalling the event, so leave both handles for retry.
+    set(late "        if (WaitForSingleObject(t->host_thread, 0) != WAIT_OBJECT_0) {\n            /* Not out of the thread procedure yet: its epilogue frees the slot. */")
+    r1_hook(threads "${late}" "${late}
+            if (t->proc_out) {
+                table_unlock();
+                return (int64_t)(int32_t)CELL_EBUSY;
+            }")
     set(units "${out}/sys_ppu_thread.c" "${ce}/ppu_host_unwind.c")
+    if(WIN32 AND "${ARGV1}" STREQUAL "TRACK_PPU")
+        set(epoch_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/handoff_fixture")
+        list(APPEND units "${epoch_dir}/ppu_epoch.cpp")
+        r1_hook(threads "${table}" "${table}
+#include \"${epoch_dir}/ppu_epoch.h\"
+static r1_ppu_ticket tickets[PPU_THREAD_MAX];")
+        set(allocate "    /* Allocate guest stack */\n    uint32_t stack_addr = stack_take(stack_size);")
+        r1_hook(threads "${allocate}" "    tickets[slot] = r1_ppu_reserve((uint32_t)entry);
+    if (!tickets[slot].id) {
+        table_unlock();
+        return (int64_t)(int32_t)CELL_EAGAIN;
+    }
+${allocate}")
+        set(no_stack "    if (stack_addr == 0) {\n        table_unlock();")
+        r1_hook(threads "${no_stack}" "    if (stack_addr == 0) {
+        r1_ppu_cancel(tickets[slot]);
+        table_unlock();")
+        set(park "        t->state = PPU_THREAD_STATE_RUNNING; /* leave it parked */")
+        r1_hook(threads "${park}" "        r1_ppu_cancel(tickets[slot]);\n${park}")
+        set(failed "    if (t->host_thread == NULL) {\n        stack_give(t);")
+        r1_hook(threads "${failed}" "    if (t->host_thread == NULL) {
+        r1_ppu_cancel(tickets[slot]);
+        stack_give(t);")
+        set(info "    ppu_thread_info* info = (ppu_thread_info*)param;")
+        r1_hook(threads "${info}" "${info}
+    const int admitted = r1_ppu_bind(tickets[info - g_ppu_threads]);")
+        r1_hook(threads "    if (g_ppu_thread_entry_trampoline) {"
+            "    if (!admitted) {
+        /* Late starter: skip guest dispatch but run normal CE slot cleanup. */
+    } else if (g_ppu_thread_entry_trampoline) {")
+        set(wait "    DWORD waited = WaitForSingleObject(t->finish_event, INFINITE);
+    if (waited == WAIT_OBJECT_0)
+        waited = t->host_thread ? WaitForSingleObject(t->host_thread, R1_PPU_EPILOGUE_MS) : WAIT_FAILED;
+    if (waited != WAIT_OBJECT_0) {")
+        r1_hook(threads "${wait}"
+            "    HANDLE events[] = {r1_ppu_stop_event(), t->finish_event};
+    DWORD waited = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+    if (waited == WAIT_OBJECT_0 + 1) {
+        events[1] = t->host_thread;
+        waited = WaitForMultipleObjects(2, events, FALSE, R1_PPU_EPILOGUE_MS);
+    }
+    if (waited != WAIT_OBJECT_0 + 1) {")
+    endif()
+    file(CONFIGURE OUTPUT "${out}/sys_ppu_thread.c" CONTENT "@threads@" @ONLY)
     set_property(SOURCE ${units} TARGET_DIRECTORY ps3recomp_runtime PROPERTY INCLUDE_DIRECTORIES
         "${sdk}/include" "${ce}" "${R1_CE_ROOT}/include")
     set_property(SOURCE ${units} TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY

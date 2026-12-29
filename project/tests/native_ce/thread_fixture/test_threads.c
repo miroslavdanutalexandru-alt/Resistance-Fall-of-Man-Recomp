@@ -1,4 +1,5 @@
 #include "sys_ppu_thread.h"
+#include "../handoff_fixture/ppu_epoch.h"
 #include <stdio.h>
 
 uint8_t* vm_base;
@@ -26,6 +27,8 @@ static void worker(ppu_context* ctx)
 int main(void)
 {
     lv2_syscall_table table;
+    uint64_t epoch = r1_ppu_begin();
+    CHECK(epoch);
     sys_ppu_thread_init(&table);
     CHECK(table.handlers[42] == sys_ppu_thread_exit);
     vm_base = VirtualAlloc(NULL, ppu_vm_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -41,12 +44,12 @@ int main(void)
     CHECK(sys_ppu_thread_get_stack_information(&main_ctx) == CELL_OK);
     CHECK(__builtin_bswap32(*(uint32_t*)(vm_base + 0x200)) == g_ppu_main_stack_top - VM_PPU_STACK_SIZE);
     memcpy(vm_base + 0x300, "AudioDisplayPS3", sizeof("AudioDisplayPS3"));
-    for (int pass = 0; pass < 3; ++pass) {
+    for (int pass = 0; pass < 4; ++pass) {
         main_ctx.gpr[3] = 0x100;
         main_ctx.gpr[4] = 0x10000;
         main_ctx.gpr[6] = 50;
         main_ctx.gpr[7] = 0x4000;
-        main_ctx.gpr[8] = pass < 2;
+        main_ctx.gpr[8] = pass != 2;
         main_ctx.gpr[9] = 0x300;
         CHECK(table.handlers[41] == sys_ppu_thread_create);
         CHECK(table.handlers[41](&main_ctx) == CELL_OK);
@@ -61,19 +64,58 @@ int main(void)
         main_ctx.gpr[3] = tid;
         main_ctx.gpr[4] = 0x400;
         if (pass < 2) {
+            if (pass == 0) {
+                HANDLE host = t->host_thread, done = t->finish_event;
+                const uint32_t stack = t->stack_addr;
+                t->joining = 1;
+                CHECK(sys_ppu_thread_detach(&main_ctx) == (int32_t)CELL_EBUSY);
+                t->joining = 0;
+                t->state = PPU_THREAD_STATE_FINISHED;
+                t->proc_out = 1;
+                CHECK(sys_ppu_thread_detach(&main_ctx) == (int32_t)CELL_EBUSY);
+                CHECK(t->joinable && t->state == PPU_THREAD_STATE_FINISHED);
+                t->proc_out = 0;
+                t->state = PPU_THREAD_STATE_RUNNING;
+                CHECK(SetEvent(done));
+                CHECK(sys_ppu_thread_join(&main_ctx) == (int32_t)CELL_EBUSY);
+                CHECK(ppu_thread_exists(tid) && !t->joining && t->stack_addr == stack);
+                CHECK(t->host_thread == host && t->finish_event == done);
+                CHECK(WaitForSingleObject(host, 0) == WAIT_TIMEOUT);
+                CHECK(*(uint64_t*)(vm_base + 0x400) == 0);
+            }
             SetEvent(resume);
             CHECK(sys_ppu_thread_join(&main_ctx) == CELL_OK);
             CHECK(__builtin_bswap64(*(uint64_t*)(vm_base + 0x400)) == 0x5678);
         } else {
-            CHECK(sys_ppu_thread_join(&main_ctx) == (int32_t)CELL_EINVAL);
+            if (pass == 2) CHECK(sys_ppu_thread_join(&main_ctx) == (int32_t)CELL_EINVAL);
             HANDLE worker_handle = OpenThread(SYNCHRONIZE, FALSE, t->host_tid);
             CHECK(worker_handle);
+            CHECK(r1_ppu_stop(epoch));
+            if (pass == 3) {
+                CHECK(sys_ppu_thread_join(&main_ctx) == (int32_t)CELL_EBUSY);
+                CHECK(!t->joining && sys_ppu_thread_detach(&main_ctx) == CELL_OK);
+            }
+            CHECK(!r1_ppu_drain(epoch, 10) && !r1_ppu_begin());
+            *(uint64_t*)(vm_base + 0x100) = 0;
+            main_ctx.gpr[3] = 0x100;
+            main_ctx.gpr[4] = 0x10000;
+            CHECK(sys_ppu_thread_create(&main_ctx) == (int32_t)CELL_EAGAIN);
+            CHECK(*(uint64_t*)(vm_base + 0x100) == 0);
             SetEvent(resume);
+            CHECK(r1_ppu_drain(epoch, 2000));
             CHECK(WaitForSingleObject(worker_handle, 2000) == WAIT_OBJECT_0);
             CloseHandle(worker_handle);
+            if (pass == 2) {
+                uint64_t old = epoch;
+                epoch = r1_ppu_begin();
+                CHECK(epoch && epoch != old && !r1_ppu_stop(old));
+            }
         }
         CHECK(!ppu_thread_exists(tid) && !ppu_host_tid_by_name("Audio"));
     }
+    uint64_t next = r1_ppu_begin();
+    CHECK(next && next != epoch && !r1_ppu_stop(epoch));
+    CHECK(r1_ppu_stop(next) && r1_ppu_drain(next, 0));
     CloseHandle(resume);
     VirtualFree(vm_base, 0, MEM_RELEASE);
     return 0;
