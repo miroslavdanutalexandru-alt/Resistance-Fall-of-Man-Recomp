@@ -1,0 +1,10 @@
+string(RANDOM LENGTH 16 nonce)
+set(raw "${CMAKE_CURRENT_BINARY_DIR}/exit-${nonce}.profraw")
+set(ENV{LLVM_PROFILE_FILE} "${raw}")
+execute_process(COMMAND "${fixture}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${reader}" show --all-functions --counts "${raw}"
+    OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
+file(REMOVE "${raw}")
+if(NOT report MATCHES "main:[^:]*Hash:[^:]*Counters:[^:]*Function count: 1([^0-9]|$)")
+    message(FATAL_ERROR "Missing or duplicated main counter after ExitProcess: ${report}")
+endif()

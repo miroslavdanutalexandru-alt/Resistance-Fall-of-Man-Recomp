@@ -32,8 +32,15 @@ def check_path(path):
         raise RuntimeError(f"Shared file: {path}")
 
 
-def inputs(menu=False, direct=False):
+def inputs(menu=False, direct=False, *, training=False):
     build, pins = (capture.ROOT / "phase-b-session" / "host", MENU_REVIEW) if menu else (BUILD, REVIEW)
+    if training:
+        if not (menu and direct):
+            raise RuntimeError("Training requires direct Level 40 boot")
+        build = build.with_name("host-training")
+        pins = ("628043D42AD61EF65A05F782E6E4973A7F299B033846F4D017BD219BC2A16F29",
+                "9073D6657CFB5C0717E140CDD6EE59586D3326F96505AF9E57FB656A77021F37",
+                MENU_REVIEW[2])
     if pins is None:
         raise RuntimeError("Play executable and map not reviewed")
     files = {HOST: (build / "r1_ce_play.exe", pins[0]), "play.map": (build / "play.map", pins[1])}
@@ -44,8 +51,9 @@ def inputs(menu=False, direct=False):
     for source, pin in files.values():
         if not source.is_file() or capture.digest(source).upper() != pin:
             raise RuntimeError(f"Changed play input: {source}")
-    if not (capture.VFS / r"PS3_GAME\USRDIR\packed\levels\level20").is_dir():
-        raise RuntimeError("Missing York level20")
+    level = "level40" if training else "level20"
+    if not (capture.VFS / r"PS3_GAME\USRDIR\packed\levels" / level).is_dir():
+        raise RuntimeError(f"Missing {level}")
     capture.verify_saves(capture.ORIGINAL)
     return files
 

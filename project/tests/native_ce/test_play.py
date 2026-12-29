@@ -35,6 +35,26 @@ class PlayTests(unittest.TestCase):
             play.main(["--play"])
         self.run_game.assert_not_called()
 
+    def test_training_uses_private_stage_and_forwards_mode(self):
+        import profile_level40 as profile
+        from contextlib import nullcontext
+
+        lock = self.root / "RUN.lock"
+        with patch.multiple(profile, BASE=self.root, LOCK=lock), \
+                patch.object(play, "inputs", return_value={}) as inputs, \
+                patch.object(play, "stage_files") as stage, \
+                patch.object(play.capture, "verify_saves"), \
+                patch.object(play.capture, "exclusive_slot", return_value=nullcontext()), \
+                patch.object(profile.desktop, "run_isolated") as isolated:
+            profile.run(training=True)
+            inputs.assert_called_once_with(True, True, training=True)
+            args, kwargs = isolated.call_args
+            self.assertIn("--train", args[0])
+            self.assertNotEqual(kwargs["cwd"], profile.stage_path(False))
+            stage.assert_called_once_with({}, kwargs["cwd"])
+            self.assertFalse(lock.exists())
+            self.run_game.assert_not_called()
+
     def test_play_is_private_interactive_and_persistent(self):
         play.main(["--prepare"])
         self.run_game.assert_not_called()

@@ -67,6 +67,9 @@ foreach(unit IN ITEMS main stubs rfom_pcextra ppu_loader)
         r1_hook(src "s_is_level_exe = true;" "s_is_level_exe = !r1_handover::menu();")
         r1_hook(src "extern \"C\" void r1_ce_play_tick(void)\n{\n    init_once();\n    movie_tick();"
             [=[extern "C" volatile int g_rfom_pause_ui;
+#ifdef R1_CE_COLLECT_SPU_PROFILE
+extern "C" int __llvm_profile_dump(void);
+#endif
 extern "C" void r1_ce_play_tick(void)
 {
     init_once();
@@ -77,6 +80,19 @@ extern "C" void r1_ce_play_tick(void)
         static bool announced;
         const auto now = GetTickCount64();
         const auto play = g_rfom_play_ms;
+#ifdef R1_CE_COLLECT_SPU_PROFILE
+        // ExitProcess and forced desktop teardown can both skip CRT exit handlers.
+        static ULONGLONG active_since;
+        static bool dumped;
+        if (announced && !dumped && play && now - play < 250 && !g_rfom_pause_ui) {
+            if (!active_since) active_since = now;
+            if (now - active_since >= 15000) {
+                dumped = true;
+                fprintf(stderr, "[level40] profile dump rc=%d\n", __llvm_profile_dump());
+                fflush(stderr);
+            }
+        }
+#endif
         if (!announced && g_rfom_space_start && now >= retry) {
             g_pad_inj_sticks = 0x80808080u;
             g_pad_inj_clear = 0;
