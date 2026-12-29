@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(r1_handoff_fixture LANGUAGES CXX)
+find_package(Threads REQUIRED)
+add_executable(test_handoff test_handoff.cpp)
+target_compile_features(test_handoff PRIVATE cxx_std_17)
+target_link_libraries(test_handoff PRIVATE Threads::Threads)
+enable_testing()
+add_test(NAME handoff COMMAND test_handoff)

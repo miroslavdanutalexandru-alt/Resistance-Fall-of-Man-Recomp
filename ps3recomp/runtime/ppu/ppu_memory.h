@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdatomic.h>
+#include "../r1_ce_writer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -141,6 +142,7 @@ void        spu_coh_notify_write(uint32_t addr);
 
 #define VM_WRITE_COH(addr, src, n)                                            \
     do {                                                                      \
+        R1_CE_WRITE_BEGIN();                                                  \
         if (spu_coh_is_reserved((uint32_t)(addr))) {                          \
             spu_lockline_lock();                                              \
             memcpy(vm_ptr8((uint32_t)(addr)), (src), (n));                    \
@@ -149,6 +151,7 @@ void        spu_coh_notify_write(uint32_t addr);
         } else {                                                              \
             memcpy(vm_ptr8((uint32_t)(addr)), (src), (n));                    \
         }                                                                     \
+        R1_CE_WRITE_END();                                                    \
     } while (0)
 
 /* ---------------------------------------------------------------------------

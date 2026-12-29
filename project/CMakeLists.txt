@@ -323,6 +323,85 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ps3recomp_runtime
 )
 
+if(WIN32 AND PROJECT_NAME STREQUAL "ResistanceFoMGame")
+    option(R1_FIFO_OBSERVER "Observe bounded R1 walker headers without routing draws" OFF)
+    if(R1_FIFO_OBSERVER AND R1_CHIMERA_ROOT)
+        set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/cellGcmSys.c"
+                            "${PS3RECOMP_DIR}/libs/video/rsx_commands.c" TARGET_DIRECTORY ps3recomp_runtime
+                     APPEND PROPERTY COMPILE_DEFINITIONS R1_FIFO_OBSERVER=1)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE R1_FIFO_OBSERVER=1)
+        if(BUILD_TESTING)
+            enable_testing()
+            add_executable(test_r1_fifo_observer tests/test_r1_fifo_observer.c)
+            target_compile_definitions(test_r1_fifo_observer PRIVATE R1_FIFO_OBSERVER=1)
+            target_include_directories(test_r1_fifo_observer PRIVATE "${PS3RECOMP_DIR}/libs/video" "${PS3RECOMP_DIR}/include")
+            add_test(NAME r1_fifo_observer COMMAND test_r1_fifo_observer)
+            if(TARGET test_chimera_fifo)
+                target_compile_definitions(test_chimera_fifo PRIVATE R1_FIFO_OBSERVER=1)
+                add_test(NAME r1_fifo_vp_consumption COMMAND test_chimera_fifo --vp-consumption)
+                add_test(NAME r1_fifo_draw_consumption COMMAND test_chimera_fifo --draw-consumption)
+            endif()
+        endif()
+    endif()
+    set(R1_CE_INCLUDE_DIR "" CACHE PATH "Build the isolated CE consumer against this chimera_ce.h directory (no live FIFO routing)")
+    if(R1_CE_INCLUDE_DIR)
+        if(NOT EXISTS "${R1_CE_INCLUDE_DIR}/chimera_ce.h")
+            message(FATAL_ERROR "R1_CE_INCLUDE_DIR must contain chimera_ce.h")
+        endif()
+        set(ce_mapping "${PS3RECOMP_DIR}/libs/video/r1_ce_mapping.cpp")
+        target_sources(ps3recomp_runtime PRIVATE "${ce_mapping}")
+        target_compile_definitions(ps3recomp_runtime PRIVATE R1_CE_MAPPING=1)
+        target_sources(${PROJECT_NAME} PRIVATE r1_ce_consumer.cpp)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE R1_CE_MAPPING=1)
+        target_include_directories(${PROJECT_NAME} PRIVATE "${R1_CE_INCLUDE_DIR}")
+        if(BUILD_TESTING)
+            enable_testing()
+            add_executable(test_r1_ce_consumer tests/test_r1_ce_consumer.cpp r1_ce_consumer.cpp
+                "${PS3RECOMP_DIR}/runtime/host/host_stubs.c")
+            target_link_libraries(test_r1_ce_consumer PRIVATE ps3recomp_runtime)
+            target_compile_definitions(test_r1_ce_consumer PRIVATE R1_CE_MAPPING=1)
+            target_include_directories(test_r1_ce_consumer PRIVATE "${R1_CE_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" "${PS3RECOMP_DIR}/libs/video")
+            add_test(NAME r1_ce_headless_clear COMMAND test_r1_ce_consumer)
+            add_test(NAME r1_ce_missing_flush COMMAND test_r1_ce_consumer --missing-flush)
+            add_test(NAME r1_ce_missing_present COMMAND test_r1_ce_consumer --missing-present)
+            add_test(NAME r1_ce_fp_edge COMMAND test_r1_ce_consumer --fp-edge)
+            add_test(NAME r1_ce_draw_snapshot COMMAND test_r1_ce_consumer --draw-snapshot)
+            add_test(NAME r1_ce_draw_be16 COMMAND test_r1_ce_consumer --draw-be16)
+            add_test(NAME r1_ce_draw_be16_pair COMMAND test_r1_ce_consumer --draw-be16-pair)
+            add_test(NAME r1_ce_draw_be32 COMMAND test_r1_ce_consumer --draw-be32)
+            add_test(NAME r1_ce_draw_be32_pair COMMAND test_r1_ce_consumer --draw-be32-pair)
+            add_test(NAME r1_ce_fp_short COMMAND test_r1_ce_consumer --fp-short)
+            set_tests_properties(r1_ce_headless_clear r1_ce_missing_flush r1_ce_missing_present
+                r1_ce_fp_edge r1_ce_fp_short r1_ce_draw_snapshot r1_ce_draw_be16
+                r1_ce_draw_be16_pair r1_ce_draw_be32 r1_ce_draw_be32_pair PROPERTIES TIMEOUT 45)
+            set(ce_spu "${PS3RECOMP_DIR}/runtime/spu")
+            add_executable(test_r1_ce_writers tests/test_r1_ce_writers.cpp tests/r1_ce_writers.c
+                tests/r1_ce_writer_host.c "${ce_spu}/spu_channels.c" "${ce_spu}/spu_coherency.c"
+                "${ce_spu}/spu_drain.c" "${ce_spu}/spu_lockstep.c" "${ce_spu}/spu_workload.c"
+                "${ce_spu}/spurs_policy.c" "${ce_spu}/spurs_job.c" "${ce_spu}/spu_tsp_weak.c"
+                "${ce_spu}/spu_vm_pagemap.c" "${ce_spu}/spurs_policy_blob_weak.c"
+                "${ce_spu}/spu_interp.c" "${PS3RECOMP_DIR}/runtime/platform/win32_compat.c"
+                r1_ce_consumer.cpp "${ce_mapping}")
+            target_compile_definitions(test_r1_ce_writers PRIVATE R1_CE_MAPPING=1 R1_CE_OFFLINE_WRITERS=1)
+            target_include_directories(test_r1_ce_writers PRIVATE "${R1_CE_INCLUDE_DIR}"
+                "${ce_spu}" "${PS3RECOMP_DIR}/runtime/platform"
+                "${CMAKE_CURRENT_SOURCE_DIR}" "${PS3RECOMP_DIR}/libs/video" "${PS3RECOMP_DIR}/include")
+            add_test(NAME r1_ce_writers COMMAND test_r1_ce_writers)
+            set_tests_properties(r1_ce_writers PROPERTIES TIMEOUT 45)
+            # Real GCM maps, but a private sink for the inline FIFO reader.
+            add_executable(test_r1_ce_fifo tests/test_r1_ce_fifo.cpp tests/r1_ce_fifo.cpp
+                r1_ce_consumer.cpp "${PS3RECOMP_DIR}/runtime/host/host_stubs.c")
+            target_link_libraries(test_r1_ce_fifo PRIVATE ps3recomp_runtime)
+            target_compile_definitions(test_r1_ce_fifo PRIVATE R1_CE_MAPPING=1 R1_CE_OFFLINE_FIFO=1
+                R1_CE_OFFLINE_WRITERS=1)
+            target_include_directories(test_r1_ce_fifo PRIVATE "${R1_CE_INCLUDE_DIR}"
+                "${CMAKE_CURRENT_SOURCE_DIR}" "${PS3RECOMP_DIR}/libs/video" "${PS3RECOMP_DIR}/include")
+            add_test(NAME r1_ce_fifo_draw COMMAND test_r1_ce_fifo)
+            set_tests_properties(r1_ce_fifo_draw PROPERTIES TIMEOUT 45)
+        endif()
+    endif()
+endif()
+
 # The runtime is C++, and on Apple also Objective-C. Letting CMake infer the
 # link language from the generated C would leave the C++ standard library out.
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)

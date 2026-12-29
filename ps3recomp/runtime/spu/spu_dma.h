@@ -18,6 +18,7 @@
 #include "spu_context.h"
 #include "../../include/ps3emu/log_first.h"
 #include "spu_coherency.h"
+#include "../r1_ce_writer.h"
 #include "spu_put_order.h"   /* GCM_PUT_ORDER: park-head PUTs written head-last */
 #include "ps3emu/ps3_ftrace.h"
 #include <stdint.h>
@@ -298,7 +299,9 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
          * follows the existing plain-MFC-write model; issuer reservation
          * behavior for storage controls is not separately modeled here. */
         spu_lockline_lock();
+        R1_CE_WRITE_BEGIN();
         memset(vm_base + (uint32_t)ea, 0, size);
+        R1_CE_WRITE_END();
         for (uint32_t offset = 0; offset < size; offset += 128u)
             spu_coh_notify_write_except((uint32_t)ea + offset, spu);
         spu_lockline_unlock();

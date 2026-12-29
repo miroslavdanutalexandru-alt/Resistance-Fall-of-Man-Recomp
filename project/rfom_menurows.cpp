@@ -1545,7 +1545,12 @@ static std::string guest_str(uint32_t ea, size_t max)
     for (size_t i = 0; i < max; i++) { const char c = (char)vm_base[ea + i]; if (!c) break; r += c; }
     return r;
 }
-static int rows(void) { return rfom_pm_rows() + rfom_pcx_rows(); }
+#ifdef R1_NATIVE_CE_HOST
+static constexpr int renderer_rows() { return 0; }
+#else
+static int renderer_rows() { return rfom_pm_rows(); }
+#endif
+static int rows(void) { return renderer_rows() + rfom_pcx_rows(); }
 
 /* The categories, the same names and order in all three ports (R3 / R2 menus too). A row's category
  * comes from its settings key; F10 PC Options rows have none, so their titles name them. */
@@ -1575,7 +1580,8 @@ static const struct { const char* key; int cat; } kCatOf[] = {
 };
 static std::string row_key(int g)
 {
-    const int npm = rfom_pm_rows();
+    const int npm = renderer_rows();
+    if (g < 0) return "";
     if (g >= npm) { const char* k = rfom_pcx_key(g - npm); return k ? k : ""; }
     char t[96], v[96];
     rfom_pm_row(g, t, sizeof t, v, sizeof v);
@@ -1668,7 +1674,7 @@ static uint32_t put_slot(const std::string& s, size_t cap = ROW_CAP)
 static std::string row_text(int g)
 {
     char t[96], v[96];
-    const int npm = rfom_pm_rows();
+    const int npm = renderer_rows();
     if (g < 0 || g >= rows()) return "";
     if (g < npm) rfom_pm_row(g, t, sizeof t, v, sizeof v);
     else rfom_pcx_row(g - npm, t, sizeof t, v, sizeof v);
@@ -1678,7 +1684,7 @@ static std::string row_text(int g)
 static std::string row_label(int g)
 {
     char t[96], v[96];
-    const int npm = rfom_pm_rows();
+    const int npm = renderer_rows();
     if (g < 0 || g >= rows()) return "";
     if (g < npm) rfom_pm_row(g, t, sizeof t, v, sizeof v);
     else rfom_pcx_row(g - npm, t, sizeof t, v, sizeof v);
@@ -1698,7 +1704,7 @@ static void row_parts(int g, std::string& name, std::string& val)
 {
     char t[96], v[96];
     name.clear(); val.clear();
-    const int npm = rfom_pm_rows();
+    const int npm = renderer_rows();
     if (g < 0 || g >= rows()) return;
     if (g < npm) rfom_pm_row(g, t, sizeof t, v, sizeof v);
     else rfom_pcx_row(g - npm, t, sizeof t, v, sizeof v);
@@ -1715,7 +1721,7 @@ static void row_parts(int g, std::string& name, std::string& val)
 }
 static void row_change(int g, int d)
 {
-    const int npm = rfom_pm_rows();
+    const int npm = renderer_rows();
     if (g < 0 || g >= rows()) return;
     if (g < npm) rfom_pm_change(g, d); else rfom_pcx_change(g - npm, d);
     LOG("row %d -> %s", g, row_text(g).c_str());

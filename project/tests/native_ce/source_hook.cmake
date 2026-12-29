@@ -1,0 +1,8 @@
+function(r1_hook var anchor replacement)
+    string(FIND "${${var}}" "${anchor}" at)
+    if(at LESS 0)
+        message(FATAL_ERROR "Missing R1 source hook: ${anchor}")
+    endif()
+    string(REPLACE "${anchor}" "${replacement}" result "${${var}}")
+    set(${var} "${result}" PARENT_SCOPE)
+endfunction()

@@ -6,6 +6,73 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- Private York build only: `R1_CE_PHASE_A=ON` selects CE filesystem,
+  save, system utility, stereo/5.1/7.1 audio and ATRAC adapters. The normal build
+  is unchanged. Run `python runtime_inventory.py <build>` from
+  `project\tests\native_ce` to audit the linked runtime; `--require-ce`
+  rejects remaining old modules or unresolved archive members.
+  Adding `R1_CE_SPU=ON` rebuilds all 18 SPU images against CE and switches
+  SPURS, raw SPUs, workload dispatch, event flags and reservation tracking
+  together. This mode uses CE scheduling, not `PORT_SPU_SCHED`.
+  Phase A also uses CE for 18 additional services, including fonts,
+  JPEG/GIF decoding, PAMF metadata and guest callbacks for media exports
+  and user selection. The shared title interface registers the existing
+  HD pack provider without enabling water or temporal processing.
+  The next batch switches the private host to CE clock, display and speaker
+  queries, guest dialogs, overlay size queries, synchronization, network
+  control, matching, HTTP, trophies and SAIL playback. With `R1_CE_PORT_ROOT`
+  pointing at the reviewed CE checkout, the shared online provider replaces
+  the old one. Online play remains opt-in. Offline requests now return an
+  offline result instead of generating a placeholder ticket.
+  CE audio/video decoders retain R1's AC3 output and movie texture waits.
+  CE memory allocation keeps R1's guest address ranges and releases video
+  watches when guest pages are freed.
+  `R1_CE_PPU_SYNC=ON` requires `R1_CE_SPU=ON` and switches PPU workers,
+  timers, mutexes, conditions and semaphores together. The private build
+  checks both PPU register layouts and retains R1's thread syscall slots.
+  Set `R1_CE_SPU_RELIFT` to the reviewed staging directory to use the 18
+  CE-generated SPU images and both registries instead of rebuilding the
+  previous lifts. A checksum mismatch stops configuration.
+  `R1_CE_HOST_RUNTIME=ON` selects CE ELF loading, HLE dispatch, PRX, VFS
+  and network services in the private Phase A build. Requires CE PPU sync
+  and the reviewed online provider. R1 retains its VM and callback stack
+  layout, guest clock, exit handling, mod write protection and network policy.
+  York fast boot now copies the staged profile into a private HDD1 cache.
+  Mounting the cache preserves the frontend's profile handoff.
+  `runtime_inventory.py <build> --require-ce` checks linked runtime objects,
+  not the removal of all title-specific source code.
+
+- Hybrid Vulkan host: fixed the black cloud that hid the aircraft explosion in York. The renderer now skips refraction when its screen copy is unavailable, as in the D3D12 port.
+
+- *(opt-in, Chimera builds)* `R1_CHIMERA_GEOMETRY=1` loads `shadercache\geometry\levelNN.r1geo` or `levelNNN.r1geo` asynchronously and checks it against `game.psarc`. Finalized GPU-fetch triangle lists with up to 32,768 indices can reuse exact packed vertex and optional UV streams within a fenced batch. Above 2,048 indices only vertex streams can be reused; the index upload stays private. Missing, partial, changed or ambiguous streams use the existing draw path. No shader, transform or instance replacement.
+
+- *(opt-in, Chimera builds)* `R1_CHIMERA_GPU_INDICES=1` skips duplicate index uploads for closed GPU-fetch draws within a single batch. Up to 32 exact ordered sequences of at most 2048 indices; longer chains spill to direct writes. Reservations, triangle phase and CPU joins stay unchanged. No cross-batch reuse.
+
+- D3D12 now stops with a crash report rather than reusing buffers after a failed fence signal, wait, timeout or device removal. Event notifications alone no longer count as GPU completion.
+
+- *(opt-in, Chimera builds)* `R1_CHIMERA_INDEX_SPANS=1` shares exact ordered relative indices between asynchronous CPU vertex jobs until the next completed drain. The 32-span arena falls back to private copies when full. Vertex data, conversions and outputs are never shared. This does not affect GPU-fetch draws.
+
+- *(opt-in, Chimera builds)* `R1_CHIMERA_CONTENT=1` lets identical, tightly packed single-level BC1/BC2 textures at different guest addresses share an already-bound texture within one batch. The cache holds up to 32 snapshots of 64 KiB each and compares every source byte. No reuse across batches, HD replacements or texture packs.
+
+- *(profiling only)* `R1_FIFO_ATTRIBUTION=ON` plus `R1_WALKER_METER=1` logs `[r1-ownership]` every five seconds, including after the eight timing samples. `fifo` counts method packets reaching dispatch (excluding semaphore/control paths); `words` counts declared payload words. `banks` splits into sparse, shadow and full fallback writes; byte counts cover shadowed banks only. `draws` counts replay-loop draws by submission window, not guest draws. `earlyDraws` is a subset of `split`; `workers` counts chunks claimed by workers, not successful draws. Serial draws include ineligible batches; fallback events, retries and dropped chunks are separate.
+
+- *(opt-in)* `R1_CHIMERA_FIFO=1` dispatches complete incrementing texture and vertex state packets in the quick walker. Mixed packets, draws, labels, transfers and control flow keep their existing paths.
+- *(opt-in, Chimera builds)* `R1_CHIMERA_TEXTURE_POOL=1` retains up to 64 evicted texture allocations (64 MiB total). Reuse requires a completed batch fence, matching dimensions, format, slices and mip count, and a full upload. Texture contents are never treated as a cache hit.
+
+- *(opt-in)* `R1_CHIMERA_STREAM=1` with `RSX_MT_REPLAY=1` and `R1_CHIMERA_BATCHES=1` lets workers start recording long runs before a target change. Handoff happens after a complete draw, at 192 draws or the configured split threshold if higher. Barriers, clears and target changes stay on the render thread.
+
+- *(opt-in, Chimera builds)* `R1_CHIMERA_UPLOADS=1` compares full vertex constant banks in the first 256 slots per ring segment against CPU copies (~6 MiB total). Only changed 4 KiB pages are written. Sparse writes invalidate the copy. Independent of worker replay.
+
+- *(opt-in)* With `RSX_MT_REPLAY=1`, set `R1_CHIMERA_BATCHES=1` to give each D3D12 recording worker its own starting state and command range. This avoids replaying earlier chunks to recover state. No gameplay speedup has been measured.
+
+- Hybrid profiling only: configure with `-DR1_FIFO_ATTRIBUTION=ON` and enable `R1_WALKER_METER=1` to split the first eight reported walker windows into exclusive FIFO costs (`[fifo-cost]`). Draw slots are preallocated: `capacity` measures room checks and `publish` measures slot advancement, not heap allocation. State excludes texture copies, vertex shader lookup and constants. Wait and drain scopes cover the walker, including active help, not just blocked time. The extra probes compile out by default.
+
+- Hybrid diagnostics: `R1_CHIMERA_SRV_PROBE=1` logs cumulative `[R1-SRV]` totals after the first prepass and every 300 batches. Requires `RSX_SRV_REUSE` (normally on) for staged windows. `potentialWrites` and `potentialJobs` count exact nonadjacent repeats within a batch, not actual savings. Jobs include inline queue work. `preJoinMs` includes observation and checksum work; `srvFinishMs` includes producer help, waiting and reference release. No bindings change.
+
+- `R1_CHIMERA_FUSED=1` tests direct AVX2 widening into the D3D12 index buffer in hybrid builds. Off by default: the York comparison did not show a consistent gain.
+
+- **Experimental R1 hybrid build (opt-in, developers):** Set `R1_CHIMERA_ROOT` to a ChimeraEngine checkout before the first `build.bat nopause` configuration. For existing builds, set the CMake cache path in both `build` and `build_game` (clear it to disable). D3D12 still renders and presents. Chimera prepares 32-bit and eligible 16-bit GPU-fetch indices (AVX2, 16–256 entries), fresh array fans and swizzled texture block offsets. R1 keeps its restart, continuation, unsupported index and reference texture paths. `[R1-Chimera]` logs cumulative preparation counts and primary DXGI results, not completed GPU draws or displayed frames.
+
 - **Menu frame rate no longer sticks during play (#55)**: with a menu frame rate set (e.g. 30), some play states (aiming down sights, vehicles, the weapon wheel) were taken for "a menu is up" and stayed at the menu rate. "Menu up" now means the player update itself has stopped running.
 - **Shared shader list**: 2,445 more pipelines from a full playthrough (thanks popdaniel942), 5,019 in total, so fewer first-time shader hitches.
 

@@ -1,0 +1,365 @@
+cmake_minimum_required(VERSION 3.22)
+project(R1NativeCE LANGUAGES C CXX)
+
+# Standalone offline build only. Never mutate the normal title's SDK target.
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "R1 native CE requires Windows clang-cl")
+endif()
+set(R1_CE_ROOT "" CACHE PATH "Pinned ps3recomp-ce checkout")
+set(R1_CE_TOOLS "" CACHE PATH "Chimera tools/local_port directory")
+get_filename_component(sdk "${CMAKE_CURRENT_SOURCE_DIR}/../../../ps3recomp" ABSOLUTE)
+if(NOT R1_CE_ROOT OR NOT R1_CE_TOOLS)
+    message(FATAL_ERROR "Set R1_CE_ROOT and R1_CE_TOOLS for the isolated native build")
+endif()
+set(IE_NATIVE_CE_SOURCE "${R1_CE_ROOT}" CACHE PATH "" FORCE)
+include("${R1_CE_TOOLS}/native_ce_host.cmake")
+
+set(R1_CHIMERA_ROOT "" CACHE PATH "" FORCE)
+set(PS3RECOMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${sdk}" title_sdk EXCLUDE_FROM_ALL)
+get_target_property(title_sources ps3recomp_runtime SOURCES)
+list(FILTER title_sources EXCLUDE REGEX "(^|/)libs/video/|/runtime/spu/spu_workload\\.c$")
+set_property(TARGET ps3recomp_runtime PROPERTY SOURCES "${title_sources}")
+find_package(Git REQUIRED)
+execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD WORKING_DIRECTORY "${R1_CE_ROOT}"
+    OUTPUT_VARIABLE pin OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=all -- libs runtime include
+    WORKING_DIRECTORY "${R1_CE_ROOT}" OUTPUT_VARIABLE changes COMMAND_ERROR_IS_FATAL ANY)
+option(R1_CE_USER_PLAY "Build the interactive Vulkan level host by default" ON)
+if(R1_NATIVE_CE_GAME AND NOT R1_CE_FRONTEND AND R1_CE_USER_PLAY AND changes)
+    # Pin the complete shared renderer batch, including untracked headers.
+    string(REPLACE "\n" ";" batch "${changes}")
+    list(FILTER batch EXCLUDE REGEX "^$")
+    list(SORT batch)
+    set(manifest "")
+    foreach(row IN LISTS batch)
+        string(SUBSTRING "${row}" 3 -1 path)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${R1_CE_ROOT}/${path}")
+        file(SHA256 "${R1_CE_ROOT}/${path}" digest)
+        string(APPEND manifest "${row}:${digest}\n")
+    endforeach()
+    string(SHA256 batch_id "${manifest}")
+    if(batch_id STREQUAL "0dab635dbd5225b9af2c8e3039534d9a736a720d27f4b801b20881973da468e5" OR
+       batch_id STREQUAL "cc96f299e3a14b155239fa87d24baf24a1988cbb40f35f8046a5c94f0459c89e" OR
+       batch_id STREQUAL "9868de269ec91e25cf01841d398632591553b3e189718645b4e90bd797b7a4b6")
+        set(changes "")
+    endif()
+endif()
+if(R1_NATIVE_CE_GAME AND NOT R1_CE_FRONTEND AND R1_CE_USER_PLAY AND changes)
+    file(SHA256 "${R1_CE_ROOT}/libs/input/cellPad.c" pad_c)
+    file(SHA256 "${R1_CE_ROOT}/libs/input/cellPad.h" pad_h)
+    file(SHA256 "${R1_CE_ROOT}/libs/input/pad_host_state.h" pad_state)
+    if(pad_c STREQUAL "27f292a4ff58c76dd1a078efc065bef69dddec6560475af85384910ebe01899a" AND
+       pad_h STREQUAL "891360b0aff035e407f87465c8c8969b864bf2e4495b409ed33261ada6b02902" AND
+       pad_state STREQUAL "d65c65d7dd35981a177f4f64d6de742f4253d1b71e0f2d68347684770f47e30c")
+        string(REPLACE " M libs/input/pad_host_state.h\n" "" changes "${changes}")
+        string(REPLACE " M libs/input/cellPad.c\n" "" changes "${changes}")
+        string(REPLACE " M libs/input/cellPad.h\n" "" changes "${changes}")
+    endif()
+    macro(review_video name status expected)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${R1_CE_ROOT}/libs/video/${name}")
+        file(SHA256 "${R1_CE_ROOT}/libs/video/${name}" actual)
+        if(actual STREQUAL "${expected}")
+            string(REPLACE "${status} libs/video/${name}\n" "" changes "${changes}")
+        endif()
+    endmacro()
+    review_video(rsx_draw_engine.c " M" 58a65ccddffe348f7138ebe0ef4efaabd320216d1115563134e89bcc67116aed)
+    review_video(rsx_fp_decompiler.c " M" 95aa0cd02cf095e2f9f14efb65f9207bf44dc954e458f20adb136143cafff96a)
+    review_video(rsx_vulkan_engine.c " M" 47e5cf59d9ae4cb96912945bbcf5267e0f82a9aa126b960fe5c15fe96ae767af)
+    review_video(rsx_vulkan_encode.inc " M" 9b9e032919207d6a16ad2b34bf01c797e1913bab28d5c3f35a3a298df858bd49)
+    review_video(rsx_vulkan_pipeline_list.inc " M" 5ffce723d8626a8e1747b746182757e2fec6ea93c7d3a6191135ed9c42364b61)
+    review_video(rsx_vulkan_driver_cache.inc "??" a0194c006ca120ff3991f75132566a130b4c54dc50e0da325e068801e1b44639)
+endif()
+if(NOT pin STREQUAL "e8d2bd077277ad38ea731c3dd93b124a33917b78" OR changes)
+    message(FATAL_ERROR "Expected clean pinned CE e8d2bd07")
+endif()
+
+# The shared host selector is R2/R3-specific. Compose only R1's pinned CE units.
+set(glsl "${CE_DEPS}/chimera_glslang-src")
+set(vk "${CE_DEPS}/chimera_host_vk_headers-src/include")
+if(NOT EXISTS "${vk}/vulkan/vulkan.h" OR NOT EXISTS "${glsl}/SPIRV/GlslangToSpv.h")
+    message(FATAL_ERROR "CE_DEPS must contain offline Vulkan-Headers and glslang")
+endif()
+include("${R1_CE_TOOLS}/host_glslang.cmake")
+set(FETCHCONTENT_SOURCE_DIR_CHIMERA_GLSLANG "${glsl}")
+set(FETCHCONTENT_FULLY_DISCONNECTED ON)
+chimera_host_glslang()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/compat/glslang/SPIRV/GlslangToSpv.h"
+    CONTENT "#include <SPIRV/GlslangToSpv.h>\n")
+set(video "${R1_CE_ROOT}/libs/video")
+file(GLOB sources CONFIGURE_DEPENDS "${video}/*.c")
+set(walker "${video}/cellGcmSys.c")
+list(REMOVE_ITEM sources "${walker}" "${video}/rsx_vulkan_backend.c" "${video}/rsx_null_backend.c")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${walker}")
+file(READ "${walker}" original)
+chimera_native_ce_get(original patched)
+native_ce_diagnostics(r1_native_ce_video "${video}" patched)
+chimera_native_ce_gcm_extensions(patched patched)
+set(generated "${CMAKE_CURRENT_BINARY_DIR}/r1_native_ce_video")
+option(R1_NATIVE_CE_GAME "Link the lifted R1 game without launching it" OFF)
+option(R1_CE_D24_ROUND "Preserve the D24 endpoint when sampling packed depth" ${R1_NATIVE_CE_GAME})
+option(R1_CE_PASS_TRACE "Sample one headless frame after the first control grab" OFF)
+option(R1_CE_IMMEDIATE "Capture R1 register vertices at position completion" ${R1_NATIVE_CE_GAME})
+if(R1_CE_D24_ROUND OR R1_CE_PASS_TRACE)
+    set(encode "${video}/rsx_vulkan_encode.inc")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${encode}")
+    file(READ "${encode}" vk_source)
+endif()
+if(R1_CE_D24_ROUND)
+    # Adding half a unit in fp32 rounds odd D24 codes up in the upper half,
+    # including 0xffffff -> 0x1000000, which packs as zero.
+    set(old "uint(saturate(dsrc.Load(int3(i.pos.xy, 0))) * 16777215.0 + 0.5)")
+    set(new "uint(round(saturate(dsrc.Load(int3(i.pos.xy, 0))) * 16777215.0))")
+    string(FIND "${vk_source}" "${old}" pack_at)
+    string(FIND "${vk_source}" "uint(scaled) + (frac(scaled) >= 0.5 ? 1u : 0u)" shared_round)
+    if(pack_at LESS 0 AND shared_round LESS 0)
+        message(FATAL_ERROR "CE packed depth helper changed")
+    endif()
+    string(REPLACE "${old}" "${new}" vk_source "${vk_source}")
+endif()
+if(R1_CE_PASS_TRACE OR R1_CE_IMMEDIATE)
+    include(source_hook.cmake)
+endif()
+if(R1_CE_PASS_TRACE)
+    include(pass_trace.cmake)
+endif()
+if(R1_CE_IMMEDIATE)
+    if(R1_CE_CONSTANT_BARRIER)
+        message(FATAL_ERROR "Keep immediate replay separate from the constant barrier")
+    endif()
+    include(immediate.cmake)
+endif()
+if(R1_CE_D24_ROUND OR R1_CE_PASS_TRACE)
+    file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
+    configure_file("${video}/rsx_vulkan_engine.c" "${generated}/rsx_vulkan_engine.c" COPYONLY)
+    list(REMOVE_ITEM sources "${video}/rsx_vulkan_engine.c")
+    list(APPEND sources "${generated}/rsx_vulkan_engine.c")
+endif()
+option(R1_CE_CONSTANT_BARRIER "Split complete R1 lists before mid-draw transform writes" OFF)
+if(R1_CE_CONSTANT_BARRIER AND (R1_CE_PASS_TRACE OR (R1_NATIVE_CE_GAME AND R1_CE_D24_ROUND)))
+    message(FATAL_ERROR "Keep the constant barrier separate from R1 depth and pass diagnostics")
+endif()
+if(R1_CE_CONSTANT_BARRIER)
+    file(READ "${generated}/rsx_draw_engine.c" engine)
+    set(anchor "void rsx_draw_engine_method(u32 method, u32 arg)\n{")
+    string(FIND "${engine}" "${anchor}" entry)
+    if(entry LESS 0)
+        message(FATAL_ERROR "CE draw method entry changed")
+    endif()
+    foreach(op IN ITEMS method upload_run)
+        string(REPLACE "rsx_dispatch_${op}(&g.rsx," "r1_dispatch_${op}(&g.rsx," engine "${engine}")
+    endforeach()
+    string(REPLACE "${anchor}" "#include \"${CMAKE_CURRENT_SOURCE_DIR}/constant_barrier.inc\"\n${anchor}" engine "${engine}")
+    file(CONFIGURE OUTPUT "${generated}/rsx_draw_engine.c" CONTENT "@engine@" @ONLY)
+endif()
+option(R1_CE_BATCH_PACKETS "Enable private R1 draw packet experiments" OFF)
+if(R1_CE_BATCH_PACKETS)
+    include(source_hook.cmake)
+    file(READ "${generated}/rsx_draw_engine.c" engine)
+    set(entry "void rsx_draw_engine_method_run(u32 method, u32 step, u32 count, const u8* be)\n{")
+    r1_hook(engine "${entry}" "#include \"${CMAKE_CURRENT_SOURCE_DIR}/ce_packets.h\"\n${entry}")
+    set(run "    const u32 inc = step ? 1u : 0u;\n    u32 idx = idx0;")
+    r1_hook(engine "${run}" "    if (!step && count > 1 && s_run_class[idx0] == ENG_RUN_BATCH) {
+        static int quick = -1, indexed;
+        if (quick < 0) {
+            const char* q = getenv(\"R1_CHIMERA_QUICK_RUNS\");
+            const char* i = getenv(\"R1_CHIMERA_INDEX_PACKETS\");
+            quick = q && !strcmp(q, \"1\");
+            indexed = i && !strcmp(i, \"1\");
+        }
+        if (r1_ce_batches(&g.rsx, method, step, count, be, quick, indexed)) return;
+    }
+${run}")
+    file(CONFIGURE OUTPUT "${generated}/rsx_draw_engine.c" CONTENT "@engine@" @ONLY)
+    add_executable(test_ce_packets test_ce_packets.c "${video}/rsx_dispatch.c")
+    target_include_directories(test_ce_packets PRIVATE "${video}" "${R1_CE_ROOT}/include")
+    add_test(NAME r1_ce_packets COMMAND test_ce_packets)
+endif()
+file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
+add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
+    "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
+    "${video}/rsx_shader_msl.cpp" "${video}/rsx_shader_spirv.cpp" "${video}/rsx_dlss.cpp"
+    "${R1_CE_ROOT}/runtime/platform/env_cache.c" "${R1_CE_ROOT}/runtime/platform/vm_watch.c")
+target_compile_features(r1_native_ce_video PRIVATE c_std_17 cxx_std_20)
+# CE has a writer thread in ps3_ft_state; the title has a trigger-only recorder.
+# Do not let selectany merge these incompatible layouts into the title PPU state.
+target_compile_definitions(r1_native_ce_video PRIVATE _CRT_SECURE_NO_WARNINGS CHIMERA_CE_TITLE="r1"
+    g_ps3_ft=r1_ce_ps3_ft PS3RECOMP_HAVE_VULKAN=1 PS3RECOMP_HAVE_GLSLANG_SPIRV=1)
+target_include_directories(r1_native_ce_video SYSTEM PRIVATE "${vk}" "${glsl}" "${CMAKE_CURRENT_BINARY_DIR}/compat")
+target_link_libraries(r1_native_ce_video PUBLIC chimera_host_glslang)
+target_include_directories(r1_native_ce_video PRIVATE "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/spu")
+foreach(lib IN ITEMS video system filesystem input audio network spurs sync codec font misc)
+    target_include_directories(r1_native_ce_video PRIVATE "${R1_CE_ROOT}/libs/${lib}")
+endforeach()
+native_ce_clock(r1_native_ce_video "${R1_CE_ROOT}")
+# R1 tracks reservations in spu_coherency.c, not the CE header's private bitmap.
+target_compile_definitions(r1_native_ce_video PRIVATE
+    SPU_COH_BITMAP_H spu_coh_line_reserved=spu_coh_is_reserved)
+option(R1_CE_SPU "Recompile all level SPU images against the CE context" OFF)
+if(R1_CE_SPU)
+    if(NOT R1_NATIVE_CE_GAME OR NOT R1_CE_PHASE_A)
+        message(FATAL_ERROR "CE SPU requires the isolated Phase A level host")
+    endif()
+else()
+    native_ce_rounds(ps3recomp "${sdk}/..")
+endif()
+
+add_library(r1_native_callback OBJECT EXCLUDE_FROM_ALL ../../r1_native_ce_callback.c)
+target_include_directories(r1_native_callback PRIVATE "${sdk}/include" "${sdk}/runtime/ppu")
+add_executable(r1_native_ce_link EXCLUDE_FROM_ALL ../test_r1_ce_native_get.c
+    "${sdk}/runtime/host/host_stubs.c" title_vm.c)
+target_compile_definitions(r1_native_ce_link PRIVATE R1_NATIVE_CE_HOST=1)
+target_include_directories(r1_native_ce_link PRIVATE "${R1_CE_ROOT}/libs/video"
+    "${sdk}/runtime/memory" "${sdk}/runtime/ppu" "${sdk}/runtime/spu")
+target_link_libraries(r1_native_ce_link PRIVATE r1_native_callback r1_native_ce_video ps3recomp_runtime
+    dbghelp user32 gdi32 winmm mfplat mfreadwrite mfuuid d3dcompiler d3d12 dxgi)
+target_link_options(r1_native_ce_link PRIVATE "/MAP:${CMAKE_CURRENT_BINARY_DIR}/native.map")
+enable_testing()
+add_test(NAME r1_native_ce_run COMMAND r1_native_ce_link)
+add_test(NAME r1_native_ce_word COMMAND r1_native_ce_link)
+set_tests_properties(r1_native_ce_word PROPERTIES ENVIRONMENT "GCM_SUBCH7=1")
+
+if(R1_NATIVE_CE_GAME)
+    option(R1_CE_PHASE_A "Use staged CE runtime replacements in the isolated game build" OFF)
+    if(R1_CE_PHASE_A)
+        if(NOT R1_CE_USER_PLAY OR R1_CE_FRONTEND)
+            message(FATAL_ERROR "Phase A requires the private level host")
+        endif()
+        include(ce_filesystem.cmake)
+        include(ce_audio.cmake)
+        r1_ce_filesystem()
+        r1_ce_audio()
+        get_target_property(units ps3recomp_runtime SOURCES)
+        include(ce_clock.cmake)
+        include(ce_av.cmake)
+        include(ce_adec.cmake)
+        include(ce_vdec.cmake)
+        r1_ce_adec(adec)
+        r1_ce_vdec(vdec)
+        include(ce_netctl.cmake)
+        include(ce_trophy.cmake)
+        include(ce_memory.cmake)
+        r1_ce_memory(memory_unit)
+        r1_ce_trophy(trophy_units)
+        r1_ce_netctl(netctl)
+        r1_ce_clock(clock_units)
+        r1_ce_av(av_units)
+        list(REMOVE_ITEM units "${sdk}/libs/network/cellNetCtl.c"
+            "${sdk}/runtime/syscalls/sys_memory.c"
+            "${sdk}/libs/codec/cellAdec.c" "${sdk}/libs/codec/cellVdec.c"
+            "${sdk}/libs/network/sceNpTrophy.c"
+            "${sdk}/libs/network/cellHttp.c"
+            "${sdk}/libs/system/cellRtc.c" "${sdk}/runtime/milestone.c"
+            "${sdk}/libs/misc/cellAvconfExt.c" "${sdk}/libs/codec/vdec_ffmpeg.c")
+        set_property(SOURCE ${av_units} "${adec}" TARGET_DIRECTORY ps3recomp_runtime PROPERTY
+            INCLUDE_DIRECTORIES "${sdk}/include" "${sdk}/libs/misc" "${sdk}/libs/codec")
+        # Reviewed non-identical replacements. Export and user callbacks require CE sysutil.
+        set(ce_services
+            libs/audio/cellVoice.c
+            libs/codec/cellGifDec.c libs/codec/cellJpgDec.c libs/codec/cellPamf.c libs/codec/cellSail.c
+            libs/filesystem/cellFsUtility.c libs/font/cellFont.c libs/hardware/cellGem.c
+            libs/misc/cellOvis.c
+            libs/misc/cellMusicExport.c libs/misc/cellOskDialog.c libs/misc/cellPhotoExport.c
+            libs/misc/cellPhotoImport.c libs/misc/cellSheap.c libs/misc/cellVideoExport.c
+            libs/network/cellSsl.c libs/network/cellSysutilAvc2.c libs/network/sceNpBasic.c
+            libs/network/sceNpMatching2.c libs/network/sceNpSignaling.c
+            libs/network/psnr/psnr.c libs/system/cellSysutilNpEula.c
+            libs/system/cellSysmodule.c libs/system/cellUserInfo.c
+            libs/system/cellGame.c libs/system/cellMsgDialog.c
+            libs/sync/cellSync.c libs/sync/cellSync2.c runtime/prx/prx_loader.c
+            runtime/syscalls/sys_rwlock.c)
+        set(migrated ${clock_units} ${av_units} ${trophy_units} "${netctl}" "${adec}" "${vdec}" "${memory_unit}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ce_ovis_bridge.c")
+        option(R1_CE_PPU_SYNC "Use CE PPU workers, timers and synchronization together" OFF)
+        if(R1_CE_PPU_SYNC)
+            if(NOT R1_CE_SPU)
+                message(FATAL_ERROR "CE PPU timers require CE event queues and LV2 registration")
+            endif()
+            foreach(root IN ITEMS sdk R1_CE_ROOT)
+                add_library(check_ppu_${root} OBJECT check_ppu_abi.c)
+                target_include_directories(check_ppu_${root} PRIVATE "${${root}}/runtime/syscalls"
+                    "${${root}}/runtime/ppu" "${${root}}/include")
+                add_dependencies(ps3recomp_runtime check_ppu_${root})
+            endforeach()
+            include(ce_threads.cmake)
+            include(ce_timer.cmake)
+            r1_ce_threads(workers)
+            r1_ce_timer(timer)
+            list(REMOVE_ITEM units "${sdk}/runtime/syscalls/sys_ppu_thread.c"
+                "${sdk}/runtime/syscalls/sys_timer.c")
+            list(APPEND migrated ${workers} "${timer}")
+            list(APPEND ce_services runtime/syscalls/sys_cond.c runtime/syscalls/sys_mutex.c
+                runtime/syscalls/sys_semaphore.c)
+        endif()
+        set(R1_CE_PORT_ROOT "" CACHE PATH "Reviewed CE checkout providing ce/port/online")
+        if(R1_CE_PORT_ROOT)
+            include(ce_online.cmake)
+        endif()
+        option(R1_CE_HOST_RUNTIME "Use CE guest filesystem and PRX host services" OFF)
+        if(R1_CE_HOST_RUNTIME)
+            if(NOT R1_CE_PORT_ROOT OR NOT R1_CE_PPU_SYNC)
+                message(FATAL_ERROR "CE host services require CE online and PPU sync")
+            endif()
+            include(ce_host.cmake)
+        endif()
+        set(http "${CMAKE_CURRENT_BINARY_DIR}/ce_netctl/cellHttp.c")
+        file(CONFIGURE OUTPUT "${http}" CONTENT
+            "#include \"@R1_CE_ROOT@/libs/network/cellHttp.c\"\n#include \"@CMAKE_CURRENT_SOURCE_DIR@/ce_http_aliases.inc\"\n" @ONLY)
+        set_property(SOURCE "${http}" TARGET_DIRECTORY ps3recomp_runtime PROPERTY
+            INCLUDE_DIRECTORIES "${R1_CE_ROOT}/include")
+        set_property(SOURCE "${http}" TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY
+            COMPILE_DEFINITIONS SPU_COH_BITMAP_H spu_coh_line_reserved=spu_coh_is_reserved)
+        list(APPEND migrated "${http}" "${R1_CE_ROOT}/libs/codec/sail_movie_mf.cpp")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/ce_ovis_bridge.c" TARGET_DIRECTORY ps3recomp_runtime
+            PROPERTY INCLUDE_DIRECTORIES "${sdk}/runtime/ppu")
+        foreach(unit IN LISTS units)
+            file(RELATIVE_PATH rel "${sdk}" "${unit}")
+            if(R1_CE_SPU AND rel MATCHES "^(libs/spurs/|runtime/spu/|runtime/syscalls/(spu_|lv2_register\\.c))")
+                set(unit "${R1_CE_ROOT}/${rel}")
+            elseif(rel MATCHES "^(libs|runtime|third_party)/" AND NOT rel MATCHES "^runtime/(spu/|syscalls/spu_)"
+               AND EXISTS "${R1_CE_ROOT}/${rel}")
+                file(SHA256 "${unit}" original)
+                file(SHA256 "${R1_CE_ROOT}/${rel}" candidate)
+                if(original STREQUAL candidate OR rel IN_LIST ce_services)
+                    list(REMOVE_ITEM ce_services "${rel}")
+                    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${unit}" "${R1_CE_ROOT}/${rel}")
+                    set(unit "${R1_CE_ROOT}/${rel}")
+                    set_property(SOURCE "${unit}" TARGET_DIRECTORY ps3recomp_runtime PROPERTY
+                        INCLUDE_DIRECTORIES "${R1_CE_ROOT}/include")
+                    set_property(SOURCE "${unit}" TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY
+                        COMPILE_DEFINITIONS SPU_COH_BITMAP_H spu_coh_line_reserved=spu_coh_is_reserved)
+                endif()
+            endif()
+            list(APPEND migrated "${unit}")
+        endforeach()
+        if(ce_services)
+            message(FATAL_ERROR "Missing Phase A service replacements: ${ce_services}")
+        endif()
+        if(R1_CE_SPU)
+            include(ce_spu.cmake)
+            r1_ce_channels(channels)
+            list(REMOVE_ITEM migrated "${R1_CE_ROOT}/runtime/spu/spu_channels.c"
+                "${R1_CE_ROOT}/runtime/spu/spu_raw.c" "${R1_CE_ROOT}/libs/spurs/cellSpurs.c"
+                "${sdk}/runtime/syscalls/sys_event.c")
+            list(APPEND migrated "${channels}" "${CMAKE_CURRENT_SOURCE_DIR}/ce_spu_trace.c")
+            list(APPEND migrated "${R1_CE_ROOT}/runtime/spu/spu_workload.c")
+            foreach(unit IN LISTS migrated)
+                if(unit IN_LIST channels OR unit MATCHES "^${R1_CE_ROOT}/(runtime/spu/|runtime/syscalls/(spu_|lv2_register)|libs/spurs/)")
+                    set_property(SOURCE "${unit}" TARGET_DIRECTORY ps3recomp_runtime PROPERTY
+                        INCLUDE_DIRECTORIES "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/spu"
+                        "${R1_CE_ROOT}/runtime/ppu" "${R1_CE_ROOT}/runtime/syscalls" "${R1_CE_ROOT}/libs/spurs")
+                    set_property(SOURCE "${unit}" TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY
+                        COMPILE_DEFINITIONS g_ps3_ft=r1_ce_ps3_ft)
+                endif()
+            endforeach()
+        endif()
+        set_property(TARGET ps3recomp_runtime PROPERTY SOURCES "${migrated}")
+        add_executable(test_ce_services EXCLUDE_FROM_ALL test_ce_services.c)
+        target_include_directories(test_ce_services BEFORE PRIVATE "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/libs")
+        target_link_libraries(test_ce_services PRIVATE ps3recomp_runtime)
+        add_test(NAME r1_ce_services COMMAND test_ce_services)
+        list(JOIN migrated "\n" sources)
+        file(CONFIGURE OUTPUT runtime-sources.txt CONTENT "@sources@\n" @ONLY)
+    endif()
+    include(native_game.cmake)
+endif()

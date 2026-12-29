@@ -670,13 +670,17 @@ static void gcm_guest_write32(unsigned int addr, unsigned int val) { vm_write32(
  * garbage-vcall guard no-opped the callback, the FIFO never recycled and the
  * title stopped flipping. One definition, one place. */
 #define GCM_FIFO_CALLBACK_SENTINEL_EA (VM_HLE_INJECT_BASE + 0x2F00u)
-extern "C" void cellGcm_fifo_recycle(unsigned int ctx_ea);
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
+#ifdef R1_NATIVE_CE_HOST
+extern "C" void hle_gcm_callback(ppu_context* ctx);
+#else
+extern "C" void cellGcm_fifo_recycle(unsigned int ctx_ea);
 static void hle_gcm_callback(ppu_context* ctx)
 {
     cellGcm_fifo_recycle((unsigned int)ctx->gpr[3]);   /* r3 = context EA */
     ctx->gpr[3] = 0;                                   /* CELL_OK */
 }
+#endif
 
 static void hle_cellGcmInitBody(ppu_context* ctx)
 {

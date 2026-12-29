@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.22)
+project(R1VdecFixture LANGUAGES C)
+get_filename_component(sdk "${CMAKE_CURRENT_SOURCE_DIR}/../../../../ps3recomp" ABSOLUTE)
+set(R1_CE_ROOT "" CACHE PATH "Pinned CE source")
+add_library(ps3recomp_runtime STATIC)
+include(../ce_vdec.cmake)
+r1_ce_vdec(source)
+target_sources(ps3recomp_runtime PRIVATE "${source}")
+target_compile_definitions(ps3recomp_runtime PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_executable(test_vdec test_vdec.c)
+target_include_directories(test_vdec PRIVATE "${sdk}/include" "${sdk}/libs/codec")
+target_link_libraries(test_vdec PRIVATE ps3recomp_runtime)
+enable_testing()
+add_test(NAME movie_adapter COMMAND test_vdec)
+set_tests_properties(movie_adapter PROPERTIES TIMEOUT 10
+    ENVIRONMENT "VDEC_IDLE_DRAIN_MS=150;VDEC_PTS_SYNTH=1;RFOM_MOVIE_TEX_WAIT=1"
+    FAIL_REGULAR_EXPRESSION "movie stall:")

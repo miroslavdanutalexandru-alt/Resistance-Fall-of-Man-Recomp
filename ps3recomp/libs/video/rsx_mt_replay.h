@@ -24,6 +24,9 @@
  * Command lists come from a per-slot pool: rsx_mtr_rp_frame_begin(slot) may
  * reset slot's allocators, so a slot must only come round again once the GPU
  * finished the batch that last used it (as for the caller's own allocator).
+ * R1_CHIMERA_BATCHES=1 freezes the base and entry state per worker list.
+ * The op arena stays append-only through the worker join and any synchronous
+ * retries. GPU resources still follow the caller's slot fence, not the join.
  * Needs d3d12.h included first. Windows only.
  */
 #ifndef RSX_MT_REPLAY_H
@@ -48,6 +51,7 @@ typedef struct rsx_mtr_rp_base {
 } rsx_mtr_rp_base;
 
 typedef struct rsx_mtr_rp_stats {
+    unsigned long long sealed_chunks, early_runs, early_draws;
     unsigned long long frames, runs, runs_split, draws_deferred, draws_split, chunks, chunks_by_workers, lists, fallbacks;
     unsigned long long list_errs, rerecorded, dropped;   /* lists that failed to reset/close; chunks recorded again / left out */
     unsigned long long batches_lost, exec_lists;         /* batches not submitted (main/continuation close failed); lists executed */
@@ -66,6 +70,9 @@ int  rsx_mtr_rp_deferring(const rsx_mtr_rp* r);
 void rsx_mtr_rp_defer(rsx_mtr_rp* r, const rsx_mtr_rp_base* base);
 /* close the run: runs of >= min_split draws go to the workers; returns the current list */
 ID3D12GraphicsCommandList* rsx_mtr_rp_flush(rsx_mtr_rp* r, unsigned min_split);
+/* After a complete clean draw only. Always use the returned continuation for
+ * serial work, and reopen with full state on the next clean draw. */
+ID3D12GraphicsCommandList* rsx_mtr_rp_handoff(rsx_mtr_rp* r, unsigned min_split);
 /* close, wait for the chunks, execute everything in order; the current list is main again. Returns the lists
  * executed: 0 = main or a continuation failed to close, nothing of the batch was submitted, and the fatal
  * handler (rsx_mtr_rp_set_fatal) was called first */

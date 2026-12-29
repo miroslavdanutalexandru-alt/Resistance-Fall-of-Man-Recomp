@@ -1,5 +1,83 @@
 # Settings
 
+R1 hybrid Vulkan: `RSX_RT_COLOUR=1` keeps the most recent color writer when
+a depth-only pass reuses its address. `0` restores the old lookup.
+`RSX_AUGER_FX=1` follows the D3D12 fallback for refraction: skip it without
+a verified GPU screen copy. The hybrid host does not yet supply that copy.
+`0` disables the effect; `2` forces it and can cause black patches.
+
+The private York launcher accepts `--window 3440x1440` for ultrawide
+testing (default 1920x1080). It passes through `RFOM_ASPECT`,
+`RFOM_MENU_ASPECT` and `RFOM_PAUSE_PRESS_ASPECT`. `RFOM_SHADOW_SCALE`
+is capped at the host's 1.5x render scale; `--soft-shadows` requests
+three PCF taps per axis. `RFOM_HDR=auto`, `1`, `hdr10` or `scrgb` requests
+Vulkan HDR with `RFOM_HDR_PAPER` and `RFOM_HDR_PEAK` in nits. CE selects
+the available format, preferring scRGB. These options do not force an
+output format or map saturation to hue.
+
+For private York runs, `RSX_HD_UI=1` and `RSX_TEXTURES_HD=1` select
+`mods\hd_ui` and `textures_hd\world` under the game root, not the save
+stage. Either option also accepts a pack directory. Both default off.
+The launcher accepts `0` or `1` for `RFOM_LIMITER_DEADLINE`,
+`RFOM_WAITFLIP_FREE` and `RFOM_AI_RATE30` without changing the 60 fps cap.
+
+`R1_CHIMERA_INDEX_PACKETS=1` opts into direct dispatch for multiword,
+non-incrementing `DRAW_INDEX_ARRAY` packets in the Chimera quick walker.
+Each word still runs feature coverage, the draw marker and the original
+indexed callback, including its flush, epoch, restart and range checks.
+The continuation meter, method chain and tracing retain scalar dispatch
+when other packet experiments are off. Default off.
+
+`R1_CHIMERA_FIFO=2` opts into a per-thread cache of register-only packet handlers.
+Mode `1` checks the same register banks without caching; unset disables both.
+Payloads are always read again in FIFO order. Mixed packets use normal dispatch.
+
+`R1_CHIMERA_QUICK_RUNS=1` independently checks eligible multiword packets once for
+FIFO synchronization and report hooks. It still dispatches every method in order.
+Packets crossing a hook keep the original per-word checks. Off by default.
+
+`R1_CHIMERA_DRAW_PACK=1` copies all 16 texture bindings into each draw in one
+block in Chimera builds. Records remain private and use the usual retirement
+fences. Off by default; this does not merge draws or reuse guest memory.
+
+`R1_CONTINUATION_METER=1` with `R1_WALKER_METER=1` in FIFO attribution builds
+reports `[r1-continuation]` per walker window. `eligible` counts successful
+GPU-fetch extensions at consecutive words in the same non-incrementing packet,
+with the same record, generation, contiguous indices and tracked draw state.
+Other successes are cross-packet, same-packet exclusions, or unknown. Untagged
+callbacks (including quick-run dispatch) cannot qualify. `failed` counts actual
+failed extension attempts, not every new record. Flush, restart-index hits,
+state and generation changes are overlapping callback flags. This observes
+the existing draw path only; it does not enable batching.
+
+For an isolated diagnostic only, set `R1_CONTINUATION_CAPTURE=5` alongside
+both meters to sample the first 4,096 indexed callbacks in walker window 5.
+The window number is selectable. At its end the port writes a new local
+`logs\r1-continuation.bin` (never overwrites). The file includes raw index
+bytes for resolved extension attempts, packet positions, state, bounds and
+outcomes. Keep it local. Replay with `test_chimera_geometry.exe --replay
+<file>` from the matching test build. This checks extension inputs, not
+complete draw replay. Leave capture and meters unset for timed comparisons.
+
+`test_chimera_geometry.exe --guarded <file>` additionally checks an offline
+AVX2 continuation prototype against the same reference. Only complete blocks
+of 16-bit indices without active restart or staging qualify. Rejected inputs
+stay on the reference replay path. This does not change live dispatch.
+
+`RSX_RECPROF=2` adds `[recprof-exclusive]` to mode 1's recording diagnostics.
+Each column is microseconds per guest draw, not per frame. GPU-fetch index
+decode is separate from begin and extend. Array and indexed residuals include
+unmarked work; fill and flush measure the instrumented indexed paths only.
+Out-of-draw finalization is excluded. Discard windows with `valid=0` (clock
+regression or totals disagree). Leave profiling off for speed comparisons.
+
+**Experimental R1 geometry (off by default):** `R1_CHIMERA_GEOMETRY=1` enables exact
+matches against validated `shadercache\geometry\levelNN.r1geo` packs in Chimera builds.
+`R1_CHIMERA_RESIDENT=1` additionally keeps matched vertex and UV streams across batches
+in the existing fenced `R1_VTX_REUSE` buffer. It uses at most 128 entries and one
+quarter of the active half. Capacity misses use the batch path; unmatched or ambiguous
+draws retain normal rendering. Unset the resident switch to return to batch uploads.
+
 > **From 0.4.0-beta** the launcher no longer shows the *Advanced › Testing* and diagnostic options: the fixes there are on by default and the logs are off. Where this page names a launcher row under *Advanced › Testing*, set its switch in a `user.bat` file next to `run.bat` instead (one `set "NAME=value"` per line; the launcher and updates never change it). Delete `user.bat` to go back to the defaults.
 
 > The detailed part of the old README, moved here unchanged. Where the text says *see Section*, that section is on this page or on another one: [Install](INSTALL.md) · [Controls](CONTROLS.md) · [Features](FEATURES.md) · [Settings](SETTINGS.md) · [Technical](TECHNICAL.md) · [FAQ & known issues](FAQ.md) · [Changelog](CHANGELOG.md). Back to the [README](../README.md).

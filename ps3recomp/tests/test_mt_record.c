@@ -18,6 +18,8 @@
  *             debug layer and GPU-based validation and any error fails.
  *   timing  - render-thread CPU time of the descriptor and checksum phases,
  *             inline vs. the pool, on a plain WARP device / a 64 MB buffer.
+ *   --warp-replay as argument 1: require WARP, enable R1_CHIMERA_BATCHES,
+ *             and run only replay parity and fault injection (no timing).
  */
 #define COBJMACROS
 #include <windows.h>
@@ -32,16 +34,21 @@
 #include <stdint.h>
 #include "rsx_mt_record.h"
 #include "rsx_mt_replay.h"
+#include "r1_ownership.h"
+#include "r1_chimera_upload.h"
+#include "r1_texture_lifetime.h"
+#include "r1_texture_content.h"
+#include "r1_fence_retirement.h"
+#include "r1_gpu_indices.h"
 
 /* Agility SDK opt-in: with the package's D3D12Core.dll + d3d12SDKLayers.dll in .\mtr_d3d12\ (the build copies them from
    RSX_D3D12_SDK_LAYERS_DIR) the debug layer and GPU-based validation are available without Graphics Tools. */
+#ifdef MTR_AGILITY_VER
 __declspec(dllexport) extern const UINT D3D12SDKVersion;
 __declspec(dllexport) extern const char* D3D12SDKPath;
-#ifndef MTR_AGILITY_VER
-#define MTR_AGILITY_VER 620
-#endif
 const UINT D3D12SDKVersion = MTR_AGILITY_VER;
 const char* D3D12SDKPath = ".\\mtr_d3d12\\";
+#endif
 
 static int g_checks, g_fail;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
@@ -251,7 +258,7 @@ static ID3D12Device* make_device(const char* agility, int* debug)
     IDXGIFactory4* fac = NULL; IDXGIAdapter* ad = NULL; ID3D12Device* dev = NULL;
     *debug = 0;
     if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void**)&fac))) return NULL;
-    if (FAILED(IDXGIFactory4_EnumWarpAdapter(fac, &IID_IDXGIAdapter, (void**)&ad))) { IDXGIFactory4_Release(fac); return NULL; }
+    if (FAILED(IDXGIFactory4_EnumWarpAdapter(fac, &IID_IDXGIAdapter, (void**)&ad)) || !ad) { IDXGIFactory4_Release(fac); return NULL; }
     if (agility && *agility) {
         /* The Agility runtime + layers in .\mtr_d3d12\ (copied there by the build, see the exports above);
            without that folder the inbox runtime loads and the layers are missing unless Graphics Tools are installed. */
@@ -323,13 +330,17 @@ typedef struct {
     ID3D12DescriptorHeap* heap; ID3D12DescriptorHeap* rtvh; UINT inc;
 } Warp;
 
+static void warp_require(HRESULT hr)
+{
+    if (FAILED(hr)) {
+        fprintf(stderr, "WARP fence retirement failed: 0x%08lX\n", (long)hr);
+        exit(1);
+    }
+}
 static void gpu_wait(Warp* w)
 {
-    ID3D12CommandQueue_Signal(w->q, w->fence, ++w->fv);
-    if (ID3D12Fence_GetCompletedValue(w->fence) < w->fv) {
-        ID3D12Fence_SetEventOnCompletion(w->fence, w->fv, w->ev);
-        WaitForSingleObject(w->ev, INFINITE);
-    }
+    warp_require(r1_fence_signal(w->q, w->fence, ++w->fv));
+    warp_require(r1_fence_wait(w->fence, w->ev, w->fv, 100, 6000));
 }
 static int warp_init(Warp* w, ID3D12Device* dev)
 {
@@ -664,14 +675,22 @@ typedef struct {
 #define R_VB  (2u * (UINT64)R_MAXEV * 256u)
 #define R_IB  (R_VB + 256u)
 #define R_JIT (R_VB + 512u)
-#define R_UPB (R_VB + 1024u)
+#define R_ALT_CB (R_VB + 1024u)
+#define R_INDEX_SLOTS (R_ALT_CB + 8192u)
+#define R_PRIVATE_N 6147u
+#define R_SPILL_N 32769u
+#define R_PRIVATE_WORDS (3u * R_PRIVATE_N + R_SPILL_N)
+#define R_SLOT_BYTES (128u + R_PRIVATE_WORDS * 4u)
+#define R_UPB (R_INDEX_SLOTS + R_SLOTS * R_SLOT_BYTES)
+#define R_PIXEL_BYTES ((UINT64)R_NRT * R_RT * R_RT * 4)
+static int joint_upload;
+static unsigned shared_index_draws;
+static unsigned private_readbacks;
+static float joint_bank[8192 / sizeof(float)];
 
 static void rw_wait(RW* w, UINT64 v)
 {
-    if (ID3D12Fence_GetCompletedValue(w->fence) < v) {
-        ID3D12Fence_SetEventOnCompletion(w->fence, v, w->ev);
-        WaitForSingleObject(w->ev, INFINITE);
-    }
+    if (v) warp_require(r1_fence_wait(w->fence, w->ev, v, 100, 6000));
 }
 static void rw_barrier(ID3D12GraphicsCommandList* cl, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b)
 {
@@ -689,6 +708,82 @@ static D3D12_CPU_DESCRIPTOR_HANDLE rw_rtv(RW* w, int t)
 static D3D12_CPU_DESCRIPTOR_HANDLE rw_dsv(RW* w)
 {
     D3D12_CPU_DESCRIPTOR_HANDLE h; ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(w->dsvh, &h); return h;
+}
+
+/* Upload only on a miss. Read back every selection, including the original
+ * allocation after a changed guest byte and two incompatible interpretations. */
+static int rw_content(RW* w, unsigned fmt, DXGI_FORMAT linear, DXGI_FORMAT srgb)
+{
+    r1_content_batch* cache = calloc(1, sizeof *cache);
+    if (!cache) return 0;
+    ID3D12Resource* textures[4] = {0};
+    const unsigned block = fmt == 0x86 ? 8 : 16;
+    const int expected[] = {0, 0, 1, 2, 3, 0};
+    unsigned char guest[6][64];
+    int ok = 0;
+    if (FAILED(ID3D12CommandAllocator_Reset(w->al[0])) ||
+        FAILED(ID3D12GraphicsCommandList_Reset(w->cl, w->al[0], NULL))) goto done;
+    for (unsigned i = 0; i < 6; i++) {
+        const unsigned width = i == 4 ? 16 : 8, height = i == 4 ? 4 : 8;
+        const unsigned row = width / 4 * block;
+        const DXGI_FORMAT view = i == 3 ? srgb : linear;
+        r1_content_key k = {width, height, fmt, view, 0, 1, 4 * block};
+        for (unsigned j = 0; j < k.bytes; j++) guest[i][j] = (unsigned char)(j * 37 + fmt);
+        if (i == 2) guest[i][k.bytes - 1] ^= 1;
+        if (!r1_content_eligible(k, 0, row)) goto done;
+        int slot = r1_content_find(cache, k, guest[i]);
+        const int miss = slot < 0;
+        if (miss) slot = (int)cache->count;
+        if (slot != expected[i]) goto done;
+        D3D12_TEXTURE_COPY_LOCATION tex = {0}, buf = {0};
+        tex.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        buf.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        buf.PlacedFootprint.Footprint = (D3D12_SUBRESOURCE_FOOTPRINT){view, width, height, 1, 256};
+        if (miss) {
+            r1_content_entry* e = r1_content_stage(cache, k, guest[i], slot);
+            if (!e) goto done;
+            D3D12_HEAP_PROPERTIES heap = {0}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC desc = {0};
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            desc.Width = width; desc.Height = height;
+            desc.DepthOrArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+            desc.Format = view;
+            if (FAILED(ID3D12Device_CreateCommittedResource(w->dev, &heap, D3D12_HEAP_FLAG_NONE,
+                    &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&textures[slot]))) goto done;
+            buf.pResource = w->up;
+            buf.PlacedFootprint.Offset = R_ALT_CB + slot * 512u;
+            for (unsigned y = 0; y < height / 4; ++y)
+                memcpy(w->upp + buf.PlacedFootprint.Offset + y * 256, e->bytes + y * row, row);
+            tex.pResource = textures[slot];
+            ID3D12GraphicsCommandList_CopyTextureRegion(w->cl, &tex, 0, 0, 0, &buf, NULL);
+            rw_barrier(w->cl, tex.pResource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            cache->count++;
+        }
+        tex.pResource = textures[slot];
+        buf.pResource = w->rb;
+        buf.PlacedFootprint.Offset = i * 512u;
+        rw_barrier(w->cl, tex.pResource, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        ID3D12GraphicsCommandList_CopyTextureRegion(w->cl, &buf, 0, 0, 0, &tex, NULL);
+        rw_barrier(w->cl, tex.pResource, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+    if (FAILED(ID3D12GraphicsCommandList_Close(w->cl))) goto done;
+    ID3D12CommandQueue_ExecuteCommandLists(w->q, 1, (ID3D12CommandList**)&w->cl);
+    warp_require(r1_fence_signal(w->q, w->fence, ++w->fv));
+    rw_wait(w, w->fv);
+    if (ID3D12Fence_GetCompletedValue(w->fence) != w->fv) goto done;
+    unsigned char* readback = NULL;
+    if (FAILED(ID3D12Resource_Map(w->rb, 0, NULL, (void**)&readback))) goto done;
+    ok = cache->count == 4;
+    for (unsigned i = 0; i < 6; i++) {
+        const unsigned rows = i == 4 ? 1 : 2, row = 4 * block / rows;
+        for (unsigned y = 0; y < rows; ++y)
+            if (memcmp(readback + i * 512 + y * 256, guest[i] + y * row, row)) ok = 0;
+    }
+    ID3D12Resource_Unmap(w->rb, 0, NULL);
+done:
+    for (unsigned i = 0; i < 4; ++i) if (textures[i]) ID3D12Resource_Release(textures[i]);
+    free(cache);
+    return ok;
 }
 
 static int rw_init(RW* w, ID3D12Device* dev)
@@ -796,7 +891,7 @@ static int rw_init(RW* w, ID3D12Device* dev)
     if (FAILED(ID3D12Device_CreateCommittedResource(dev, &hu, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
                                                     &IID_ID3D12Resource, (void**)&w->up))) return 0;
     ID3D12Resource_Map(w->up, 0, NULL, (void**)&w->upp);
-    bd.Width = (UINT64)R_NRT * R_RT * R_RT * 4;
+    bd.Width = R_PIXEL_BYTES + R_PRIVATE_WORDS * 4u;
     if (FAILED(ID3D12Device_CreateCommittedResource(dev, &hr, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
                                                     &IID_ID3D12Resource, (void**)&w->rb))) return 0;
     {   /* a unit quad: 4 indexed corners, then the same quad as 6 list vertices; jitter */
@@ -832,7 +927,42 @@ static int rw_init(RW* w, ID3D12Device* dev)
     }
     ID3D12GraphicsCommandList_Close(w->cl);
     ID3D12CommandQueue_ExecuteCommandLists(w->q, 1, (ID3D12CommandList**)&w->cl);
-    ID3D12CommandQueue_Signal(w->q, w->fence, ++w->fv); rw_wait(w, w->fv);
+    warp_require(r1_fence_signal(w->q, w->fence, ++w->fv)); rw_wait(w, w->fv);
+    if (joint_upload) {
+        /* Retire texture 0, reacquire after the real fence and overwrite with
+         * a different pattern. Read back before publishing the SRV windows. */
+        r1_texture_pool pool = {0};
+        pool.enabled = 1;
+        const r1_texture_shape shape = {8, 8, td.Format, 1, 1};
+        if (!r1_texture_retire(&pool, w->tex[0], shape, 65536, (unsigned)w->fv - 1)) return 0;
+        const UINT64 completed = ID3D12Fence_GetCompletedValue(w->fence);
+        if (completed != w->fv) return 0;
+        w->tex[0] = r1_texture_take(&pool, shape, (unsigned)completed);
+        if (!w->tex[0]) return 0;
+        ID3D12CommandAllocator_Reset(w->al[0]);
+        ID3D12GraphicsCommandList_Reset(w->cl, w->al[0], NULL);
+        D3D12_TEXTURE_COPY_LOCATION tex = {0}, buf = {0};
+        tex.pResource = w->tex[0]; tex.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        buf.pResource = w->up; buf.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        buf.PlacedFootprint.Footprint = (D3D12_SUBRESOURCE_FOOTPRINT){td.Format, 8, 8, 1, 256};
+        memset(w->upp, 0x5a, 8 * 256);
+        rw_barrier(w->cl, tex.pResource, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        ID3D12GraphicsCommandList_CopyTextureRegion(w->cl, &tex, 0, 0, 0, &buf, NULL);
+        rw_barrier(w->cl, tex.pResource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        buf.pResource = w->rb;
+        ID3D12GraphicsCommandList_CopyTextureRegion(w->cl, &buf, 0, 0, 0, &tex, NULL);
+        rw_barrier(w->cl, tex.pResource, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        if (FAILED(ID3D12GraphicsCommandList_Close(w->cl))) return 0;
+        ID3D12CommandQueue_ExecuteCommandLists(w->q, 1, (ID3D12CommandList**)&w->cl);
+        warp_require(r1_fence_signal(w->q, w->fence, ++w->fv)); rw_wait(w, w->fv);
+        uint8_t* pixels = NULL;
+        if (FAILED(ID3D12Resource_Map(w->rb, 0, NULL, (void**)&pixels))) return 0;
+        int ok = 1;
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 32; x++) ok &= pixels[y * 256 + x] == 0x5a;
+        ID3D12Resource_Unmap(w->rb, 0, NULL);
+        CHECK(ok, "recycled texture contains stale texels");
+    }
     ID3D12Resource_Release(up);
 
     /* windows: t0/t2 textures, t1/t3 another render target (never the one drawn), a texture, or a null view */
@@ -909,6 +1039,7 @@ static void rp_fill_cbs(RW* w, const REv* ev, int n)
     for (int i = 0; i < n; i++) {
         if (ev[i].k != EV_DRAW && ev[i].k != EV_DIRECT) continue;
         float* a = (float*)(w->upp + R_CB0 + (UINT64)ev[i].cb * 256u);
+        if (joint_upload && ev[i].cb < 32) a = joint_bank + ev[i].cb * 64u;
         const float s = 0.05f + (float)(rnd() % 100) * 0.006f;
         a[0] = s; a[1] = s * (0.5f + (float)(rnd() % 100) * 0.01f);
         a[2] = (float)(rnd() % 200) * 0.01f - 1.0f - s * 0.5f; a[3] = (float)(rnd() % 200) * 0.01f - 1.0f - s * 0.5f;
@@ -921,6 +1052,34 @@ static void rp_fill_cbs(RW* w, const REv* ev, int n)
 
 typedef struct { unsigned min_split; int split, work_ns; } RpMode;
 static double g_rp_submit_us;
+/* Each list ends with a quad. The prefix is degenerate, so a six-index
+ * serial draw is an independent pixel oracle. The late edit removes triangle 2. */
+static int rw_private_indices(r1_gpu_indices* table, UINT* ring, UINT* expected,
+                              unsigned generation, unsigned slot)
+{
+    const UINT tail[] = {0, 1, 2, 0, 2, 3};
+    const unsigned used = table->used;
+    memset(ring + 32, 0xff, R_PRIVATE_WORDS * sizeof *ring);
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned n = i == 3 ? R_SPILL_N : R_PRIVATE_N;
+        const unsigned first = 32 + i * R_PRIVATE_N;
+        UINT* src = expected + first - 32;
+        for (unsigned j = 0; j < n - 6; ++j) src[j] = (j / 3 + generation) & 3u;
+        memcpy(src + n - 6, tail, sizeof tail);
+        if (i == 2) src[n - 1] = 2;
+        unsigned staged = r1_gpu_index_limit(1, 1, 256);
+        for (unsigned j = 0; j < n; j += 256) {
+            unsigned count = n - j < 256 ? n - j : 256;
+            UINT* dst = r1_gpu_index_append(table, ring + first, j, count, &staged);
+            memcpy(dst, src + j, count * sizeof *src);
+        }
+        if (!!staged != (i != 3)) return 0;
+        if (staged && r1_gpu_index_publish(table, ring, generation, slot, first, n, 1) != first)
+            return 0;
+    }
+    return table->used == used;
+}
+
 /* Record and submit one frame the way render_frame_impl does: clean draws through the emitters inside a
  * deferred run, everything else directly after a flush. out: every target read back (NULL: no readback,
  * no wait -- slots are reused once the GPU is done with them). Returns the render thread's recording us. */
@@ -945,6 +1104,30 @@ static double rp_frame(RW* w, rsx_mtr_rp* r, const REv* ev, int n, const RpMode*
     b.rs = w->rs; b.heap = w->heap; b.topo = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     b.has_vb = 1; b.vbv.BufferLocation = ua + R_VB; b.vbv.SizeInBytes = 80; b.vbv.StrideInBytes = 8;
     b.has_ib = 1; b.ibv.BufferLocation = ua + R_IB; b.ibv.SizeInBytes = 24; b.ibv.Format = DXGI_FORMAT_R32_UINT;
+    UINT shared_first = 0;
+    static UINT expected[R_PRIVATE_WORDS];
+    const UINT64 offset = R_INDEX_SLOTS + slot * R_SLOT_BYTES;
+    unsigned private_draws = 0;
+    if (joint_upload && m->split) {
+        static r1_gpu_indices table;
+        const UINT original[] = {0, 1, 2, 0, 2, 3};
+        UINT* ring = (UINT*)(w->upp + offset);
+        memset(ring, 0, 128);
+        memcpy(table.pending, original, sizeof original);
+        table.pending[4] = 1;
+        const UINT generation = table.generation + 1;
+        if (r1_gpu_index_seal(&table, ring, generation, slot, 0, 6) != 0) exit(1);
+        memcpy(table.pending, original, sizeof original);
+        if (r1_gpu_index_seal(&table, ring, generation, slot, 6, 6) != 6) exit(1);
+        unsigned staged = r1_gpu_index_limit(1, 0, 4);
+        memcpy(r1_gpu_index_append(&table, ring + 12, 0, 4, &staged), original, 16);
+        memcpy(r1_gpu_index_append(&table, ring + 12, 4, 2, &staged), original + 4, 8);
+        shared_first = r1_gpu_index_seal(&table, ring, generation, slot, 12, 6);
+        if (shared_first != 6) exit(1);
+        b.ibv.BufferLocation = ua + offset;
+        if (!rw_private_indices(&table, ring, expected, generation, slot)) return -1.0;
+        b.ibv.SizeInBytes = R_SLOT_BYTES;
+    }
     b.srv_param = 3; b.srv = ua + R_JIT;
     b.nrt = 1; b.has_dsv = 1; b.dsv = rw_dsv(w);
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(cl, b.rs);
@@ -986,7 +1169,8 @@ static double rp_frame(RW* w, rsx_mtr_rp* r, const REv* ev, int n, const RpMode*
             D3D12_RECT sc = { (LONG)e->vp.TopLeftX, (LONG)e->vp.TopLeftY,
                               (LONG)(e->vp.TopLeftX + e->vp.Width), (LONG)(e->vp.TopLeftY + e->vp.Height) };
             D3D12_GPU_DESCRIPTOR_HANDLE g = { g0.ptr + (UINT64)e->win * 4 * w->inc };
-            const UINT64 c0 = ua + R_CB0 + (UINT64)e->cb * 256u, c2 = ua + R_CB2 + (UINT64)e->cb * 256u;
+            const UINT64 bank = joint_upload && m->split && e->cb < 32 ? R_ALT_CB : R_CB0;
+            const UINT64 c0 = ua + bank + (UINT64)e->cb * 256u, c2 = ua + R_CB2 + (UINT64)e->cb * 256u;
             if (e->k == EV_DIRECT) {   /* a helper's own draw, straight into the list; the next draw sets everything */
                 ID3D12GraphicsCommandList_SetPipelineState(cl, w->pso[e->pso]);
                 ID3D12GraphicsCommandList_RSSetViewports(cl, 1, &e->vp); ID3D12GraphicsCommandList_RSSetScissorRects(cl, 1, &sc);
@@ -1003,8 +1187,19 @@ static double rp_frame(RW* w, rsx_mtr_rp* r, const REv* ev, int n, const RpMode*
             if (!f_ok || f_c0 != c0) { rsx_mtr_rp_cbv(r, 0, c0); f_c0 = c0; }
             if (!f_ok || f_c2 != c2) { rsx_mtr_rp_cbv(r, 2, c2); f_c2 = c2; }
             if (e->sref_on && e->sref != f_sref) { rsx_mtr_rp_sref(r, e->sref); f_sref = e->sref; }
-            if (e->idx) rsx_mtr_rp_draw_indexed(r, 6, 0, 0);
+            if (e->idx) {
+                if (joint_upload && private_draws < 4) {
+                    const unsigned k = private_draws++;
+                    if (m->split)
+                        rsx_mtr_rp_draw_indexed(r, k == 3 ? R_SPILL_N : R_PRIVATE_N, 32 + k * R_PRIVATE_N, 0);
+                    else rsx_mtr_rp_draw_indexed(r, k == 2 ? 3 : 6, 0, 0);
+                } else {
+                    if (shared_first) ++shared_index_draws;
+                    rsx_mtr_rp_draw_indexed(r, 6, shared_first, 0);
+                }
+            }
             else rsx_mtr_rp_draw(r, 6, 4);
+            if (m->split) cl = rsx_mtr_rp_handoff(r, m->min_split);
             f_ok = 1;
         } break;
         }
@@ -1024,36 +1219,58 @@ static double rp_frame(RW* w, rsx_mtr_rp* r, const REv* ev, int n, const RpMode*
             ID3D12GraphicsCommandList_CopyTextureRegion(cl, &dst, 0, 0, 0, &src, NULL);
             rw_barrier(cl, w->rt[t], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         }
+    if (out && shared_first)
+        ID3D12GraphicsCommandList_CopyBufferRegion(cl, w->rb, R_PIXEL_BYTES, w->up,
+                                                 offset + 128, sizeof expected);
     rsx_mtr_rp_stats s0; rsx_mtr_rp_get_stats(r, &s0);
     rsx_mtr_rp_submit(r, w->q, m->min_split);
     rsx_mtr_rp_stats s1; rsx_mtr_rp_get_stats(r, &s1);
     g_rp_submit_us += s1.wait_us - s0.wait_us;
     const double us = now_us() - t0 - (s1.exec_us - s0.exec_us);   /* WARP executes inside ExecuteCommandLists */
-    ID3D12CommandQueue_Signal(w->q, w->fence, ++w->fv);
+    warp_require(r1_fence_signal(w->q, w->fence, ++w->fv));
     w->slot_fv[slot] = w->fv;
     if (out) {
         rw_wait(w, w->fv);
-        void* p = NULL; D3D12_RANGE rr = { 0, (SIZE_T)R_NRT * R_RT * R_RT * 4 };
+        void* p = NULL; D3D12_RANGE rr = { 0, (SIZE_T)R_PIXEL_BYTES + (shared_first ? sizeof expected : 0) };
         if (FAILED(ID3D12Device_GetDeviceRemovedReason(w->dev)) || FAILED(ID3D12Resource_Map(w->rb, 0, &rr, &p))) return -1.0;
         memcpy(out, p, (size_t)R_NRT * R_RT * R_RT * 4);
+        if (shared_first) {
+            const int exact = private_draws == 4 && !memcmp((uint8_t*)p + R_PIXEL_BYTES, expected, sizeof expected);
+            CHECK(exact, "frame %u: repeated, late-mutated or spill index readback differs", frame);
+            private_readbacks += exact;
+        }
         D3D12_RANGE wr = { 0, 0 }; ID3D12Resource_Unmap(w->rb, 0, &wr);
     }
     return us;
 }
 
 static REv g_ev[R_MAXEV];
-static void replay_test(const char* agility, int frames_per)
+static void replay_test(const char* agility, int frames_per, int require_batches)
 {
     int debug = 0;
     ID3D12Device* dev = make_device(agility, &debug);
-    if (!dev) { printf("  no WARP device -- skipped\n"); return; }
+    if (!dev) {
+        if (require_batches) CHECK(0, "replay requires WARP");
+        else printf("  no WARP device -- skipped\n");
+        return;
+    }
     RW w;
-    if (!rw_init(&w, dev)) { CHECK(0, "replay WARP setup failed"); return; }
+    joint_upload = require_batches;
+    shared_index_draws = 0;
+    private_readbacks = 0;
+    if (!rw_init(&w, dev)) { joint_upload = 0; CHECK(0, "replay WARP setup failed"); return; }
+    if (require_batches) {
+        CHECK(rw_content(&w, 0x86, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM_SRGB), "BC1 content readback");
+        CHECK(rw_content(&w, 0x87, DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC2_UNORM_SRGB), "BC2 content readback");
+    }
     CHECK(!debug_errors(dev), "debug layer errors during setup");
     const size_t nb = (size_t)R_NRT * R_RT * R_RT * 4;
     uint8_t* a = (uint8_t*)malloc(nb); uint8_t* bb = (uint8_t*)malloc(nb);
     int diff = 0, frames = 0, nonblank = 0;
     rsx_mtr_rp_stats tot; memset(&tot, 0, sizeof tot);
+    r1_render_counts window = {0};
+    unsigned char shadow[sizeof joint_bank];
+    size_t valid = 0;
     static const unsigned k_min[] = { 1, 24, 160 };
     for (int threads = 1; threads <= 4; threads++) {
         rsx_mtr_configure(1, threads, 1, 1);
@@ -1062,12 +1279,57 @@ static void replay_test(const char* agility, int frames_per)
         CHECK(r != NULL, "rsx_mtr_rp_create");
         if (!r) break;
         for (int f = 0; f < frames_per; f++, frames++) {
-            const int n = rp_gen(g_ev, 0);
+            int n = rp_gen(g_ev, 0);
+            const int probe = joint_upload && frames == 0;
+            if (probe) {
+                /* Keep all four results visible, with identical shading in separate quadrants. */
+                n = 5;
+                memset(g_ev, 0, n * sizeof *g_ev);
+                g_ev[0].k = EV_PASS;
+                g_ev[0].clear = 1;
+                for (int i = 0; i < 4; ++i) {
+                    REv* e = &g_ev[i + 1];
+                    e->k = EV_DRAW;
+                    e->idx = 1;
+                    e->vp = (D3D12_VIEWPORT){(i & 1) * 64.f, (i >> 1) * 64.f, 64.f, 64.f, 0.f, 1.f};
+                }
+            }
+            rsx_mtr_rp_stats before;
+            rsx_mtr_rp_get_stats(r, &before);
             rp_fill_cbs(&w, g_ev, n);
+            if (probe) {
+                const float quad[] = {1.f, 1.f, -.5f, -.5f, 1.f, 1.f, 1.f, 1.f};
+                memcpy(joint_bank, quad, sizeof quad);
+            }
+            if (joint_upload) {
+                /* Separate mapped regions: the scalar oracle must not repair a missed upload. */
+                memcpy(w.upp + R_CB0, joint_bank, sizeof joint_bank);
+                r1_chimera_upload(w.upp + R_ALT_CB, shadow, valid, joint_bank, sizeof joint_bank);
+                valid = sizeof joint_bank;
+                CHECK(!r1_chimera_upload(w.upp + R_ALT_CB, shadow, valid, joint_bank, valid),
+                      "unchanged bank rewritten");
+            }
             const RpMode one = { 0, 0, 0 }, split = { k_min[f % 3], 1, (f & 1) ? 200 : 0 };
             if (rp_frame(&w, r, g_ev, n, &one, (unsigned)frames * 2, a) < 0 ||
                 rp_frame(&w, r, g_ev, n, &split, (unsigned)frames * 2 + 1, bb) < 0) { CHECK(0, "frame %d: GPU failure", frames); break; }
+            if (require_batches) {
+                rsx_mtr_rp_stats after;
+                rsx_mtr_rp_get_stats(r, &after);
+                unsigned draws = 0;
+                for (int i = 0; i < n; ++i) draws += g_ev[i].k == EV_DRAW;
+                r1_count_submit(&window, draws, NULL, NULL);
+                r1_count_submit(&window, draws, &before, &after);
+            }
             const int de = debug ? debug_errors(dev) : 0;
+            if (probe) {
+                unsigned covered[4] = {0};
+                for (unsigned y = 0; y < R_RT; ++y)
+                    for (unsigned x = 0; x < R_RT; ++x)
+                        covered[2 * (y / 64) + x / 64] += ((const UINT*)bb)[y * R_RT + x] != 0;
+                CHECK(covered[0] == covered[1] && covered[1] == covered[3] &&
+                      covered[2] > 0 && covered[2] < covered[0],
+                      "private draw coverage: %u %u %u %u", covered[0], covered[1], covered[2], covered[3]);
+            }
             CHECK(!de, "frame %d: %d debug layer errors", frames, de);
             int nd = 0;
             for (size_t i = 0; i < nb; i++) if (a[i] != bb[i]) nd++;
@@ -1075,15 +1337,34 @@ static void replay_test(const char* agility, int frames_per)
             for (size_t i = 4; i < nb; i += 4) if (a[i] != a[0]) { nonblank = 1; break; }
         }
         rsx_mtr_rp_stats st; rsx_mtr_rp_get_stats(r, &st);
+        if (require_batches)
+            CHECK(st.sealed_chunks && st.sealed_chunks == st.chunks, "not all chunks used immutable packets");
         tot.runs += st.runs; tot.runs_split += st.runs_split; tot.chunks += st.chunks;
         tot.chunks_by_workers += st.chunks_by_workers; tot.draws_split += st.draws_split; tot.fallbacks += st.fallbacks;
         tot.lists += st.lists;
+        tot.early_runs += st.early_runs;
         rsx_mtr_rp_destroy(r);
         rsx_mtr_shutdown();
     }
+    joint_upload = 0;
     CHECK(!diff, "%d of %d frames differ between one list and the split replay", diff, frames);
     CHECK(nonblank, "rendered targets are blank -- the comparison proves nothing");
     CHECK(tot.runs_split > 0 && tot.chunks_by_workers > 0, "nothing was split / recorded on a worker");
+    if (require_batches)
+        CHECK(tot.chunks > tot.runs_split, "no multi-chunk run: %llu chunks for %llu split runs", tot.chunks, tot.runs_split);
+    if (require_batches) CHECK(tot.early_runs > 0, "no early packet handoff");
+    if (require_batches) {
+        CHECK(shared_index_draws > 0, "no shared index draws submitted");
+        CHECK(private_readbacks && private_readbacks == (unsigned)frames, "missing private index readbacks");
+        printf("  %u private index readbacks, %zu bytes each (repeat, late edit, overflow)\n",
+               private_readbacks, R_PRIVATE_WORDS * sizeof(UINT));
+        printf("  %u indexed draws using the shared nonzero offset\n", shared_index_draws);
+        CHECK(window.batches == 2u * frames && window.split == tot.draws_split &&
+              window.split <= window.draws / 2 && window.early_draws == tot.early_runs * 192 &&
+              window.sealed == tot.chunks && window.workers == tot.chunks_by_workers &&
+              window.fallback_events == tot.fallbacks && !window.retries && !window.dropped,
+              "submission deltas do not reconcile with replay totals");
+    }
     printf("  %d frames pixel-exact over %d targets: %llu runs, %llu split into %llu chunks (%llu on workers, %llu lists), %llu draws split\n",
            frames - diff, R_NRT, tot.runs, tot.runs_split, tot.chunks, tot.chunks_by_workers, tot.lists, tot.draws_split);
     free(a); free(bb);
@@ -1097,11 +1378,15 @@ static void replay_test(const char* agility, int frames_per)
  * carries on to check nothing was submitted). Either way the replay drops to one list, identical frames after. */
 static int g_rp_fatal;
 static void rp_fatal_hook(void* ctx, const char* why) { (void)ctx; (void)why; g_rp_fatal++; }   /* the game aborts here */
-static void replay_fault_test(const char* agility)
+static void replay_fault_test(const char* agility, int require_warp)
 {
     int debug = 0;
     ID3D12Device* dev = make_device(agility, &debug);
-    if (!dev) { printf("  no WARP device -- skipped\n"); return; }
+    if (!dev) {
+        if (require_warp) CHECK(0, "replay faults require WARP");
+        else printf("  no WARP device -- skipped\n");
+        return;
+    }
     RW w;
     if (!rw_init(&w, dev)) { CHECK(0, "fault WARP setup failed"); return; }
     const size_t nb = (size_t)R_NRT * R_RT * R_RT * 4;
@@ -1153,7 +1438,7 @@ static void replay_fault_test(const char* agility)
         printf("  %s: %llu lists failed, %llu recorded again, %llu left out, %llu batches not submitted, %d frames pixel-exact%s\n",
                k_sc[sc].name, st.list_errs, st.rerecorded, st.dropped, st.batches_lost, compared - diff,
                rsx_mtr_rp_failed(r) ? ", one list after" : "");
-        ID3D12CommandQueue_Signal(w.q, w.fence, ++w.fv); rw_wait(&w, w.fv);
+        warp_require(r1_fence_signal(w.q, w.fence, ++w.fv)); rw_wait(&w, w.fv);
         rsx_mtr_rp_destroy(r);
     }
     rsx_mtr_shutdown();
@@ -1195,7 +1480,7 @@ static void replay_timing(void)
                draws, work ? ", +400 ns/draw other work" : "", t1 / (FR - 10) * s - (work ? 2600 * 0.4 : 0),
                t2 / (FR - 10) * s - (work ? 2600 * 0.4 : 0), rsx_mtr_workers(), s1 / (FR - 10) * s, s2 / (FR - 10) * s);
     }
-    ID3D12CommandQueue_Signal(w.q, w.fence, ++w.fv); rw_wait(&w, w.fv);
+    warp_require(r1_fence_signal(w.q, w.fence, ++w.fv)); rw_wait(&w, w.fv);
     rsx_mtr_rp_destroy(r);
     rsx_mtr_shutdown();
     ID3D12Device_Release(dev);
@@ -1203,21 +1488,28 @@ static void replay_timing(void)
 
 int main(int argc, char** argv)
 {
-    const char* agility = argc > 1 ? argv[1] : NULL;
+    const int replay_only = argc > 1 && !strcmp(argv[1], "--warp-replay");
+    const char* agility = !replay_only && argc > 1 ? argv[1] : NULL;
     if (agility && GetFileAttributesA(agility) == INVALID_FILE_ATTRIBUTES) agility = NULL;
-    const int timing = argc > 2 && !strcmp(argv[2], "timing");
-    printf("queue:\n");
-    queue_off_test();
-    for (int t = 1; t <= 4; t++) queue_test(t);
-    printf("memo:\n");
-    for (int t = 1; t <= 4; t += 3) memo_test(t);
-    printf("warp:\n");
-    warp_test(agility, 3, agility ? 6 : 24);
-    if (agility) warp_test(NULL, 2, 24);   /* also without the validation layer's serialisation */
+    const int timing = !replay_only && argc > 2 && !strcmp(argv[2], "timing");
+    if (replay_only) {
+        CHECK(_putenv_s("R1_CHIMERA_BATCHES", "1") == 0, "cannot enable R1_CHIMERA_BATCHES");
+        CHECK(_putenv_s("R1_CHIMERA_STREAM", "1") == 0, "cannot enable R1_CHIMERA_STREAM");
+        if (g_fail) return 1;
+    } else {
+        printf("queue:\n");
+        queue_off_test();
+        for (int t = 1; t <= 4; t++) queue_test(t);
+        printf("memo:\n");
+        for (int t = 1; t <= 4; t += 3) memo_test(t);
+        printf("warp:\n");
+        warp_test(agility, 3, agility ? 6 : 24);
+        if (agility) warp_test(NULL, 2, 24);   /* also without the validation layer's serialisation */
+    }
     printf("replay:\n");
-    replay_test(agility, agility ? 4 : 12);
+    replay_test(agility, agility ? 4 : 12, replay_only);
     printf("replay faults:\n");
-    replay_fault_test(agility);
+    replay_fault_test(agility, replay_only);
     if (timing) {
         printf("timing:\n");
         csum_timing();

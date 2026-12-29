@@ -118,6 +118,31 @@ add_library(ps3recomp_runtime STATIC
     ${RUNTIME_SOURCES}
 )
 
+set(R1_CHIMERA_ROOT "$ENV{R1_CHIMERA_ROOT}" CACHE PATH "Optional ChimeraEngine source checkout for R1")
+if(WIN32 AND R1_CHIMERA_ROOT)
+    if(NOT EXISTS "${R1_CHIMERA_ROOT}/engine/streaming/nv40_draw.hpp")
+        message(FATAL_ERROR "R1_CHIMERA_ROOT must point to the ChimeraEngine checkout")
+    endif()
+    set(R1_INDEX_KERNEL "${R1_CHIMERA_ROOT}/engine/renderer_vk/nv40_indices_avx2.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/r1_chimera_avx2.cpp")
+    set_source_files_properties(${R1_INDEX_KERNEL} PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    # The fan adapter and pack reader contain exceptions at their C boundaries.
+    set_property(SOURCE libs/video/r1_chimera_fan.cpp libs/video/r1_geometry_pack.cpp libs/video/r1_geometry_level.cpp
+                 APPEND PROPERTY COMPILE_OPTIONS "/EHsc")
+    set_property(SOURCE libs/video/r1_geometry_level.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+        "${CMAKE_CURRENT_SOURCE_DIR}/../project" "${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniz")
+    target_sources(ps3recomp_runtime PRIVATE libs/video/r1_chimera.cpp
+        libs/video/r1_geometry_pack.cpp libs/video/r1_geometry_level.cpp third_party/miniz/miniz.c
+        libs/video/r1_chimera_layout.cpp libs/video/r1_chimera_fan.cpp "${R1_INDEX_KERNEL}")
+    target_include_directories(ps3recomp_runtime PRIVATE "${R1_CHIMERA_ROOT}/engine")
+    target_compile_definitions(ps3recomp_runtime PRIVATE R1_CHIMERA=1)
+    option(R1_FIFO_ATTRIBUTION "Build bounded FIFO recording phase counters" OFF)
+    if(R1_FIFO_ATTRIBUTION)
+        set_property(SOURCE libs/video/rsx_d3d12_backend.c libs/video/cellGcmSys.c APPEND PROPERTY
+                     COMPILE_DEFINITIONS R1_FIFO_ATTRIBUTION=1)
+    endif()
+endif()
+
 target_include_directories(ps3recomp_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
@@ -448,6 +473,58 @@ if(PS3RECOMP_BUILD_TESTS)
     target_include_directories(test_native_hot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include"
                                "${CMAKE_CURRENT_SOURCE_DIR}/libs/video")
     add_test(NAME native_hot COMMAND test_native_hot)
+    if(WIN32 AND R1_CHIMERA_ROOT)
+        add_executable(test_srv_probe libs/video/tests/test_srv_probe.c)
+        add_test(NAME srv_probe COMMAND test_srv_probe)
+        add_executable(test_chimera_upload libs/video/tests/test_chimera_upload.c)
+        add_test(NAME chimera_upload COMMAND test_chimera_upload)
+        add_executable(test_texture_lifetime libs/video/tests/test_texture_lifetime.c)
+        add_test(NAME chimera_texture_lifetime COMMAND test_texture_lifetime)
+        add_executable(test_texture_content libs/video/tests/test_texture_content.c libs/video/rsx_texture_layout.c)
+        target_include_directories(test_texture_content PRIVATE include libs/video)
+        add_test(NAME chimera_texture_content COMMAND test_texture_content)
+        add_executable(test_geometry_spans libs/video/tests/test_geometry_spans.c)
+        add_test(NAME chimera_geometry_spans COMMAND test_geometry_spans)
+        add_executable(test_geometry_pack libs/video/tests/test_geometry_pack.cpp libs/video/r1_geometry_pack.cpp
+            libs/video/r1_geometry_level.cpp third_party/miniz/miniz.c)
+        target_sources(test_geometry_pack PRIVATE libs/video/r1_chimera.cpp libs/video/r1_chimera_fan.cpp
+            libs/video/r1_chimera_layout.cpp "${R1_INDEX_KERNEL}")
+        target_compile_definitions(test_geometry_pack PRIVATE R1_CHIMERA=1)
+        target_include_directories(test_geometry_pack PRIVATE libs/video include "${R1_CHIMERA_ROOT}/engine")
+        target_link_libraries(test_geometry_pack PRIVATE bcrypt)
+        find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME chimera_geometry_pack COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_r1_geometry_loader.py" $<TARGET_FILE:test_geometry_pack>)
+        endif()
+        add_executable(test_fence_retirement libs/video/tests/test_fence_retirement.c)
+        add_test(NAME chimera_fence_retirement COMMAND test_fence_retirement)
+        add_executable(test_record_profile libs/video/tests/test_record_profile.c)
+        add_test(NAME chimera_record_profile COMMAND test_record_profile)
+        add_executable(test_draw_textures libs/video/tests/test_draw_textures.c)
+        add_test(NAME chimera_draw_textures COMMAND test_draw_textures)
+        add_executable(test_continuation libs/video/tests/test_continuation.c)
+        add_test(NAME chimera_continuation COMMAND test_continuation)
+        add_executable(test_chimera_fifo libs/video/tests/test_chimera_fifo.c libs/video/rsx_commands.c)
+        target_include_directories(test_chimera_fifo PRIVATE include libs/video)
+        add_test(NAME chimera_fifo COMMAND test_chimera_fifo)
+        add_test(NAME chimera_fifo_chain COMMAND test_chimera_fifo)
+        set_tests_properties(chimera_fifo_chain PROPERTIES ENVIRONMENT "RSX_METHOD_CHAIN=1")
+        add_executable(test_chimera_geometry libs/video/tests/test_chimera_fan.cpp libs/video/tests/replay_continuation.cpp
+            libs/video/r1_chimera.cpp libs/video/r1_chimera_fan.cpp "${R1_INDEX_KERNEL}")
+        add_executable(test_chimera_layout libs/video/tests/test_texture_layout.c
+            libs/video/rsx_texture_layout.c)
+        foreach(t test_native_hot test_chimera_layout test_chimera_geometry)
+            target_sources(${t} PRIVATE libs/video/r1_chimera_layout.cpp)
+            target_compile_definitions(${t} PRIVATE R1_CHIMERA=1)
+            target_include_directories(${t} PRIVATE include libs/video "${R1_CHIMERA_ROOT}/engine")
+        endforeach()
+        add_test(NAME chimera_geometry COMMAND test_chimera_geometry)
+        add_test(NAME chimera_slice COMMAND test_chimera_geometry --slice-test)
+        add_test(NAME chimera_geometry_fused COMMAND test_chimera_geometry)
+        set_tests_properties(chimera_geometry_fused PROPERTIES ENVIRONMENT "R1_CHIMERA_FUSED=1")
+        add_test(NAME chimera_layout COMMAND test_chimera_layout)
+    endif()
     # PS3_LOG_FIRST, the saturating counter behind the "first n times" log lines.
     add_executable(test_log_first tests/test_log_first.c)
     target_include_directories(test_log_first PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -568,8 +645,8 @@ if(PS3RECOMP_BUILD_TESTS)
         add_executable(test_mt_record tests/test_mt_record.c libs/video/rsx_mt_record.c libs/video/rsx_mt_replay.c)
         target_include_directories(test_mt_record PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video")
         target_link_libraries(test_mt_record PRIVATE d3d12 dxgi dxguid d3dcompiler)
-        target_compile_definitions(test_mt_record PRIVATE MTR_AGILITY_VER=${RSX_D3D12_SDK_LAYERS_VER})
         if(_mtr_sdk)
+            target_compile_definitions(test_mt_record PRIVATE MTR_AGILITY_VER=${RSX_D3D12_SDK_LAYERS_VER})
             add_custom_command(TARGET test_mt_record POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:test_mt_record>/mtr_d3d12"
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_mtr_sdk}/D3D12Core.dll" "${_mtr_sdk}/d3d12SDKLayers.dll"

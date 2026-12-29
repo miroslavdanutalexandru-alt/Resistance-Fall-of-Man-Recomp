@@ -465,6 +465,7 @@ static void bench_run_begin(void)
     CreateDirectoryA("logs", NULL); CreateDirectoryA("logs\\bench", NULL);
     s_bench_dir = CreateDirectoryA(d, NULL) || GetLastError() == ERROR_ALREADY_EXISTS ? d : "";
     s_bench_shots.clear(); s_bench_shot_i = 0;
+#ifndef R1_NATIVE_CE_HOST
     const std::string v = envs("BENCH_SHOTS", "");
     if (!v.empty() && _stricmp(v.c_str(), "off") != 0 && v != "0")
         for (size_t i = 0; i < v.size();) {
@@ -474,6 +475,7 @@ static void bench_run_begin(void)
             i = c + 1;
         }
     std::sort(s_bench_shots.begin(), s_bench_shots.end());
+#endif
     LOG("benchmark: run folder %s, %zu screenshots", s_bench_dir.c_str(), s_bench_shots.size());
 }
 static void bench_shot_tick(void)
@@ -483,7 +485,9 @@ static void bench_shot_tick(void)
     wchar_t cwd[MAX_PATH], p[MAX_PATH];
     GetCurrentDirectoryW(MAX_PATH, cwd);
     swprintf_s(p, L"%s\\%hs\\shot_%.0fs.png", cwd, s_bench_dir.c_str(), at);
+#ifndef R1_NATIVE_CE_HOST
     port_bench_shot(p);
+#endif
 }
 static std::string bench_report(const float* ft, unsigned n, double secs, int kind)
 {
@@ -594,18 +598,24 @@ static void bench_tick(HWND game)
         if (s_cap_on) cap_stop_report();     /* a hotkey capture still running is saved first */
         s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin();
         s_bench_dpf_sum = s_bench_upd_sum = 0; s_bench_prof_n = 0;
+#ifndef R1_NATIVE_CE_HOST
         rsx_prof_enable(1);
+#endif
         LOG("benchmark: measuring for %.0f s", s_bench_secs);
         return;
     }
+#ifndef R1_NATIVE_CE_HOST
     { static double next = 0; const double n = now_s();   /* the profiler publishes a 0.5 s window */
       if (n >= next) { next = n + 0.5; double fps = 0, dpf = 0, upd = 0;
                        if (n - s_bench_m0 > 1.0 && rsx_prof_sample(&fps, &dpf, &upd)) { s_bench_dpf_sum += dpf; s_bench_upd_sum += upd; s_bench_prof_n++; } } }
+#endif
     if (now_s() - s_bench_m0 >= s_bench_secs) {
         s_bench_state = s_bench_dir.empty() || s_bench_shots.empty() ? 2 : 3;
         s_bench_m1 = now_s();
         cap_stop_report();
+#ifndef R1_NATIVE_CE_HOST
         if (!rfpf_overlay_get()) rsx_prof_enable(0);
+#endif
         if (s_bench_state == 2 && envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
     }
 }
@@ -763,8 +773,10 @@ static void opts_init(void)
     }
     /* values match launcher_extra.inc exactly ("" = default: no settings.bat line), or the launcher drops them */
     const std::vector<XChoice> onoff = { {L"On", ""}, {L"Off", "0"} };
+#ifndef R1_NATIVE_CE_HOST
     opt_add(L"Colour-blind filter", L"Daltonization filter on the final image.", "colorblind", ENVN("COLORBLIND"), 0,
             { {L"Off", ""}, {L"Protanopia (red)", "1"}, {L"Deuteranopia (green)", "2"}, {L"Tritanopia (blue)", "3"} }, "", live_cvd);
+#endif
     /* PC remaster (same keys / values as the launcher rows; Off = the PS3 look) */
     opt_add(L"Original PS3 look", L"Turns every PC remaster option off at once (colour grading, 3D audio, full range, Sixaxis, "
             L"adaptive triggers, motion blur, HD textures). Choose Apply.", "ps3look", "PORT_PS3LOOK", 0,
@@ -781,10 +793,12 @@ static void opts_init(void)
             "sixaxis", "PAD_SIXAXIS", 0, { {L"Off", ""}, {L"On", "1"} }, "", live_sixaxis);
     opt_add(L"DualSense adaptive triggers", L"Remaster: R2 resistance wall, L2 light resistance during play (DualSense, SDL3 controller support).",
             "adtrig", "PAD_ADAPTIVE_TRIGGERS", 0, { {L"Off", ""}, {L"On", "1"} }, "", live_adtrig);
+#ifndef R1_NATIVE_CE_HOST
     opt_add(L"Brightness", L"Picture gamma: lower is brighter, higher darker (SDR; in HDR use HDR paper white).",
             "gamma", "PS3_DISPLAY_GAMMA", 0,
             { {L"1.0 (as the game)", ""}, {L"0.8 (brighter)", "0.8"}, {L"0.9 (brighter)", "0.9"}, {L"1.1 (darker)", "1.1"},
               {L"1.2 (darker)", "1.2"} }, "", live_gamma);
+#endif
     /* same keys, values and env as the launcher's "ssao" / "aoquality" rows; the renderer reads them at start-up */
     opt_add(L"Ambient occlusion", L"Game: as the game (no AO of its own). Port SSAO: the port's extra AO. CACAO: AMD FidelityFX CACAO. Takes effect on restart.",
             "ssao", ENVN("AO_MODE"), 1,
@@ -892,10 +906,12 @@ static void opts_init(void)
               {L"30%", "30"}, {L"20%", "20"}, {L"10%", "10"}, {L"Muted", "0"} }, "", live_volume);
     opt_add(L"Mono audio", L"Both speakers play the same mix (accessibility, one ear / one speaker).", "audio_mono",
             "PORT_AUDIO_MONO", 0, { {L"Off", ""}, {L"On", "1"} }, "", live_mono);
+#ifndef R1_NATIVE_CE_HOST
     opt_add(L"UI scale", L"Size of the PC menus (here at once), the F3 overlay and notifications (next start). Auto: by "
             L"screen height.", "uiscale", "PORT_UI_SCALE", 0,
             { {L"Auto", ""}, {L"75%", "75"}, {L"100%", "100"}, {L"125%", "125"}, {L"150%", "150"}, {L"175%", "175"}, {L"200%", "200"} },
             "", live_uiscale);
+#endif
     opt_add(L"Frame-time graph", L"A graph of the last 120 frame times under the F3 overlay's text.", "ovgraph",
             "PORT_OVERLAY_GRAPH", 0, { {L"On", ""}, {L"Off", "0"} }, "", live_ovgraph);
     /* cheats: single player, local heroes only, never in a benchmark run; trophies off once one has been on */
@@ -1105,7 +1121,11 @@ static void ov_show(int kind)
     POINT tl = { 0, 0 }; ClientToScreen(s_game, &tl);
     const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
     int w, h, x, y;
+#ifdef R1_NATIVE_CE_HOST
+    const int us = pcx_ui_scale_pct(pcx_ui_scale_parse(getenv("PORT_UI_SCALE")), ch);
+#else
     const int us = pc_ui_scale_menu();   /* PORT_UI_SCALE */
+#endif
     if (kind == 0) {
         const int rh = std::max(30, ch * 48 / 1000);
         w = std::max(640, cw * 50 / 100); h = rh * (std::min(rows(), 14) + 4);
@@ -1467,7 +1487,9 @@ static void ui_tick(void* hwnd_, int focused, int other_prompt)
           /* RFOM_PHOTO_HIDEHUD (default 1; 0 = HUD stays): the backend presents the HUD-less frame from the
            * HUD split, and the game runs ~120 ms more so one such frame reaches the screen before the pause */
           static const int hide_hud = envi("PHOTO_HIDEHUD", 1) != 0;
+#ifndef R1_NATIVE_CE_HOST
           g_pc_photo_nohud = s_photo_on && hide_hud;
+#endif
           if (s_photo_on && hide_hud) s_shot_run_until = now + 120;
           if (s_photo_on) { ov_was = rfpf_overlay_get(); rfpf_overlay_set(0); s_msg1 = L"Photo mode"; s_msg2 = s_freecam ? L"WASD / Q E move, right mouse look, Shift fast, F12 screenshot, F7 back" : L"F12 screenshot    F7 back to the game";
                             ov_show(2); s_photo_ov = 1; LOG("photo mode on%s", s_freecam ? " (free camera)" : ""); }
@@ -1554,18 +1576,40 @@ static void ui_tick(void* hwnd_, int focused, int other_prompt)
       else if (held) { held = 0; g_rfom_input_block = 0; } }
 }
 
+#ifdef R1_CE_USER_PLAY
+extern "C" void r1_ce_play_tick(void)
+{
+    init_once();
+    movie_tick();
+}
+#elif defined(R1_NATIVE_CE_HOST)
+extern "C" int r1_ce_headless_tick(void)
+{
+    init_once();
+    movie_tick();
+    bench_tick(nullptr);
+    return s_bench && s_bench_state == 2 && envi("BENCH_QUIT", 1);
+}
+#endif
+
 /* registered before main(); the hooks run once the game does */
 static struct PcExtraInit {
     PcExtraInit()
     {
         char exe[MAX_PATH] = ""; GetModuleFileNameA(NULL, exe, MAX_PATH);
         const char* b = strrchr(exe, '\\'); b = b ? b + 1 : exe;
+#ifdef R1_NATIVE_CE_HOST
+        s_is_level_exe = true;
+#else
         s_is_level_exe = _strnicmp(b, "ResistanceFoMGame", 17) == 0;
+#endif
         if (envi("BENCH", 0)) { _putenv("RSX_FOCUS_PAUSE=0"); _putenv("RSX_FOCUS_MUTE=0"); }   /* the run must not stop in the background */
         xmap_load();
         g_port_xi_hook = xi_hook;
+#ifndef R1_NATIVE_CE_HOST
         g_pc_ui_tick = ui_tick;
         g_pc_want_pause = want_pause;
         g_pc_more_menu = more_menu_req;
+#endif
     }
 } s_pcextra_init;

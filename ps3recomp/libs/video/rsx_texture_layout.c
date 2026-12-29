@@ -27,6 +27,10 @@ u32 rsx_swizzle_offset(u32 x, u32 y, u32 log2w, u32 log2h)
     return off;
 }
 
+#ifdef R1_CHIMERA
+extern int r1_chimera_morton_tables(u32* tx, u32* ty, u32 w, u32 h, u32 step);
+#endif
+
 u32 rsx_swizzle_offset_3d(u32 x, u32 y, u32 z, u32 log2w, u32 log2h, u32 log2d)
 {
     u32 off = 0, shift = 0;
@@ -536,8 +540,13 @@ int rsx_texture_decode_native(void* dst, u32 dst_pitch,
     const u32 l2w = rsx_log2_ceil(w), l2h = rsx_log2_ceil(h);
     static _Thread_local u32 txb[1024], tyb[1024];
     const u32 bw = w >> 2, bh = h >> 2;
-    for (u32 bx = 0; bx < bw; bx++) txb[bx] = rsx_swizzle_offset(bx << 2, 0, l2w, l2h);
-    for (u32 by = 0; by < bh; by++) tyb[by] = rsx_swizzle_offset(0, by << 2, l2w, l2h);
+#ifdef R1_CHIMERA
+    if (!r1_chimera_morton_tables(txb, tyb, w, h, 4u))
+#endif
+    {
+        for (u32 bx = 0; bx < bw; bx++) txb[bx] = rsx_swizzle_offset(bx << 2, 0, l2w, l2h);
+        for (u32 by = 0; by < bh; by++) tyb[by] = rsx_swizzle_offset(0, by << 2, l2w, l2h);
+    }
 
     /* Each 4-row strip is built in a cached scratch buffer and then copied out
      * row by row. The destination is the D3D12 upload ring, which is

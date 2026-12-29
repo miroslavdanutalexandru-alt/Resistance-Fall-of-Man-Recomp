@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.22)
+project(R1ThreadFixture LANGUAGES C)
+get_filename_component(sdk "${CMAKE_CURRENT_SOURCE_DIR}/../../../../ps3recomp" ABSOLUTE)
+add_library(ps3recomp_runtime STATIC)
+include(../ce_threads.cmake)
+r1_ce_threads(units)
+target_sources(ps3recomp_runtime PRIVATE ${units})
+add_executable(thread_test test_threads.c)
+target_compile_definitions(thread_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_include_directories(thread_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ce_threads" "${sdk}/include")
+target_link_libraries(thread_test PRIVATE ps3recomp_runtime)
+enable_testing()
+add_test(NAME thread_lifecycle COMMAND thread_test)
+set_tests_properties(thread_lifecycle PROPERTIES TIMEOUT 10
+    ENVIRONMENT "PS3_PRIO_START=1;PS3_PRIO_BOOST=1"
+    ENVIRONMENT_MODIFICATION "PPU_THREADGATE=unset:;PS3_NO_THREAD_EXIT_UNWIND=unset:;PPU_QOS_INTERACTIVE=unset:")

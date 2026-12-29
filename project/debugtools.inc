@@ -518,6 +518,7 @@ extern "C" volatile long g_fifo_mhist_on;
 extern "C" void fifo_mhist_reset(void);
 extern "C" int fifo_mhist_report(char* buf, int cap, int n, double secs);
 /* v140: after an F11 profile, 3 s of FIFO method counts (cellGcmSys.c). */
+#ifndef R1_NATIVE_CE_HOST
 static void dbg_fifo_mhist(unsigned sec)
 {
     fifo_mhist_reset();
@@ -529,6 +530,7 @@ static void dbg_fifo_mhist(unsigned sec)
     fifo_mhist_report(buf, (int)sizeof buf, 48, (double)sec);
     dbg_printf("%s", buf);
 }
+#endif
 static void dbg_prof_frame_threads(unsigned sec)
 {
     const DWORD t[8] = { s_dbg_main_tid, (DWORD)rsx_render_host_tid(), (DWORD)rsx_fifo_host_tid(),
@@ -928,7 +930,9 @@ static DWORD WINAPI debug_console(LPVOID param)
                 if (sl) { strcpy(sl + 1, "ftrace.now");
                           FILE* ff = fopen(fp, "wb"); if (ff) { fputs("10", ff); fclose(ff); } } }
               dbg_prof_frame_threads(6);
+#ifndef R1_NATIVE_CE_HOST
               dbg_fifo_mhist(3);
+#endif
               if (s_dbg_out) { fclose(s_dbg_out); s_dbg_out = NULL; }
               fprintf(stderr, "[dbg] F11 profile written%c", 10);
               f11_was = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
@@ -961,14 +965,18 @@ static DWORD WINAPI debug_console(LPVOID param)
                 ap_low++; else ap_low = 0;
             /* v126: or the RSX render thread pinned (render_frame >= 85% of
              * the PERF window three seconds running), once per run */
-            { const int ld = rsx_perf_render_load();
+            int ld = -1;
+#ifndef R1_NATIVE_CE_HOST
+            ld = rsx_perf_render_load();
+#endif
+            {
               if (ap_on && !ap_hot_done && d > 8 && ld >= 85) ap_hot++; else ap_hot = 0; }
             if (ap_low >= 2 || ap_hot >= 3) {
                 if (ap_hot >= 3) ap_hot_done = 1; else ap_done++;
                 ap_low = 0; ap_hot = 0;
                 s_dbg_out = fopen(outpath, "ab");
                 dbg_printf("%c[dbg] > F11: prof main %lu 6 (auto, %u fps, render load %d%%) + render, FIFO, raw SPUs, SPURS lanes together%c",
-                           10, (unsigned long)s_dbg_main_tid, d, rsx_perf_render_load(), 10);
+                           10, (unsigned long)s_dbg_main_tid, d, ld, 10);
                 fprintf(stderr, "[dbg] auto-profile: %u fps -- profiling main/render/FIFO/raw SPUs/SPURS lanes for 6 s%c", d, 10);
                 { char fp[1024]; snprintf(fp, sizeof fp, "%s", path);
                   char* sl = strrchr(fp, 92);
@@ -1073,9 +1081,11 @@ static DWORD WINAPI debug_console(LPVOID param)
             if (ht) dbg_prof((DWORD)ht, b ? b : 5);
         } else if (!strcmp(verb, "prof") && sscanf(cmd, "%*s %u %u", &a, &b) >= 1) {
             dbg_prof((DWORD)a, b ? b : 5);
+#ifndef R1_NATIVE_CE_HOST
         } else if (!strcmp(verb, "mtrace") && sscanf(cmd, "%*s %u", &a) == 1) {
             g_rfom_trace_left = (int)a;
             dbg_printf("  tracing the next %u FIFO methods into the run log%c", a, 10);
+#endif
         } else if (!strcmp(verb, "pad")) {
             /* pad <hexbuttons> <lx> <ly> <rx> <ry> <ms>: hold on port 0 (sticks 0..255, 128 = centre) */
             unsigned bt = 0, lx = 128, ly = 128, rx = 128, ry = 128, ms = 500;
@@ -1108,7 +1118,11 @@ static DWORD WINAPI debug_console(LPVOID param)
         } else if (!strcmp(verb, "shot")) {
             /* shot <path.png>: the backend's screenshot (swapchain readback, safe in a hidden window) */
             char pa[MAX_PATH] = {0}; wchar_t pw[MAX_PATH] = {0};
+#ifdef R1_NATIVE_CE_HOST
+            dbg_printf("  shot unavailable on native CE%c", 10);
+#else
             if (sscanf(cmd, "%*s %259s", pa) == 1) { MultiByteToWideChar(CP_UTF8, 0, pa, -1, pw, MAX_PATH); port_bench_shot(pw); dbg_printf("  shot %s%c", pa, 10); }
+#endif
         } else if (!strcmp(verb, "poke32") && sscanf(cmd, "%*s %x %x", &a, &b) == 2) {
             if (vm_base) {
                 uint32_t be = ((b & 0xFF) << 24) | ((b & 0xFF00) << 8) |

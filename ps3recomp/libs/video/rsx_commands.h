@@ -23,6 +23,9 @@
 
 #include "ps3emu/ps3types.h"
 #include "ps3emu/error_codes.h"
+#ifdef R1_FIFO_OBSERVER
+#include "r1_fifo_observer.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -454,6 +457,57 @@ void rsx_state_init(rsx_state* state);
  * data:   32-bit value to write
  * Returns 0 on success, -1 if method is unrecognized. */
 int rsx_process_method(rsx_state* state, u32 method, u32 data);
+int rsx_try_index_packet(rsx_state* state, u32 method, const u8* be, u32 count, u32 type);
+/* Quick walker only. Keep GET publication, semaphore, reference and report
+ * packets on the original per-word path, including a hook in the last word. */
+#ifdef R1_FIFO_OBSERVER
+static inline int rsx_try_quick_run_observed(rsx_state* state, u32 method, const u8* be,
+                                            u32 count, int increment, r1_fifo_pair* pair,
+                                            r1_surface_setup* setup)
+#else
+static inline int rsx_try_quick_run(rsx_state* state, u32 method, const u8* be,
+                                    u32 count, int increment)
+#endif
+{
+    if (count < 2 || count > 0x7ffu || (method & 3u) || method >= 0x2000u) return 0;
+    const u32 step = increment ? 4u : 0u;
+    const u32 last = method + (count - 1u) * step;
+    if (last >= 0x2000u || (method <= 0x50u && last >= 0x50u) ||
+        (method <= 0x6cu && last >= 0x64u) || (method <= 0x1a8u && last >= 0x1a8u) ||
+        (method <= 0x1800u && last >= 0x1800u) || (method <= 0x1d74u && last >= 0x1d70u))
+        return 0;
+    for (u32 i = 0; i < count; ++i, method += step, be += 4) {
+#ifdef R1_FIFO_OBSERVER
+        const u32 v = r1_fifo_decode_word(be, i, method, setup);
+        if (pair) r1_pair_word(pair, i, method, v);
+#else
+        const u32 v = ((u32)be[0] << 24) | ((u32)be[1] << 16) | ((u32)be[2] << 8) | be[3];
+#endif
+        rsx_process_method(state, method, v);
+    }
+    return 1;
+}
+#ifdef R1_FIFO_OBSERVER
+static inline int rsx_try_quick_run(rsx_state* state, u32 method, const u8* be,
+                                    u32 count, int increment)
+{
+    return rsx_try_quick_run_observed(state, method, be, count, increment, 0, 0);
+}
+#endif
+/* Quick walker only: contiguous incrementing 3D packet, big-endian payload.
+ * Returns 1 if consumed in full, 0 without reading payload or changing state. */
+int rsx_try_state_packet(rsx_state* state, u32 method, const u8* be, u32 count);
+typedef int (*rsx_state_handler)(rsx_state*, u32, u32);
+typedef struct {
+    u32 method, count;
+    rsx_state_handler handler;
+} rsx_packet_shape;
+typedef struct {
+    rsx_packet_shape slots[64];
+    u64 hits, fills;
+} rsx_packet_cache;
+int rsx_try_cached_state_packet(rsx_packet_cache* cache, rsx_state* state, u32 method,
+                                const u8* be, u32 count);
 /* Resistance port: a whole SET_TRANSFORM_CONSTANT block (count words from
  * `method`, big-endian data at be_data, all inside the 0x1F00 window) without
  * the per-word method decode. 0 = a diagnostic needs the slow path. */
@@ -462,6 +516,21 @@ void rsx_tconst_block(rsx_state* state, u32 method, const u8* be_data, u32 count
 /* v140: a run of NV4097_SET_TRANSFORM_PROGRAM words (vertex-program microcode)
  * appended at the write cursor in one call, from big-endian guest memory. */
 void rsx_tprog_block(rsx_state* state, const u8* be_data, u32 count);
+#ifdef R1_FIFO_OBSERVER
+void rsx_tprog_block_observed(rsx_state* state, const u8* be_data, u32 count, r1_vp_upload* upload);
+static inline void r1_fifo_consume_vp(rsx_state* state, const u8* be, u32 count,
+                                      r1_fifo_trace* trace, uint64_t sequence, u32 ordinal,
+                                      u32 io, u32 header)
+{
+    if (!r1_fifo_vp_eligible(header, count)) {
+        rsx_tprog_block(state, be, count);
+        return;
+    }
+    r1_vp_upload upload = {0};
+    rsx_tprog_block_observed(state, be, count, &upload);
+    r1_fifo_commit_vp(trace, sequence, ordinal, io, header, &upload);
+}
+#endif
 
 /* Process a command buffer segment.
  * buf:  pointer to command buffer data (host memory)

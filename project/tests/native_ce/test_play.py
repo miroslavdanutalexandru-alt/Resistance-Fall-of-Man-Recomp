@@ -1,0 +1,129 @@
+"""No real game, desktop or saves."""
+import os
+import unittest
+from unittest.mock import patch
+
+import play
+import test_capture
+
+
+class PlayTests(unittest.TestCase):
+    def setUp(self):
+        test_capture.CaptureTests.setUp(self)
+        self.stage = self.root / "user-play-11"
+        (self.root / r"PS3_GAME\USRDIR\packed\levels\level20").mkdir()
+        host = self.root / "r1_ce_play.exe"
+        mapping = self.root / "play.map"
+        host.write_bytes(b"fake play")
+        mapping.write_bytes(b"fake map")
+        hand = play.capture.INPUTS[play.HAND][0]
+        hand.write_bytes(bytes([1]) * 64)
+        play.capture.INPUTS[play.HAND] = hand, play.capture.digest(hand).upper()
+        pins = tuple(play.capture.digest(p).upper() for p in (host, mapping))
+        changes = patch.multiple(play, STAGE=self.stage, BUILD=self.root, REVIEW=pins)
+        changes.start()
+        self.addCleanup(changes.stop)
+        mock = patch.object(play.subprocess, "run")
+        self.run_game = mock.start()
+        self.addCleanup(mock.stop)
+
+    def test_offline_default_and_changed_build(self):
+        play.main([])
+        self.assertFalse(self.stage.exists())
+        (self.root / "r1_ce_play.exe").write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "Changed play input"):
+            play.main(["--play"])
+        self.run_game.assert_not_called()
+
+    def test_play_is_private_interactive_and_persistent(self):
+        play.main(["--prepare"])
+        self.run_game.assert_not_called()
+        with patch.dict(os.environ, dict(PS3_GAMEDATA_ROOT="outside", RFOM_BENCH="1",
+                                        PAD_SCRIPT="0:START", PAD_STICK="1", YDKJ_INJECT_PAD="1",
+                                        PS3RECOMP_VULKAN_HEADLESS="1", FREEZE_RELAUNCH="10")):
+            play.main(["--play"])
+        args, options = self.run_game.call_args
+        self.assertEqual(args[0], [self.stage / play.HOST, self.stage / play.ELF])
+        self.assertNotIn("timeout", options)
+        env = options["env"]
+        self.assertEqual(env["PS3RECOMP_VULKAN_HEADLESS"], "0")
+        self.assertEqual(env["RSX_DISPLAY"], "windowed")
+        self.assertEqual((env["RSX_WINDOW"], env["RSX_SCALE"]), ("1920x1080", "1.5"))
+        self.assertEqual((env["RSX_SHADOW_PCF"], env["RSX_SHADOW_SCALE"]), ("1", "0"))
+        self.assertEqual(env["PS3RECOMP_VK_CACHE_DIR"], str(self.stage / "cache"))
+        self.assertEqual(env["RSX_FP_ROUND_HALF"], "1")
+        self.assertEqual((env["PS3_MUTE"], env["PORT_VOLUME"]), ("1", "0"))
+        self.assertEqual(env["PS3_ARGV"], "-nomovies")
+        self.assertEqual(env["PS3_GAMEDATA_ROOT"], str(self.stage / "saves"))
+        self.assertEqual(env["RFOM_SAVE_DIR"], env["PS3_GAMEDATA_ROOT"])
+        for key in ("RFOM_BENCH", "PAD_SCRIPT", "PAD_STICK", "YDKJ_INJECT_PAD", "FREEZE_RELAUNCH"):
+            self.assertNotIn(key, env)
+        self.assertEqual((self.stage / r"logs\play.bin").read_bytes()[16:21], b"\0\0\0\0\x14")
+        save = self.stage / r"saves\slot00"
+        save.write_bytes(b"progress")
+        play.main(["--play", "--soft-shadows"])
+        self.assertEqual(self.run_game.call_args.kwargs["env"]["RSX_SHADOW_PCF"], "3")
+        self.assertEqual(save.read_bytes(), b"progress")
+        play.capture.verify_saves(self.original)
+
+    def test_private_hdd1_follows_staged_profile(self):
+        play.main(["--prepare"])
+        profile = self.stage / r"saves\dev_hdd0\home\00000001\savedata\BCUS98107_PROFILE\PROFILE.SAV"
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        profile.write_bytes(b"local progress")
+        handoff = self.stage / r"hdd1\cache\BCUS98107\PROFILE.SAV"
+        with patch.dict(os.environ, PS3_HDD1_ROOT="outside"):
+            play.main(["--play"])
+        self.assertEqual(self.run_game.call_args.kwargs["env"]["PS3_HDD1_ROOT"], str(self.stage / "hdd1"))
+        self.assertEqual(handoff.read_bytes(), profile.read_bytes())
+        profile.unlink()
+        play.main(["--prepare"])
+        self.assertFalse(handoff.exists())
+
+    def test_display_settings_keep_private_launch_constraints(self):
+        with patch.dict(os.environ, dict(RFOM_HDR="auto", RFOM_HDR_PAPER="250",
+                                        PORT_HDR_PEAK="800", RFOM_HDR_SAT="1.2",
+                                        RFOM_SHADOW_SCALE="8", RFOM_MENU_ASPECT="0",
+                                        RFOM_BENCH="1", RSX_HDR_HUE="0.2")):
+            play.main(["--play", "--window", "3440X1440"])
+        env = self.run_game.call_args.kwargs["env"]
+        self.assertEqual(env["RSX_WINDOW"], "3440x1440")
+        self.assertEqual(env["RSX_SHADOW_SCALE"], env["RSX_SCALE"])
+        self.assertEqual(env["RFOM_MENU_ASPECT"], "0")
+        self.assertEqual((env["RSX_HDR"], env["RSX_HDR_WHITE"], env["RSX_HDR_PEAK"]), ("1", "250", "800"))
+        self.assertNotIn("RSX_HDR_HUE", env)
+        self.assertNotIn("RFOM_BENCH", env)
+
+    def test_timing_overrides_keep_private_cap(self):
+        with patch.dict(os.environ, dict(RFOM_LIMITER_DEADLINE="0", RFOM_WAITFLIP_FREE="1",
+                                        RFOM_AI_RATE30="0", RFOM_FPS="120")):
+            play.main(["--play"])
+        env = self.run_game.call_args.kwargs["env"]
+        self.assertEqual(env["RFOM_LIMITER_DEADLINE"], "0")
+        self.assertEqual(env["RFOM_WAITFLIP_FREE"], "1")
+        self.assertEqual(env["RFOM_AI_RATE30"], "0")
+        self.assertEqual(env["RFOM_FPS"], "60")
+        with patch.dict(os.environ, dict(RFOM_WAITFLIP_FREE="0junk")):
+            self.assertNotIn("RFOM_WAITFLIP_FREE", play.environment())
+
+    def test_texture_packs_use_game_root_not_private_save_stage(self):
+        with patch.dict(os.environ, dict(RSX_HD_UI="on", RSX_TEXTURES_HD="1")):
+            env = play.environment()
+        self.assertEqual(env["RSX_HD_UI"], str(play.capture.VFS.parent / r"mods\hd_ui"))
+        self.assertEqual(env["RSX_TEXTURES_HD"], str(play.capture.VFS.parent / r"textures_hd\world"))
+        with patch.dict(os.environ, dict(RSX_HD_UI="off", RSX_TEXTURES_HD=r"D:\Packs\York")):
+            env = play.environment()
+        self.assertNotIn("RSX_HD_UI", env)
+        self.assertEqual(env["RSX_TEXTURES_HD"], r"D:\Packs\York")
+
+    def test_reject_invalid_window(self):
+        for size in ("319x240", "1920x0", "16385x720", "1280x720junk"):
+            with self.assertRaises(play.argparse.ArgumentTypeError):
+                play.window_size(size)
+
+    def test_reject_shared_save_link(self):
+        play.stage_files(play.inputs())
+        os.link(self.original / "slot00", self.stage / r"saves\alias")
+        with self.assertRaisesRegex(RuntimeError, "Shared file"):
+            play.main(["--play"])
+        self.run_game.assert_not_called()

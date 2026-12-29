@@ -1,0 +1,144 @@
+# The solver guard consumes a per-thread DMA ring. Keep that title diagnostic
+# alongside CE's channel implementation, without changing the shared headers.
+function(r1_ce_channels output)
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/source_hook.cmake")
+    set(spu "${R1_CE_ROOT}/runtime/spu")
+    set(old "${sdk}/runtime/spu/spu_channels.c")
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/ce_spu")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${spu}/spu_channels.c" "${spu}/spu_dma.h" "${old}")
+    file(READ "${spu}/spu_channels.c" channels)
+    file(READ "${spu}/spu_dma.h" dma)
+    # R1 keeps command jobs alive while the PPU has no new work. Zero
+    # disables the halt deadline, not CE's yield/backoff or repeat tracking.
+    r1_hook(dma "s_secs = e ? strtoull(e, 0, 0) : 30u;"
+        "s_secs = e ? strtoull(e, 0, 0) : 0u;")
+    r1_hook(dma "if (now - s_since >= s_secs * 1000u)"
+        "if (s_secs && now - s_since >= s_secs * 1000u)")
+    file(READ "${old}" title)
+    native_ce_slice(title "SPU_THREAD_LOCAL spu_dma_trace_ent g_spu_dma_ring[512];"
+        "SPU_THREAD_LOCAL uint32_t g_spu_job_entry_sp;" trace)
+    native_ce_slice(title "void spu_dbg_dump_all(void (*out)(const char*))"
+        "static mfc_engine* mfc_for(spu_context* ctx)" debug)
+    # The title's on-demand recorder and CE's writer have distinct state layouts.
+    r1_hook(trace "if (ps3_ft_trigger(secs, fp))"
+        "extern int r1_trigger_title_trace(double, const char*);
+              if (r1_trigger_title_trace(secs, fp))")
+    r1_hook(dma "static inline int mfc_do_transfer(spu_context* spu,"
+        "extern SPU_THREAD_LOCAL spu_dma_trace_ent g_spu_dma_ring[512];
+extern SPU_THREAD_LOCAL uint32_t g_spu_dma_ring_n;
+void spu_phys_trace(const spu_context*, uint32_t, uint32_t, uint32_t, uint32_t);
+static inline void r1_record_dma(const spu_context* spu, uint32_t cmd, uint32_t lsa, uint32_t ea, uint32_t size)
+{
+    spu_dma_trace_ent* entry = &g_spu_dma_ring[g_spu_dma_ring_n++ & 511u];
+    *entry = (spu_dma_trace_ent){ cmd, lsa, ea, size };
+    if (ea - 0x400F0000u < 0x00510000u || ea - 0x10320000u < 0x10000u)
+        spu_phys_trace(spu, cmd, lsa, ea, size);
+}
+static inline int mfc_do_transfer(spu_context* spu,")
+    # List elements and ordinary transfers pass through mfc_do_transfer;
+    # the accelerated non-list submit bypasses it, including its slow fallback.
+    r1_hook(dma "const uint32_t op = cmd & ~7u;   /* GET*, PUT* without a class id;"
+        "r1_record_dma(spu, cmd, lsa, (uint32_t)ea, size);
+    const uint32_t op = cmd & ~7u;   /* GET*, PUT* without a class id;")
+    r1_hook(dma "} else if (mfc_move_fast(spu, lsa, ea, size, op == MFC_GET_CMD)) {"
+        "} else if ((r1_record_dma(spu, cmd, lsa, ea, size), mfc_move_fast(spu, lsa, ea, size, op == MFC_GET_CMD))) {")
+    file(CONFIGURE OUTPUT "${out}/r1_dma.h" CONTENT "@dma@" @ONLY)
+    r1_hook(channels "#include \"spu_dma.h\""
+        "#include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ce_spu_hop.h\"
+#include \"r1_dma.h\"")
+    r1_hook(channels "void spu_indirect_branch(spu_context* ctx)\n{"
+        "void (*volatile g_spu_job_begin_hook)(int);
+void spu_indirect_branch(spu_context* ctx)
+{
+    void (*hook)(int) = g_spu_job_begin_hook;
+    if (hook && ctx->policy_mode && (ctx->pc & SPU_LS_MASK) >= 0x4000u &&
+        (ctx->pc & SPU_LS_MASK) < 0x3E000u && (ctx->gpr[0]._u32[0] & SPU_LS_MASK) == 0x2AA0u)
+        hook(ctx->resident_ovl);")
+    set(src "${out}/spu_channels.c")
+    file(CONFIGURE OUTPUT "${src}" CONTENT "@channels@
+SPU_THREAD_LOCAL uint32_t g_spu_grp_entry;
+extern unsigned char g_spu_coh_bitmap[];
+unsigned char* g_spu_coh_bitmap_p = g_spu_coh_bitmap;
+int g_spu_selfloop = 1;
+@debug@
+@trace@
+" @ONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${spu}/spu_raw.c")
+    file(READ "${spu}/spu_raw.c" raw)
+    # The PPU patches the tail before upload. R1 registers the stable
+    # first 8 KiB separately; prefer CE's full and masked matches first.
+    r1_hook(raw "char how[64] = \"\";"
+        "char how[64] = \"\";
+        if (!entry && run_len >= 0x2000u) {
+            const uint64_t head = spu_workload_fingerprint(run, 0x2000u);
+            int id = 0;
+            spu_lifted_entry_fn match = spu_workload_find_img(head, &id);
+            if (match && (id == 300 || id == 301)) {
+                entry = match;
+                image_id = id;
+                masked_fp = 0;
+                snprintf(how, sizeof how, \" (R1 head=0x%016llX)\", (unsigned long long)head);
+            }
+        }")
+    r1_hook(raw "static raw_spu s_spu[SPU_RAW_COUNT];"
+        "static raw_spu s_spu[SPU_RAW_COUNT];
+volatile long g_spu_raw_starts;
+unsigned long spu_raw_host_tid(unsigned n)
+{
+    if (n >= SPU_RAW_COUNT || !s_spu[n].started || !s_spu[n].thread) return 0;
+    return GetThreadId(s_spu[n].thread);
+}")
+    r1_hook(raw "if (!s->thread) RAW_XCHG(&s->started, 0);"
+        "if (!s->thread) RAW_XCHG(&s->started, 0);
+    else InterlockedIncrement(&g_spu_raw_starts);")
+    file(CONFIGURE OUTPUT "${out}/spu_raw.c" CONTENT "@raw@" @ONLY)
+    set(spurs_src "${R1_CE_ROOT}/libs/spurs/cellSpurs.c")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${spurs_src}")
+    file(READ "${spurs_src}" spurs)
+    # Each guest identity has a second host worker for a pinned list blocked
+    # behind a persistent WWS job. CE owns the context per (instance,wid,SPU).
+    r1_hook(spurs "struct SpursPmSlot slots[6];" "struct SpursPmSlot slots[12];")
+    r1_hook(spurs "int image_id, busy;" "int image_id, busy;\n    ULONGLONG busy_since;")
+    r1_hook(spurs "sn < si->nspus && sn < 6u" "sn < 2 * si->nspus && sn < 12u")
+    r1_hook(spurs "sn < si->nspus; sn++" "sn < 2 * si->nspus; sn++")
+    r1_hook(spurs "slot->spu_num = sn;" "slot->spu_num = sn % si->nspus;")
+    r1_hook(spurs "slot->busy = 1;" "slot->busy_since = GetTickCount64();\n                slot->busy = 1;")
+    r1_hook(spurs "if (!vm_read8(ea + wkl_info_off(wid) + 0x18 + sn))"
+        "const u32 identity = slot->spu_num;
+                const u32 priority = vm_read8(ea + wkl_info_off(wid) + 0x18 + identity);
+                if (!priority)")
+    r1_hook(spurs "continue; /* priority zero makes this physical lane ineligible */"
+        "continue;
+                const struct SpursPmSlot* peer = &si->slots[sn < si->nspus ? sn + si->nspus : identity];
+                if (!peer->busy && sn >= si->nspus) continue;
+                if (peer->busy) {
+                    if (peer->wid == wid) continue;
+                    u32 q;
+                    for (q = 0; q < si->nspus; ++q)
+                        if (q != identity && vm_read8(ea + wkl_info_off(wid) + 0x18 + q)) break;
+                    if (q != si->nspus) continue;
+                    const u32 holder = vm_read8(ea + wkl_info_off(peer->wid) + 0x18 + identity);
+                    if ((!holder || priority >= holder) && GetTickCount64() - peer->busy_since < 50) continue;
+                }")
+    file(CONFIGURE OUTPUT "${out}/cellSpurs.c" CONTENT "@spurs@
+unsigned long spurs_lane_host_tid(unsigned lane)
+{
+    for (int i = 0; i < MAX_SPURS_INST; ++i) {
+        struct SpursInst* si = &s_inst[i];
+        if (!si->ea || !si->kernel_live || lane >= 2 * si->nspus || lane >= 12) continue;
+        HANDLE h = si->slots[lane].thread;
+        if (h) return GetThreadId(h);
+    }
+    return 0;
+}
+" @ONLY)
+    # CE SPURS needs host event flags. The R1 PPU thread manager does not
+    # implement CE's optional priority-start handshake (off in private play).
+    set(event_src "${R1_CE_ROOT}/runtime/syscalls/sys_event.c")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${event_src}")
+    file(READ "${event_src}" events)
+    r1_hook(events "ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */" "")
+    file(CONFIGURE OUTPUT "${out}/sys_event.c" CONTENT "@events@" @ONLY)
+    set(${output} "${src};${out}/spu_raw.c;${out}/cellSpurs.c;${out}/sys_event.c" PARENT_SCOPE)
+endfunction()

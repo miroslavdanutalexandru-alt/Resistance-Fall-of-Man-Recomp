@@ -392,6 +392,32 @@ static void test_control3_pitch(void)
     CHECK_EQ(dst[4], 0x22); CHECK_EQ(dst[7], 0x11);
 }
 
+#ifdef R1_CHIMERA
+extern int r1_chimera_morton_tables(u32* tx, u32* ty, u32 w, u32 h, u32 step);
+
+static void test_chimera_tables(void)
+{
+    static u32 tx[4096], ty[4096];
+    for (u32 step = 1; step <= 4; step *= 4) {
+        for (u32 w = step; w <= 4096; w *= 2) {
+            for (u32 h = step; h <= 4096; h *= 2) {
+                const u32 lw = rsx_log2_ceil(w), lh = rsx_log2_ceil(h);
+                CHECK(r1_chimera_morton_tables(tx, ty, w, h, step));
+                for (u32 x = 0; x < w; x += step)
+                    CHECK_EQ(tx[x / step], rsx_swizzle_offset(x, 0, lw, lh));
+                for (u32 y = 0; y < h; y += step)
+                    CHECK_EQ(ty[y / step], rsx_swizzle_offset(0, y, lw, lh));
+            }
+        }
+    }
+    tx[0] = ty[0] = 99;
+    CHECK(!r1_chimera_morton_tables(tx, ty, 12, 8, 4));
+    CHECK(!r1_chimera_morton_tables(tx, ty, 2, 8, 4));
+    CHECK_EQ(tx[0], 99);
+    CHECK_EQ(ty[0], 99);
+}
+#endif
+
 static void test_swizzle_offset(void)
 {
     /* 4x4 Morton order: x and y bits interleave, x first. */
@@ -872,6 +898,9 @@ int main(void)
     test_hilo();
     test_control3_pitch();
     test_swizzle_offset();
+#ifdef R1_CHIMERA
+    test_chimera_tables();
+#endif
     test_log2_ceil();
     test_decode_argb_linear();
     test_decode_swizzled();

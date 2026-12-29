@@ -51,8 +51,23 @@ typedef struct {
 
 typedef struct { struct rsx_mtr_rp* r; unsigned run, list, rs, ob, oe; UINT sref0; rp_om x0; } rp_job;
 
+typedef struct {
+    rsx_mtr_rp_base base;
+    rp_shadow initial;
+    const rp_op *begin, *end;
+    ID3D12GraphicsCommandList* list;
+    ID3D12CommandAllocator* allocator;
+} rp_packet;
+
+typedef struct {
+    int stream;
+    rp_shadow checkpoint[RP_OPS / RP_CHUNK + 1]; /* producer scratch, reused each run */
+    rp_packet sealed[RP_MAXL];                   /* retained through submit and retries */
+} rp_batches;
+
 struct rsx_mtr_rp {
     ID3D12Device* dev;
+    rp_batches* batches;
     rp_op* ops; unsigned nops;
     rsx_mtr_rp_base* runs; unsigned nruns;
     unsigned* dend; unsigned ndraw;   /* op index just past each draw this frame */
@@ -166,9 +181,16 @@ static HRESULT list_close(struct rsx_mtr_rp* r, unsigned k, int fk)
 /* one chunk into its own list; 1 = recorded and closed */
 static int record_chunk(struct rsx_mtr_rp* r, const rp_job* j, int fk_reset, int fk_close)
 {
+    if (r->batches) {
+        const rp_packet* p = &r->batches->sealed[j->list];
+        ID3D12GraphicsCommandList* cl = p->list;
+        if (FAILED(cl->lpVtbl->Reset(cl, p->allocator, NULL)) || fault(r, fk_reset)) return 0;
+        emit_state(cl, &p->base, &p->initial);
+        for (const rp_op* op = p->begin; op != p->end; ++op) emit(cl, op);
+        return !fault(r, fk_close) && SUCCEEDED(cl->lpVtbl->Close(cl));
+    }
     ID3D12GraphicsCommandList* cl = r->lists[j->list];
     if (FAILED(list_reset(r, j->list, fk_reset))) return 0;
-    /* the chunk starts from the state of everything before it in the run */
     rp_shadow s; memset(&s, 0, sizeof s); s.sref = j->sref0; s.x = j->x0;
     for (unsigned i = j->rs; i < j->ob; i++) shadow_apply(&s, &r->ops[i]);
     emit_state(cl, &r->runs[j->run], &s);
@@ -206,6 +228,12 @@ rsx_mtr_rp* rsx_mtr_rp_create(ID3D12Device* dev)
     if (!r->ops || !r->runs || !r->dend || !rsx_mtr_queue_init(&r->q, chunk_job, r, sizeof(rp_job), RP_MAXL)) {
         free(r->ops); free(r->runs); free(r->dend); free(r); return NULL;
     }
+    if (port_native_parse_bool(getenv("R1_CHIMERA_BATCHES"), 0)) {
+        r->batches = (rp_batches*)malloc(sizeof *r->batches);
+        if (r->batches) r->batches->stream = port_native_parse_bool(getenv("R1_CHIMERA_STREAM"), 0);
+        fprintf(stderr, "[R1-Chimera] replay packets: %s\n",
+                r->batches ? "enabled" : "allocation failed; using prefix replay");
+    }
     dev->lpVtbl->AddRef(dev);
     return r;
 }
@@ -228,6 +256,7 @@ void rsx_mtr_rp_destroy(rsx_mtr_rp* r)
         for (int i = 0; i < RP_MAXL; i++) if (r->alloc[s][i]) r->alloc[s][i]->lpVtbl->Release(r->alloc[s][i]);
     rsx_mtr_queue_free(&r->q);
     r->dev->lpVtbl->Release(r->dev);
+    free(r->batches);
     free(r->ops); free(r->runs); free(r->dend); free(r);
 }
 
@@ -256,6 +285,7 @@ void rsx_mtr_rp_defer(rsx_mtr_rp* r, const rsx_mtr_rp_base* base)
     r->run_start = r->nops; r->run_draws = 0; r->run_sref = r->sref; r->run_d0 = r->ndraw;
     memset(&r->run_sh, 0, sizeof r->run_sh); r->run_sh.sref = r->sref;
     r->run_x = r->x; r->run_sh.x = r->x;
+    if (r->batches) r->batches->checkpoint[0] = r->run_sh;
     r->deferring = 1;
     r->st.runs++;
 }
@@ -310,15 +340,32 @@ ID3D12GraphicsCommandList* rsx_mtr_rp_flush(rsx_mtr_rp* r, unsigned min_split)
     close_cur(r);
     r->cur_own_open = 0;
     if (!r->q_open) { rsx_mtr_begin(&r->q); r->q_open = 1; }
-    unsigned cb = ob;
+    unsigned cb = ob, first_draw = 0;
     for (unsigned c = 0; c < n; c++) {
-        const unsigned ce = c + 1 == n ? oe : r->dend[r->run_d0 + (unsigned)((unsigned long long)nd * (c + 1) / n) - 1];
+        const unsigned next_draw = (unsigned)((unsigned long long)nd * (c + 1) / n);
+        const unsigned ce = c + 1 == n ? oe : r->dend[r->run_d0 + next_draw - 1];
+        if (r->batches) {
+            /* Keep the original balanced cuts. Seal before push (which can run inline).
+             * Only the tail after the nearest checkpoint needs reconstruction. */
+            const unsigned block = first_draw / RP_CHUNK;
+            const unsigned start = block ? r->dend[r->run_d0 + block * RP_CHUNK - 1] : ob;
+            rp_packet* p = &r->batches->sealed[r->nl];
+            p->base = r->runs[r->run];
+            p->initial = r->batches->checkpoint[block];
+            for (unsigned i = start; i < cb; ++i) shadow_apply(&p->initial, &r->ops[i]);
+            p->begin = r->ops + cb;
+            p->end = r->ops + ce;
+            p->list = r->lists[r->nl];
+            p->allocator = r->alloc[r->slot][r->nl];
+            r->st.sealed_chunks++;
+        }
         rp_job j; j.r = r; j.run = r->run; j.list = r->nl; j.rs = ob; j.ob = cb; j.oe = ce; j.sref0 = r->run_sref; j.x0 = r->run_x;
         r->jobs[r->nl] = j; r->is_chunk[r->nl] = 1; r->lok[r->nl] = 0;
         r->seqk[r->nseq] = (int)r->nl;
         r->seq[r->nseq++] = (ID3D12CommandList*)r->lists[r->nl];
         r->nl++;
         rsx_mtr_push(&r->q, &j);
+        first_draw = next_draw;
         cb = ce;
     }
     const unsigned c = n;
@@ -333,6 +380,21 @@ ID3D12GraphicsCommandList* rsx_mtr_rp_flush(rsx_mtr_rp* r, unsigned min_split)
     r->cur = cl; r->cur_k = (int)ck; r->cur_own_open = 1;
     r->st.runs_split++; r->st.draws_split += nd; r->st.chunks += c; r->st.lists += c + 1;
     return cl;
+}
+
+ID3D12GraphicsCommandList* rsx_mtr_rp_handoff(rsx_mtr_rp* r, unsigned min_split)
+{
+    if (!r->deferring || !r->batches || !r->batches->stream || !min_split ||
+        r->run_draws < min_split || r->run_draws < 3 * RP_CHUNK)
+        return r->cur;
+    const unsigned before = r->nl;
+    ID3D12GraphicsCommandList* next = rsx_mtr_rp_flush(r, min_split);
+    if (r->nl == before) return next;
+    r->st.early_draws += r->run_draws;
+    if (++r->st.early_runs == 1)
+        fprintf(stderr, "[R1-Chimera] early handoff: %u draws, %u worker packets\n",
+                r->run_draws, r->nl - before - 1);
+    return next;
 }
 
 unsigned rsx_mtr_rp_submit(rsx_mtr_rp* r, ID3D12CommandQueue* q, unsigned min_split)
@@ -387,6 +449,14 @@ unsigned rsx_mtr_rp_submit(rsx_mtr_rp* r, ID3D12CommandQueue* q, unsigned min_sp
     QueryPerformanceCounter(&t1);
     q->lpVtbl->ExecuteCommandLists(q, r->nseq, r->seq);
     QueryPerformanceCounter(&t2);
+    if (r->batches && r->st.chunks_by_workers) {
+        static int reported;
+        if (!reported) {
+            fprintf(stderr, "[R1-Chimera] replay submitted: cumulative sealed=%llu worker=%llu\n",
+                    r->st.sealed_chunks, r->st.chunks_by_workers);
+            reported = 1;
+        }
+    }
     r->st.wait_us += (double)(t1.QuadPart - t0.QuadPart) * 1e6 / (double)f.QuadPart;
     r->st.exec_us += (double)(t2.QuadPart - t1.QuadPart) * 1e6 / (double)f.QuadPart;
     const unsigned n = r->nseq;
@@ -411,7 +481,12 @@ static void put(struct rsx_mtr_rp* r, const rp_op* o)
     if (r->deferring) {
         if (r->nops < RP_OPS && o->p < RP_MAXP) {
             r->ops[r->nops++] = *o;
-            if (o->k == OP_DRAW || o->k == OP_DRAWIDX) { r->dend[r->ndraw++] = r->nops; r->run_draws++; }
+            if (o->k == OP_DRAW || o->k == OP_DRAWIDX) {
+                r->dend[r->ndraw++] = r->nops;
+                r->run_draws++;
+                if (r->batches && r->run_draws % RP_CHUNK == 0)
+                    r->batches->checkpoint[r->run_draws / RP_CHUNK] = r->run_sh;
+            }
             else shadow_apply(&r->run_sh, o);
             return;
         }

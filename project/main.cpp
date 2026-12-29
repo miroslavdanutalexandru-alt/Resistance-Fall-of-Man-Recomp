@@ -132,16 +132,45 @@ unsigned cellGcm_flip_request_count(void);
  * path anywhere else -- the same selection runtime/host/host_posix.c and the
  * toolkit's boot harness make. All three expose the same three entry points,
  * so the frame clock below is backend-agnostic. */
+#ifdef R1_CE_SPU
+extern "C" int g_spu_selfloop;
+#else
 extern "C" int  spu_sched_effective(void);   /* spu_channels.c: PORT_SPU_SCHED, [native] line */
+#endif
 #if defined(_WIN32)
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_dpi_init(void);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
+#ifdef R1_NATIVE_CE_HOST
+extern "C" int rsx_vulkan_engine_init(uint32_t, uint32_t, const char*);
+extern "C" int rsx_vulkan_engine_active(void);
+extern "C" int rsx_vulkan_engine_pump_messages(void);
+extern "C" uint32_t cellGcmGetCurrentDisplayBufferId(void);
+extern "C" void rsx_draw_engine_present_buffer(uint32_t);
+#ifdef R1_CE_USER_PLAY
+#include "tests/native_ce/play_guard.h"
+extern "C" void r1_install_input(void);
+extern "C" void r1_install_aspect(void);
+extern "C" void r1_install_providers(void);
+extern "C" void r1_ce_play_tick(void);
+#else
+extern "C" int r1_ce_headless_tick(void);
+#endif
+extern "C" void (*volatile g_rsx_sample_hook)(int);
+#  define rsx_backend_init    rsx_vulkan_engine_init
+#  define rsx_backend_pump    rsx_vulkan_engine_pump_messages
+#  define RSX_BACKEND_NAME    "Vulkan"
+static void rsx_backend_present(void)
+{
+    rsx_draw_engine_present_buffer(cellGcmGetCurrentDisplayBufferId());
+}
+#else
 #  define rsx_backend_init    rsx_d3d12_backend_init
 #  define rsx_backend_present rsx_d3d12_backend_present
 #  define rsx_backend_pump    rsx_d3d12_backend_pump_messages
 #  define RSX_BACKEND_NAME    "D3D12"
+#endif
 #elif defined(__APPLE__)
 extern "C" int  rsx_metal_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_metal_backend_present(void);
@@ -196,6 +225,9 @@ extern "C" unsigned ppu_boot_frames_presented(void)
 
 static void present_guest_frame(void)
 {
+#ifdef R1_NATIVE_CE_HOST
+    if (auto sample = g_rsx_sample_hook) sample(2);
+#endif
     rsx_backend_present();
     /* This thread increments and guest threads read, so interlocked rather
      * than a volatile ++, which on arm64 is neither atomic nor a fence. */
@@ -221,14 +253,51 @@ static long long fc_us(void)
     return (long long)((double)c.QuadPart * 1e6 / (double)f.QuadPart);
 }
 
+#ifdef R1_NATIVE_CE_HOST
+// CE drains and submits synchronously here, without R1's two worker threads.
+static volatile LONG ce_clock_tid;
+extern "C" unsigned long rsx_render_host_tid(void) { return (DWORD)ce_clock_tid; }
+extern "C" unsigned long rsx_fifo_host_tid(void) { return (DWORD)ce_clock_tid; }
+extern "C" {
+volatile long rsx_focus_paused;
+volatile float g_rsx_aspect_mul = 1.0f;
+volatile unsigned long long g_rsx_aspect_ms;
+volatile float g_rfom_cam_near, g_rfom_cam_far, g_rfom_cam_vfov;
+volatile long g_rfom_split;
+void (*volatile g_rsx_sample_hook)(int);
+}
+#endif
+
 static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* title = getenv("PS3_TITLE");
     if (!title || !*title) title = "ps3recomp";
 
+#ifdef R1_CE_USER_PLAY
+    if (_putenv_s("PS3RECOMP_VULKAN_HEADLESS", "0") || _putenv_s("RSX_BACKEND", "vulkan") ||
+        _putenv_s("RSX_DISPLAY", "windowed")) ExitProcess(87);
+#elif defined(R1_NATIVE_CE_HOST)
+    if (_putenv_s("PS3RECOMP_VULKAN_HEADLESS", "1") || _putenv_s("RSX_BACKEND", "vulkan"))
+        ExitProcess(87);
+#endif
     int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
+#ifdef R1_NATIVE_CE_HOST
+    if (!rsx_ok || !rsx_vulkan_engine_active()) {
+        fprintf(stderr, "[rsx] native CE engine failed; no fallback\n");
+        ExitProcess(87);
+    }
+    InterlockedExchange(&ce_clock_tid, GetCurrentThreadId());
+#endif
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
+#ifdef R1_CE_USER_PLAY
+            "OK -- native CE window");
+    ULONGLONG next_host_tick = 0;
+#elif defined(R1_NATIVE_CE_HOST)
+            "OK -- native CE headless");
+    ULONGLONG next_host_tick = 0;
+#else
             rsx_ok ? "OK -- window open" : "FAILED");
+#endif
 
     unsigned  last_flip = 0;
     long long next_tick = fc_us();
@@ -236,13 +305,28 @@ static DWORD WINAPI frame_clock(LPVOID)
     if (vb_us < 0) { const char* e = getenv("RSX_VBLANK_US"); vb_us = e ? atoll(e) : 16683; if (vb_us < 1000) vb_us = 16683; }
 
     for (;;) {
+#ifdef R1_NATIVE_CE_HOST
+        if (GetTickCount64() >= next_host_tick) {
+            next_host_tick = GetTickCount64() + 30;
+#ifdef R1_CE_USER_PLAY
+            r1_ce_play_tick();
+#else
+            if (r1_ce_headless_tick()) ExitProcess(0);
+#endif
+        }
+#endif
         /* v200: window in the background (RSX_FOCUS_PAUSE) or the quit prompt
          * is up: stop ticking vblank and draining the FIFO. The guest waits on
          * the RSX like it would on a stalled GPU; keep pumping messages so the
          * window still reacts. Game time is clamped per frame on resume. */
         if (rsx_ok && rsx_focus_paused) {
             Sleep(20);
-            if (rsx_backend_pump() != 0) rsx_ok = 0;
+            if (rsx_backend_pump() != 0) {
+#ifdef R1_CE_USER_PLAY
+                ExitProcess(0);
+#endif
+                rsx_ok = 0;
+            }
             next_tick = fc_us();
             continue;
         }
@@ -421,9 +505,15 @@ static DWORD WINAPI frame_clock(LPVOID)
                 present_guest_frame();
                 last_flip = cellGcm_flip_request_count();
             }
+#ifdef R1_NATIVE_CE_HOST
+            if (auto sample = g_rsx_sample_hook) sample(1);
+#endif
             cellGcm_rsx_process_fifo();
 
             if (rsx_backend_pump() != 0) {
+#ifdef R1_CE_USER_PLAY
+                ExitProcess(0);
+#endif
                 rsx_ok = 0;              /* window closed */
                 continue;
             }
@@ -679,6 +769,35 @@ extern "C" void cellGame_init_from_paramsfo(const char* sfo_path);
 
 int main(int argc, char** argv)
 {
+#ifdef R1_CE_SPU
+    const char* selfloop = getenv("SPU_SELFLOOP");
+    g_spu_selfloop = !(selfloop && selfloop[0] == '0');
+#endif
+#ifdef R1_CE_USER_PLAY
+    if (!r1_ce_play_ready()) {
+        fprintf(stderr, "[native-ce] use the private play launcher\n");
+        return 88;
+    }
+    r1_install_input();
+    r1_install_aspect();
+    r1_install_providers();
+#elif defined(R1_NATIVE_CE_HOST)
+    // Check the game itself, not just the desktop of the PowerShell harness.
+    char desktop[128] = {};
+    DWORD needed = 0;
+    const char* expected = getenv("R1_CE_DESKTOP");
+    if (!expected || strncmp(expected, "R1CE_", 5) || strlen(expected) != 37 ||
+        !GetUserObjectInformationA(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME,
+                                   desktop, sizeof desktop, &needed) || strcmp(expected, desktop) ||
+        !getenv("PS3_MUTE")) {
+        fprintf(stderr, "[native-ce] desktop or mute guard failed\n");
+        return 88;
+    }
+    fprintf(stderr, "[native-ce] isolated desktop verified, PS3_MUTE set\n");
+#ifdef R1_CE_CONTROL_IMAGES
+    if (_putenv_s("PS3RECOMP_FRAME_GRAB", "logs\\control")) return 89;
+#endif
+#endif
     if (argc < 2) {
         printf("usage: %s <PPU ELF> [--psnr host[:port]] [--username NAME]\n", argv[0]);
         return 2;
@@ -688,7 +807,9 @@ int main(int argc, char** argv)
 #pragma comment(lib, "winmm.lib")
     /* Real pixels under Windows display scaling (issue #25), before any window
      * or DPI-dependent call; RSX_DPI_AWARE=0 skips it. */
+#ifndef R1_NATIVE_CE_HOST
     rsx_d3d12_dpi_init();
+#endif
     /* 1 ms timer resolution. The default granularity is about 15.6 ms, which
      * inflates every shorter wait the title makes and throttles the whole
      * thing. POSIX timers are already fine-grained. */
@@ -754,7 +875,9 @@ int main(int argc, char** argv)
                         { "pcore-pin", pcore_sw, pcore_on },
                         { "mt-record", "RSX_MT_RECORD", 1 },   /* rsx_mt_record.c (render-thread offload) */
                         { "mt-replay", "RSX_MT_REPLAY", RSX_MTR_REPLAY_DEFAULT },   /* rsx_mt_replay.c (draw runs on the pool) */
+#ifndef R1_CE_SPU
                         { "spu-sched", "PORT_SPU_SCHED", spu_sched_effective() },   /* spu_channels.c */
+#endif
         };
         enum { k_n = (int)(sizeof k_native / sizeof k_native[0]), k_hdui = 4, k_mtrec = 6, k_mtrep = 7 };
         int st[k_n];

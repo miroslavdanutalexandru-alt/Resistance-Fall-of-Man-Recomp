@@ -114,8 +114,10 @@ static void hle_game_process_exitspawn(ppu_context* ctx)
         fprintf(stderr, "[exitspawn] no executable for \"%s\" -- exiting\n", path.c_str());
         rsx_featcov_dump("exit");   /* [featcov] ExitProcess skips atexit */
         port_ft_exit();
+#ifndef R1_NATIVE_CE_HOST
         rsx_shader_record_flush();
         rsx_pso_cache_save();
+#endif
         fflush(stderr); ExitProcess(0);
     }
     {   /* both programs in one folder (a side-by-side test build such as build_feat\): use the sibling */
@@ -160,8 +162,10 @@ static void hle_game_process_exitspawn(ppu_context* ctx)
       } }
     /* this program's pipeline library (RSX_PSO_LIBRARY, rsx_pso_cache.c), before the child starts: the same
      * program spawned again would open the file and the rename over it would fail */
+#ifndef R1_NATIVE_CE_HOST
     rsx_shader_record_flush();
     rsx_pso_cache_save();
+#endif
     std::string cmd = "\"" + target_exe + "\" \"" + target_elf + "\"";
     STARTUPINFOA si; PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof si); si.cb = sizeof si;
@@ -593,7 +597,11 @@ extern "C" unsigned rfom_reflex_limit_us(void);   /* rfom_reflex.cpp: Reflex's f
 static thread_local int t_rf_dl_scaled;
 static double rfom_dl_scale(double v)
 {
+#ifdef R1_NATIVE_CE_HOST
+    const int use = rfom_dl_use(rfom_dl_on(), s_rf_pace, 0);
+#else
     const int use = rfom_dl_use(rfom_dl_on(), s_rf_pace, rfom_reflex_limit_us());
+#endif
     if (use) t_rf_dl_scaled = 1;
     return rfom_dl_min_step(v, use);
 }
@@ -705,7 +713,11 @@ extern "C" void rfom_mw_win_take(char* buf, int cap, int k, double frames);
 extern "C" void rfom_mw_win_frame(int counted);
 extern "C" int ppu_fs_take_slow_read(char* buf, int cap, double min_ms);  /* ppu_fs.cpp */
 extern "C" volatile long g_spu_raw_starts;            /* spu_raw.c */
+#ifdef R1_NATIVE_CE_HOST
+static constexpr long g_rsx_blit_slow = 0; // No legacy blit worker.
+#else
 extern "C" volatile long g_rsx_blit_slow;             /* rsx_d3d12_backend.c */
+#endif
 extern "C" volatile int g_ps3_host_paused;            /* sys_ppu_thread.c */
 extern "C" volatile long g_ps3_host_pause_gen;
 static int s_ct_on = -1;   /* RFOM_GPU_TIMING [cputime] owns rfom_mw_take when on */
@@ -833,11 +845,15 @@ static void hitch_frame(double t_end, double wait_ms)
 extern "C" int rfom_frame_wait(uint64_t target, uint32_t last_ea)
 {
     const double hw0 = hitch_on() ? hitch_now_ms() : 0.0;
+#ifndef R1_NATIVE_CE_HOST
     rfom_reflex_sim_end();
+#endif
     const int r = rfom_frame_wait_impl(target, last_ea);
     port_hitchcatch_frame(-1, 0);   /* frame numbers / pauses: hitchcatch counts and watches g_ps3_host_paused */
     port_ppu_sample_frame();        /* PORT_PPU_SAMPLE=1: samples this (the main PPU) thread */
+#ifndef R1_NATIVE_CE_HOST
     rfom_reflex_sim_start();
+#endif
     if (hw0 > 0.0) { const double t = hitch_now_ms(); hitch_frame(t, t - hw0); }
     return r;
 }
@@ -891,7 +907,11 @@ static int rfom_frame_wait_impl(uint64_t target, uint32_t last_ea)
     /* Reflex paces the frame cap itself (DLSS Frame Generation, RFOM_REFLEX_LIMIT): a wait for the cap
      * (not a longer one: scripted 30 fps, menus) ends 5% early so the Reflex sleep right after it sets the
      * pace instead of the two limiters fighting. Without the phase lock (the limit is off with it). */
+#ifdef R1_NATIVE_CE_HOST
+    const unsigned rlu = 0;
+#else
     const unsigned rlu = rfom_reflex_limit_us();
+#endif
     const double rlt = (double)rlu * 79.8;
     if (rlu && (double)target < rlt * 1.02) { grid = 0; if ((double)target > rlt * 0.95) target = (uint64_t)(rlt * 0.95); }
     else if (s_rf_pace > 0.0) {   /* fixed-refresh pacing's phase lock (rsx_d3d12_backend.c): presents mid-refresh */
@@ -1041,6 +1061,9 @@ static double rfom_gun_fov_adjust(double f)
 static thread_local double tl_hp = 1.0;
 static thread_local int tl_hp_lod = 0;
 static thread_local double tl_hp_aspect = 0.0;   /* the 16:9 aspect a Hor+ camera stood for (LOD fix) */
+#ifdef R1_CE_USER_PLAY
+extern "C" float rsx_present_window_aspect(void);
+#endif
 static double rfom_target_aspect(void)
 {
     static int mode = -1;          /* 0 off, 1 auto, 2 fixed */
@@ -1061,6 +1084,10 @@ static double rfom_target_aspect(void)
     }
     if (mode == 0) return 0.0;
     if (mode == 2) return fixed;
+#ifdef R1_CE_USER_PLAY
+    const double window = rsx_present_window_aspect();
+    if (window > 0.0) return window < 1.2 ? 1.2 : window > 4.0 ? 4.0 : window;
+#endif
     const ULONGLONG now = GetTickCount64();
     if (now - at > 500) {
         at = now;
@@ -2660,9 +2687,15 @@ extern "C" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32
 }
 
 extern "C" volatile unsigned long long g_port_play_ms;   /* cellPad.c: PAD_ADAPTIVE_TRIGGERS */
+#ifdef R1_CE_CONTROL_IMAGES
+#include "tests/native_ce/control_images.inc"
+#endif
 extern "C" void rfom_mouselook_pre(uint32_t player)
 {
     g_port_play_ms = GetTickCount64();
+#ifdef R1_CE_CONTROL_IMAGES
+    r1_control_image(player, g_port_play_ms, s_rf_upd_ms);
+#endif
     cath_note_player(player);   /* #47 RFOM_CATHEDRAL_ASSIST */
     fall_watch(player);   /* v168 */
     rfom_cheats_player(player);   /* local hero for the cheats; God mode top-up */
@@ -3325,7 +3358,9 @@ extern "C" void rfom_reflex_input(void);   /* rfom_reflex.cpp */
 static volatile int s_prompts_live = 0;
 static void rfom_pad_tick(void)
 {
+#ifndef R1_NATIVE_CE_HOST
     rfom_reflex_input();
+#endif
     if (s_prompts_live) rfom_prompts_tick();
 }
 extern "C" void rfom_pad_tick_install(void) { g_rfom_prompt_tick = rfom_pad_tick; }

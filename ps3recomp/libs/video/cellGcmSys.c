@@ -17,6 +17,19 @@
 #include "../../runtime/spu/spu_coherency.h" /* the blit row copy's reservation bookkeeping */
 #include "../../runtime/spu/spu_put_order.h" /* GCM_PUT_ORDER: g_gcm_ea_io_tab */
 #include "rsx_commands.h"                    /* rsx_state, rsx_process_command_buffer */
+#include "r1_ce_mapping.h"
+#ifdef R1_FIFO_OBSERVER
+#include "r1_fifo_observer.h"
+#endif
+#include "gcm_row_copy.h"
+#ifdef R1_FIFO_ATTRIBUTION
+#include "r1_ownership.h"
+__declspec(thread) r1_producer_counts r1_producer;
+__declspec(thread) R1Continuations r1_cont;
+#define R1_PACKET(path) do { r1_producer.fifo++; r1_producer.words += count; r1_producer.path++; } while (0)
+#else
+#define R1_PACKET(path) ((void)0)
+#endif
 #include "rsx_featcov.h"                     /* RSX feature coverage tracer */
 #include "../../include/ps3emu/guest_call.h" /* g_ps3_guest_caller for direct handler dispatch */
 #include "../../include/ps3emu/ps3_ftrace.h"  /* PS3_FTRACE timeline */
@@ -487,6 +500,7 @@ s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
         return CELL_GCM_ERROR_FAILURE;
     }
 
+    r1_ce_mapping_begin();
     memset(s_display_buffers, 0, sizeof(s_display_buffers));
     memset(s_display_buffer_set, 0, sizeof(s_display_buffer_set));
     memset(&s_config, 0, sizeof(s_config));
@@ -567,6 +581,7 @@ s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
     g_gcm_ea_io_tab = s_io_address_table;
 
     s_gcm_initialized = 1;
+    r1_ce_mapping_end();
     return CELL_OK;
 }
 
@@ -1117,25 +1132,6 @@ static void nv3089_engine_wrote(u32 dst_pitch, u32 x0, u32 y0, u32 x1, u32 y1)
     const u32 loc = (s_gcm2d.dst_dma != 0xFEED0001u) ? RSX_LOCATION_LOCAL : RSX_LOCATION_MAIN;
     rsx_draw_engine_guest_wrote(loc, s_gcm2d.dst_offset + y0 * dst_pitch + x0 * 4u, dst_pitch,
                                 x1 - x0, y1 - y0);
-}
-
-/* A guest-memory row copy with the same reservation bookkeeping a coherent
- * PPU store does (ppu_loader.cpp VM_WRITE_COH), once per row instead of per
- * pixel: an SPU holding a reservation on a 128-byte line the row overwrites
- * loses it and gets its lost-reservation event. The two byte swaps a
- * vm_read32/vm_write32 pair does cancel, so the bytes move verbatim. */
-static void gcm_row_copy(u32 d, u32 s, u32 n)
-{
-    extern u8* vm_base;
-    const u32 l0 = d & ~127u, l1 = (d + n - 1) & ~127u;
-    int reserved = 0;
-    for (u32 a = l0; a <= l1 && !reserved; a += 128) reserved = spu_coh_is_reserved(a);
-    if (!reserved) { memmove(vm_base + d, vm_base + s, n); return; }
-    spu_lockline_lock();
-    memmove(vm_base + d, vm_base + s, n);
-    for (u32 a = l0; a <= l1; a += 128)
-        if (spu_coh_is_reserved(a)) spu_coh_notify_write(a);
-    spu_lockline_unlock();
 }
 
 volatile int g_rfom_trace_left = 0;
@@ -1813,6 +1809,18 @@ static void gcm_ref_publish_one(void)
 static SRWLOCK s_gcm_fifo_lock = SRWLOCK_INIT;
 static void gcm_rsx_process_fifo_unlocked(void);
 
+#ifdef R1_FIFO_OBSERVER
+static r1_fifo_trace s_r1_trace;
+
+int r1_fifo_try_snapshot(r1_fifo_trace* out)
+{
+    if (!out || !TryAcquireSRWLockShared(&s_gcm_fifo_lock)) return 0;
+    *out = s_r1_trace;
+    ReleaseSRWLockShared(&s_gcm_fifo_lock);
+    return out->sequence != 0;
+}
+#endif
+
 /* Kick event: a game thread whose fence wait finds the queue DRY signals the
  * present thread to run the FIFO walker NOW instead of on its next 16 ms
  * tick. A movie frame issues ~46 one-ahead cellGcmFinish waits; paying a
@@ -2237,6 +2245,10 @@ static void gcm_rsx_process_fifo_unlocked(void)
       } }
 
     int budget = 0x100000;                    /* words per tick cap */
+#ifdef R1_FIFO_OBSERVER
+    const int observing = s_fifo_getoff != put;
+    if (observing) r1_fifo_begin(&s_r1_trace, s_fifo_getoff, put);
+#endif
     /* GCM_DRAINDBG also reports WHY each pass stopped. A drain that ends far
      * short of `put` every tick is the signature of a FIFO that can never
      * catch up, and the reason is the whole diagnosis. */
@@ -2278,6 +2290,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
         s_tr_off[s_tr_i % GCM_TRACE_N] = s_fifo_getoff;
         s_tr_w[s_tr_i % GCM_TRACE_N] = w;
         s_tr_i++;
+#ifdef R1_FIFO_OBSERVER
+        const uint64_t observed_sequence = s_r1_trace.sequence;
+        const uint32_t observed_ordinal = s_r1_trace.count;
+        r1_fifo_note(&s_r1_trace, s_fifo_getoff, w);
+#endif
         if (w && ((w & 0xE0000003u) == 0x20000000u || (w & 3u) == 1u || (w & 3u) == 2u)) {
             s_cf_off[s_cf_i % 8] = s_fifo_getoff; s_cf_w[s_cf_i % 8] = w; s_cf_i++; }
         /* GCM_WORD_STATS=<secs>: NOP words vs headers vs jumps/calls/returns
@@ -2434,6 +2451,10 @@ static void gcm_rsx_process_fifo_unlocked(void)
             u32 count  = (w >> 18) & 0x7FF;
             u32 method = w & 0x1FFCu;
             u32 subch  = (w >> 13) & 7;
+#ifdef R1_FIFO_ATTRIBUTION
+            /* A revisited GET address is a new execution, not the previous packet. */
+            const uint64_t packet_id = r1_cont.enabled ? ++r1_cont.serial : 0;
+#endif
             /* TCONST_FIFO=1: how the title actually streams vertex constants.
              * NV4097_SET_TRANSFORM_CONSTANT is a 32-register window; if a block
              * arrives NON-INCREMENTING then every dword carries the same method
@@ -2469,7 +2490,12 @@ static void gcm_rsx_process_fifo_unlocked(void)
                 int sem_blocked = 0;
                 for (u32 i = 0; i < count; i++) {
                     u32 dea = gcm_io2ea(s_fifo_getoff + 4 + i * 4);
-                    if (!dea) break;
+                    if (!dea) {
+#ifdef R1_FIFO_OBSERVER
+                        s_r1_trace.gap = 1;
+#endif
+                        break;
+                    }
                     u32 m = (type == 0) ? method + i * 4 : method;
                     u32 v = vm_read32(dea);
                     rsx_featcov_method(RSX_FC_PORT_R1, m, v);
@@ -2563,7 +2589,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
              * transform-program runs go in one call each. GCM_FIFO_QUICK=0
              * turns it off (GCM_TCONST_SLOW=1 still disables just the
              * constant runs). */
-            { static int fast = -1, quick = -1, s1q = -1;
+            { static int fast = -1, quick = -1, s1q = -1, packets = 0, runs = 0;
+#ifdef R1_CHIMERA
+              static int index_packets;
+#endif
+              static _Thread_local rsx_packet_cache packet_cache;
               if (fast < 0) {
                   fast = !getenv("TCONST_FIFO") && !getenv("GCM_SUBCH7") &&
                          !getenv("GCM_OBJDBG") && !getenv("GCM_SUBCH_GATE") && !getenv("GCM_VAL_WATCH") &&
@@ -2572,6 +2602,15 @@ static void gcm_rsx_process_fifo_unlocked(void)
                          !getenv("METHOD_SEEN") && !getenv("RSX_TRACE");
                   const char* q = getenv("GCM_FIFO_QUICK");
                   quick = fast && !(q && atoi(q) == 0);
+                  const char* p = getenv("R1_CHIMERA_FIFO");
+                  const int mode = p ? atoi(p) : 0;
+                  packets = quick && (mode == 1 || mode == 2) && !ps3_diag_enabled() ? mode : 0;
+                  const char* run = getenv("R1_CHIMERA_QUICK_RUNS");
+                  runs = quick && run && atoi(run) == 1 && !ps3_diag_enabled();
+#ifdef R1_CHIMERA
+                  const char* ni = getenv("R1_CHIMERA_INDEX_PACKETS");
+                  index_packets = quick && ni && atoi(ni) == 1 && !ps3_diag_enabled();
+#endif
                   const char* e = getenv("GCM_SUBCH1_2D");
                   s1q = !(e && atoi(e));
                   fprintf(stderr, "[fifo] quick walk %s%c", quick ? "on" : "off", 10);
@@ -2588,33 +2627,118 @@ static void gcm_rsx_process_fifo_unlocked(void)
                       if (type == 0 && method >= 0x1F00u && method + count * 4u <= 0x1F80u &&
                           rsx_tconst_fast_ok()) {
                           rsx_tconst_block(&s_state, method, be, count);
+                          R1_PACKET(transforms);
                           s_fifo_getoff += 4 + count * 4;
                           continue;
                       }
                       if (quick) {
+#ifdef R1_FIFO_OBSERVER
+                          r1_fifo_pair pair = {0};
+                          r1_surface_setup setup = {0};
+#endif
                           if (method >= 0x0B80u && (type == 0 ? method + count * 4u <= 0x0C00u : method < 0x0C00u)) {
+#ifdef R1_FIFO_OBSERVER
+                              r1_fifo_consume_vp(&s_state, be, count, &s_r1_trace, observed_sequence,
+                                                 observed_ordinal, s_fifo_getoff, w);
+#else
                               rsx_tprog_block(&s_state, be, count);
+#endif
+                              R1_PACKET(transforms);
+#ifdef R1_CHIMERA
+                          } else if (index_packets && method == NV4097_DRAW_INDEX_ARRAY && !(w & 3u) &&
+#ifdef R1_FIFO_ATTRIBUTION
+                                     !r1_cont.enabled &&
+#endif
+                                     rsx_try_index_packet(&s_state, method, be, count, type)) {
+                              R1_PACKET(index_packets);
+#ifdef R1_FIFO_ATTRIBUTION
+                              r1_producer.index_words += count;
+#endif
+#endif
+                          } else if (packets && type == 0 && count > 1 && !(w & 3u) &&
+                                     (packets == 2 ? rsx_try_cached_state_packet(&packet_cache, &s_state, method, be, count)
+                                                   : rsx_try_state_packet(&s_state, method, be, count))) {
+                              R1_PACKET(state);
+#ifdef R1_FIFO_ATTRIBUTION
+                              r1_producer.state_words += count;
+                              if (packets == 2) {
+                                  r1_producer.packet_hits += packet_cache.hits;
+                                  r1_producer.packet_fills += packet_cache.fills;
+                                  packet_cache.hits = packet_cache.fills = 0;
+                              }
+#endif
+                              static int noted;
+                              if (!noted) {
+                                  fprintf(stderr, "[R1-Chimera] FIFO state packet method=0x%04X words=%u\n", method, count);
+                                  noted = 1;
+                              }
+                          } else if (runs && !(w & 3u) &&
+#ifdef R1_FIFO_OBSERVER
+                                     rsx_try_quick_run_observed(&s_state, method, be, count, type == 0,
+                                                                r1_fifo_pair_header(w) ? &pair : NULL,
+                                                                w == R1_SURFACE_SETUP ? &setup : NULL)) {
+#else
+                                     rsx_try_quick_run(&s_state, method, be, count, type == 0)) {
+#endif
+                              R1_PACKET(quick_runs);
+#ifdef R1_FIFO_ATTRIBUTION
+                              r1_producer.quick_run_words += count;
+#endif
                           } else {
                               static unsigned char qseen[0x800];
+                              R1_PACKET(quick_scalar);
                               for (u32 i = 0; i < count; i++, be += 4) {
                                   const u32 m = (type == 0) ? method + i * 4 : method;
+#ifdef R1_FIFO_OBSERVER
+                                  const u32 v = r1_fifo_decode_word(be, i, m, w == R1_SURFACE_SETUP ? &setup : NULL);
+                                  if (w == R1_BEGIN_END || w == R1_DRAW_ARRAYS || w == R1_DRAW_INDEX)
+                                      r1_fifo_draw_word(&s_r1_trace, observed_sequence, observed_ordinal,
+                                                        s_fifo_getoff, w, v, s_state.in_begin_end);
+                                  else if (count == 1 && subch == 0)
+                                      r1_fifo_scalar(&s_r1_trace, observed_sequence, observed_ordinal,
+                                                     s_fifo_getoff, w, v);
+                                  else if (r1_fifo_pair_header(w))
+                                      r1_pair_word(&pair, i, m, v);
+#else
                                   const u32 v = ((u32)be[0] << 24) | ((u32)be[1] << 16) | ((u32)be[2] << 8) | be[3];
+#endif
                                   const u32 mi = (m & 0x1FFCu) >> 2;
                                   if (!qseen[mi]) { qseen[mi] = 1;
                                       if (ps3_diag_enabled()) printf("[mfirst] subch=%u m=0x%04X = 0x%08X%c", subch, m & 0x1FFCu, v, 10); }
                                   gcm_get_for_label(m, i, put);
+#ifdef R1_FIFO_ATTRIBUTION
+                                  if (packet_id && m == NV4097_DRAW_INDEX_ARRAY)
+                                      r1_cont.current = (R1Word){packet_id, i, type == 2};
+#endif
                                   rsx_process_method(&s_state, m, v);
+#ifdef R1_FIFO_ATTRIBUTION
+                                  if (packet_id && m == NV4097_DRAW_INDEX_ARRAY) r1_cont.current.packet = 0;
+#endif
                                   if (m == 0x50u || m == 0x1A8u || m == 0x1800u) gcm_method_post(m, v);
                               }
                           }
+#ifdef R1_FIFO_OBSERVER
+                          if (r1_fifo_pair_header(w))
+                              r1_fifo_commit_pair(&s_r1_trace, observed_sequence, observed_ordinal,
+                                                  s_fifo_getoff, &pair);
+                          else if (w == R1_SURFACE_SETUP)
+                              r1_fifo_commit_surface(&s_r1_trace, observed_sequence, observed_ordinal,
+                                                     s_fifo_getoff, &setup);
+#endif
                           s_fifo_getoff += 4 + count * 4;
                           continue;
                       }
                   }
               } }
+            R1_PACKET(slow);
             for (u32 i = 0; i < count; i++) {
                 u32 dea = gcm_io2ea(s_fifo_getoff + 4 + i * 4);
-                if (!dea) break;
+                if (!dea) {
+#ifdef R1_FIFO_OBSERVER
+                    s_r1_trace.gap = 1;
+#endif
+                    break;
+                }
                 u32 m = (type == 0) ? method + i * 4 : method;
                 /* GCM_SET_USER_COMMAND is method 0xEB00, which this decode
                  * splits into subchannel 7 / method 0x0B00 -- so it was landing
@@ -2776,7 +2900,14 @@ static void gcm_rsx_process_fifo_unlocked(void)
                     cellGcmSetFlipCommand(vm_read32(dea) & 7u);
                 } else if (subch == 0 || (subch == 1 && !s1_2d)) {
                     gcm_get_for_label(m, i, put);
+#ifdef R1_FIFO_ATTRIBUTION
+                    if (packet_id && m == NV4097_DRAW_INDEX_ARRAY)
+                        r1_cont.current = (R1Word){packet_id, i, type == 2};
+#endif
                     rsx_process_method(&s_state, m, vm_read32(dea));
+#ifdef R1_FIFO_ATTRIBUTION
+                    if (packet_id && m == NV4097_DRAW_INDEX_ARRAY) r1_cont.current.packet = 0;
+#endif
                     if (m == 0x50u || m == 0x1A8u || m == 0x1800u) gcm_method_post(m, vm_read32(dea));
                 } else
                     gcm_2d_method(subch, m, vm_read32(dea));
@@ -2790,6 +2921,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
         s_fifo_getoff += 4;                    /* unknown word: skip */
     }
 
+#ifdef R1_FIFO_OBSERVER
+    if (observing) r1_fifo_finish(&s_r1_trace, s_fifo_getoff);
+#endif
     /* Walker watchdog. Everything above recovers from a *recognised* stall --
      * a branch we cannot take, a park the title abandoned. A walker that stops
      * for any other reason simply freezes `get` for the rest of the run and
@@ -3497,6 +3631,7 @@ s32 cellGcmAddressToOffset(u32 address, u32* offset)
             vm_write32(off_ea, 0);
             return CELL_GCM_ERROR_FAILURE;
         }
+        r1_ce_mapping_begin();
         populate_offset_table(ea_page, io, 0x100000u);
         /* Record it in the mapping list too, not just the offset table.
          *
@@ -3516,6 +3651,7 @@ s32 cellGcmAddressToOffset(u32 address, u32* offset)
             printf("[cellGcmSys] WARNING: auto-map has no free IO mapping slot; "
                    "the FIFO will not be able to walk io 0x%08X\n", io);
         }
+        r1_ce_mapping_end();
         printf("[cellGcmSys] AddressToOffset: auto-mapped ea 0x%08X -> io 0x%08X\n",
                ea_page, io);
         vm_write32(off_ea, io | (address & 0xFFFFFu));
@@ -3609,6 +3745,7 @@ s32 cellGcmMapMainMemory(u32 ea, u32 size, u32* offset)
     }
     printf("[cellGcmSys] MapMainMemory -> io 0x%08X\n", io_offset);
 
+    r1_ce_mapping_begin();
     mapping->ea     = ea;
     mapping->io     = io_offset;
     mapping->size   = size;
@@ -3616,6 +3753,7 @@ s32 cellGcmMapMainMemory(u32 ea, u32 size, u32* offset)
     s_io_mapping_count++;
 
     populate_offset_table(ea, io_offset, size);
+    r1_ce_mapping_end();
 
     vm_write32((uint32_t)(uintptr_t)offset, io_offset);   /* guest out-param */
     return CELL_OK;
@@ -3648,6 +3786,7 @@ s32 cellGcmMapEaIoAddress(u32 ea, u32 io, u32 size)
         return CELL_GCM_ERROR_FAILURE;
     }
 
+    r1_ce_mapping_begin();
     mapping->ea     = ea;
     mapping->io     = io;
     mapping->size   = size;
@@ -3655,6 +3794,7 @@ s32 cellGcmMapEaIoAddress(u32 ea, u32 io, u32 size)
     s_io_mapping_count++;
 
     populate_offset_table(ea, io, size);
+    r1_ce_mapping_end();
 
     return CELL_OK;
 }
@@ -3699,9 +3839,11 @@ s32 cellGcmUnmapEaIoAddress(u32 ea)
 
     printf("[cellGcmSys] UnmapEaIoAddress(ea=0x%08X)\n", ea);
 
+    r1_ce_mapping_begin();
     clear_offset_table(mapping->ea, mapping->io, mapping->size);
     mapping->active = 0;
     s_io_mapping_count--;
+    r1_ce_mapping_end();
 
     return CELL_OK;
 }
@@ -3715,9 +3857,11 @@ s32 cellGcmUnmapIoAddress(u32 io)
 
     printf("[cellGcmSys] UnmapIoAddress(io=0x%08X)\n", io);
 
+    r1_ce_mapping_begin();
     clear_offset_table(mapping->ea, mapping->io, mapping->size);
     mapping->active = 0;
     s_io_mapping_count--;
+    r1_ce_mapping_end();
 
     return CELL_OK;
 }
@@ -4142,6 +4286,7 @@ void cellGcmTerminate(void)
 {
     printf("[cellGcmSys] Terminate\n");
 
+    r1_ce_mapping_begin();
     s_gcm_initialized = 0;
     s_flip_mode   = CELL_GCM_DISPLAY_VSYNC;
     s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
@@ -4180,6 +4325,7 @@ void cellGcmTerminate(void)
     memset(s_ea_address_table, 0xFF, sizeof(s_ea_address_table));
     s_current_display_buffer_id = 0;
     s_last_flip_time = 0;
+    r1_ce_mapping_end();
 }
 
 /* Return remaining IO map space (256MB total IO space minus already mapped) */
@@ -4487,8 +4633,11 @@ u32 cellGcm_syscall_bringup(u32 local_size)
 {
     if (!s_gcm_initialized)
         cellGcmInit(0x10000, 0, 0);
-    if (local_size)
+    if (local_size) {
+        r1_ce_mapping_begin();
         s_config.localSize = local_size;
+        r1_ce_mapping_end();
+    }
     s_gcm_syscall_mode = 1;
     return s_config.localAddress;
 }
@@ -4504,6 +4653,7 @@ u32 cellGcm_control_guest_addr(void) { return GCM_CONTROL_GUEST_ADDR; }
  * resolution read. */
 void cellGcm_syscall_iomap(u32 ea, u32 io, u32 size)
 {
+    r1_ce_mapping_begin();
     populate_offset_table(ea, io, size);
     /* A free slot, not s_io_mappings[count]: an unmap leaves a hole, and the
      * count then indexes a live slot. */
@@ -4513,6 +4663,7 @@ void cellGcm_syscall_iomap(u32 ea, u32 io, u32 size)
         s_io_mapping_count++;
     }
     if (!s_config.ioSize) { s_config.ioAddress = ea; s_config.ioSize = size; }
+    r1_ce_mapping_end();
 }
 
 void cellGcm_syscall_iounmap(u32 io, u32 size)
@@ -4520,7 +4671,11 @@ void cellGcm_syscall_iounmap(u32 io, u32 size)
     u32 page = io >> 20;
     u32 ea = (page < 65536 && s_ea_address_table[page] != 0xFFFF)
              ? ((u32)s_ea_address_table[page] << 20) : 0;
-    if (ea) clear_offset_table(ea, io, size);
+    if (ea) {
+        r1_ce_mapping_begin();
+        clear_offset_table(ea, io, size);
+        r1_ce_mapping_end();
+    }
 }
 
 /* sys_rsx_context_attribute(0x001): the driver's explicit FIFO reset. Move the

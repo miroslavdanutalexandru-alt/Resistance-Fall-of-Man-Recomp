@@ -360,6 +360,64 @@ static int process_vertex_attrib_method(rsx_state* state, u32 method, u32 data)
     return -1;
 }
 
+static inline int process_state_run(rsx_state* state, u32 method, const u8* be, u32 count,
+                                    int (*process)(rsx_state*, u32, u32))
+{
+    for (u32 i = 0; i < count; ++i, method += 4, be += 4) {
+        const u32 data = ((u32)be[0] << 24) | ((u32)be[1] << 16) | ((u32)be[2] << 8) | be[3];
+        rsx_featcov_method(RSX_FC_PORT_R1, method, data);
+        process(state, method, data);
+    }
+    return 1;
+}
+
+static rsx_state_handler state_packet_handler(u32 method, u32 count)
+{
+    /* Prove the entire span belongs to one dense, state-only register bank
+     * before the first write. Never consume a prefix ahead of a walker hook. */
+    if ((method & 3u) || method >= 0x2000u || count < 2 || count > 0x800u) return 0;
+    const u32 end = method + count * 4u;
+    if (method >= NV4097_SET_TEXTURE_OFFSET &&
+        end <= NV4097_SET_TEXTURE_OFFSET + RSX_MAX_TEXTURES * 0x20u)
+        return process_texture_method;
+    if ((method >= NV4097_SET_VERTEX_DATA_ARRAY_FORMAT &&
+         end <= NV4097_SET_VERTEX_DATA_ARRAY_FORMAT + RSX_MAX_VERTEX_ATTRIBS * 4u) ||
+        (method >= NV4097_SET_VERTEX_DATA_ARRAY_OFFSET &&
+         end <= NV4097_SET_VERTEX_DATA_ARRAY_OFFSET + RSX_MAX_VERTEX_ATTRIBS * 4u))
+        return process_vertex_attrib_method;
+    if (method >= NV4097_SET_TEXTURE_CONTROL3 &&
+        end <= NV4097_SET_TEXTURE_CONTROL3 + RSX_MAX_TEXTURES * 4u)
+        return process_texture_control3;
+    if (method >= NV4097_SET_VERTEX_TEXTURE_OFFSET &&
+        end <= NV4097_SET_VERTEX_TEXTURE_OFFSET + RSX_MAX_VERTEX_TEXTURES * 0x20u)
+        return process_vertex_texture_method;
+    return 0;
+}
+
+int rsx_try_state_packet(rsx_state* state, u32 method, const u8* be, u32 count)
+{
+    rsx_state_handler handler = state_packet_handler(method, count);
+    return handler && process_state_run(state, method, be, count, handler);
+}
+
+int rsx_try_cached_state_packet(rsx_packet_cache* cache, rsx_state* state, u32 method,
+                                const u8* be, u32 count)
+{
+    rsx_packet_shape* shape = &cache->slots[((method >> 2) ^ (method >> 8) ^ count) & 63u];
+    if (shape->handler && shape->method == method && shape->count == count) {
+        ++cache->hits;
+    } else {
+        rsx_state_handler handler = state_packet_handler(method, count);
+        if (!handler) return 0;
+        shape->method = method;
+        shape->count = count;
+        shape->handler = handler;
+        ++cache->fills;
+    }
+    // Only dispatch is immutable. Every invocation reads the current FIFO bytes.
+    return process_state_run(state, method, be, count, shape->handler);
+}
+
 /* ---------------------------------------------------------------------------
  * Main method dispatch
  * -----------------------------------------------------------------------*/
@@ -459,17 +517,30 @@ void rsx_tconst_block(rsx_state* state, u32 method, const u8* be, u32 count)
  * to rsx_process_method (little-endian store at the cursor, cursor advances,
  * byte high-water mark, dirty, one generation step per word), without the
  * per-word dispatch. */
+#ifdef R1_FIFO_OBSERVER
 void rsx_tprog_block(rsx_state* state, const u8* be, u32 count)
+{
+    rsx_tprog_block_observed(state, be, count, NULL);
+}
+
+void rsx_tprog_block_observed(rsx_state* state, const u8* be, u32 count, r1_vp_upload* upload)
+#else
+void rsx_tprog_block(rsx_state* state, const u8* be, u32 count)
+#endif
 {
     u32 w = state->vp_ucode_write, n = 0;
     rsx_featcov_method(RSX_FC_PORT_R1, NV4097_SET_TRANSFORM_PROGRAM, 0);
     for (; n < count && w + 4 <= sizeof(state->vp_ucode); n++, w += 4, be += 4) {
         if ((w & 15u) == 4u)
             rsx_featcov_vp_d1(RSX_FC_PORT_R1, (u32)be[0] << 24 | (u32)be[1] << 16 | (u32)be[2] << 8 | be[3]);
+#ifdef R1_FIFO_OBSERVER
+        r1_fifo_vp_store(state->vp_ucode + w, be, upload);
+#else
         state->vp_ucode[w + 0] = be[3];
         state->vp_ucode[w + 1] = be[2];
         state->vp_ucode[w + 2] = be[1];
         state->vp_ucode[w + 3] = be[0];
+#endif
     }
     if (!n) return;
     state->vp_ucode_write = w;
@@ -619,6 +690,32 @@ static int rsx_ext2_method(rsx_state* s, u32 method, u32 data)
     if (method >= 0x0B40 && method < 0x0B40 + 10 * 4) { s->tex_coord_control[(method - 0x0B40) >> 2] = data; return 1; }
     if (method >= 0x1480 && method < 0x1480 + 32 * 4) return 1;   /* POLYGON_STIPPLE_PATTERN: no D3D12 stipple */
     return 0;
+}
+
+static inline void rsx_index_word(rsx_state* state, u32 data)
+{
+    const u32 first = data & 0xFFFFFF;
+    const u32 count = (data >> 24) + 1;
+    static int logged;
+    if (PS3_LOG_FIRST(logged, 8))
+        fprintf(stderr, "[RSX] DRAW_INDEX_ARRAY prim=%u first=%u count=%u idxoff=0x%X dma=0x%X\n",
+                state->primitive_type, first, count, state->index_array_offset, state->index_array_dma);
+    ps3_ms("rsx:draw_indexed");
+    if (s_backend && s_backend->draw_indexed)
+        s_backend->draw_indexed(s_backend->userdata, state->primitive_type, first, count);
+}
+
+int rsx_try_index_packet(rsx_state* state, u32 method, const u8* be, u32 count, u32 type)
+{
+    if (type != 2 || method != NV4097_DRAW_INDEX_ARRAY || count < 2 || count > 0x7ff ||
+        !be || !state || !rsx_mcls_enabled()) return 0;
+    /* Only the dispatch is invariant. A callback can change state or later words. */
+    for (u32 i = 0; i < count; ++i, be += 4) {
+        const u32 v = ((u32)be[0] << 24) | ((u32)be[1] << 16) | ((u32)be[2] << 8) | be[3];
+        rsx_featcov_method(RSX_FC_PORT_R1, NV4097_DRAW_INDEX_ARRAY, v);
+        rsx_index_word(state, v);
+    }
+    return 1;
 }
 
 int rsx_process_method(rsx_state* state, u32 method, u32 data)
@@ -1325,14 +1422,7 @@ L_draw:
         return 0;
     }
     if (method == NV4097_DRAW_INDEX_ARRAY) {
-        /* [23:0] first index, [31:24] count-1 (same packing as DRAW_ARRAYS). */
-        u32 first = data & 0xFFFFFF;
-        u32 count = ((data >> 24) & 0xFF) + 1;
-        { static int _d=0; if (PS3_LOG_FIRST(_d, 8)) fprintf(stderr, "[RSX] DRAW_INDEX_ARRAY prim=%u first=%u count=%u idxoff=0x%X dma=0x%X\n", state->primitive_type, first, count, state->index_array_offset, state->index_array_dma); }
-        ps3_ms("rsx:draw_indexed");
-        if (s_backend && s_backend->draw_indexed)
-            s_backend->draw_indexed(s_backend->userdata, state->primitive_type,
-                                    first, count);
+        rsx_index_word(state, data);
         return 0;
     }
 

@@ -337,7 +337,7 @@ Dib s_dib_toast, s_dib_ov;
 
 // Paint w x h with `paint` and publish it to an OSD slot. The panels are opaque rectangles, so the
 // alpha GDI leaves undefined is forced to 255 (premultiplied = the colour itself).
-void osd_publish(Dib& d, int slot, int w, int h, void (*paint)(HDC, const RECT&), int x, int y, float alpha)
+static void osd_publish(Dib& d, int slot, int w, int h, void (*paint)(HDC, const RECT&), int x, int y, float alpha)
 {
     if (w <= 0 || h <= 0) return;
     if (w > d.w || h > d.h) {
@@ -382,6 +382,7 @@ void update_overlay_text(bool fresh)
         swprintf(b, 160, L"Game  %5.1f fps   %5.2f ms (max %5.2f)", avg > 0 ? 1000.0 / avg : 0.0, avg, mx);
     } else swprintf(b, 160, L"Game  --");
     t += b;
+#ifndef R1_NATIVE_CE_HOST
     double fr = 0, dpf = 0, upd = 0;
     (void)dt;
     if (rsx_prof_sample(&fr, &dpf, &upd)) {
@@ -395,6 +396,7 @@ void update_overlay_text(bool fresh)
             t += b;
         }
     }
+#endif
     wcsncpy(s_ov_text, t.c_str(), 511);
     s_ov_text[511] = 0;
 }
@@ -425,7 +427,11 @@ void ui_thread()
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
         RECT cs{};
         const bool vis = game_visible(cs);
+#ifdef R1_NATIVE_CE_HOST
+        constexpr bool osd = false;
+#else
         const bool osd = rsx_osd_available() != 0;
+#endif
         const int cw = cs.right - cs.left, ch = cs.bottom - cs.top;
         // F3 toggles (only while the game has focus)
         const int f3 = vis && s_overlay_allowed && (GetAsyncKeyState(VK_F3) & 0x8000) != 0;
@@ -433,7 +439,9 @@ void ui_thread()
         was_f3 = f3;
         if (s_overlay != prof_on) {
             prof_on = s_overlay;
+#ifndef R1_NATIVE_CE_HOST
             rsx_prof_enable(prof_on);
+#endif
             if (prof_on) update_overlay_text(true);
         }
         if (vis && s_overlay && s_ov) {

@@ -164,6 +164,8 @@ static void be32_store(uint32_t ea, uint32_t v)
     memcpy(vm_base + ea, &b, 4);
 }
 
+#include "spu_raw_proxy.h"
+
 static raw_spu* spu_for(uint32_t ea, uint32_t* off_out)
 {
     uint32_t off = ea - SPU_RAW_BASE;
@@ -564,34 +566,10 @@ void spu_raw_reg_store(uint32_t ea, uint32_t val, int width)
         }
         break;
 
-    case SPU_RAW_MFC_CLASS_CMD: {
-        /* MFC proxy command: the PPU DMAs to/from this SPU's local store. The
-         * guest writes LSA, EAH, EAL, Size_Tag, then Class_CMD, and reads
-         * Class_CMD back as MFC_CMDStatus until it is 0 (enqueued). Performed
-         * synchronously -- local store IS the window -- so the command is also
-         * already complete for any tag-status query that follows. Tornado
-         * Outbreak streams its raw-SPU program in 16 KB GETs this way, and
-         * spun forever on the echoed command word. */
-        uint32_t lsa  = be32_load(s->base + SPU_RAW_MFC_LSA) & (SPU_LS_SIZE - 1);
-        uint32_t ea   = be32_load(s->base + SPU_RAW_MFC_EAL);
-        uint32_t size = be32_load(s->base + SPU_RAW_MFC_SIZE_TAG) >> 16;
-        uint32_t cmd  = val & 0xFFFFu;
-        if (lsa + size > SPU_LS_SIZE) size = SPU_LS_SIZE - lsa;
-        uint8_t* ls = vm_base + s->base + lsa;
-        if (cmd & 0x40u) {                                      /* GET: EA -> LS */
-            memcpy(ls, vm_base + ea, size);
-            int r = 0;
-            while (r < s->get_runs && s->get_hi[r] != lsa) r++;
-            if (r < s->get_runs)   s->get_hi[r] += size;
-            else if (r < 8)      { s->get_lo[r] = lsa; s->get_hi[r] = lsa + size; s->get_runs++; }
-        }
-        else if (cmd & 0x20u) memcpy(vm_base + ea, ls, size);   /* PUT: LS -> EA */
-        if (dbg())
-            fprintf(stderr, "[spu-raw] spu%u proxy cmd=0x%02X lsa=0x%05X ea=0x%08X size=0x%X\n",
-                    (unsigned)(s - s_spu), cmd, lsa, ea, size);
-        be32_store(s->base + SPU_RAW_MFC_CLASS_CMD, 0);         /* CMDStatus: success */
+    case SPU_RAW_MFC_CLASS_CMD:
+        spu_raw_proxy(vm_base, s->base, val, s->get_lo, s->get_hi, &s->get_runs,
+                      (unsigned)(s - s_spu), dbg());
         break;
-    }
 
     default:
         break;   /* NPC and the other proxy registers are read back from memory */

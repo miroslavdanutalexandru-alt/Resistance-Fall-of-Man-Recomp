@@ -696,6 +696,7 @@ static s32 vdec_take_picture(VdecSlot* v, u32 dst, u32 type, u32 matrix, u8 alph
           }
           if (f) fclose(f);
       } }
+#ifndef R1_NATIVE_CE_HOST
     /* TRACE_AT_PIC=<pic>,<count>: at that picture, trace the next <count>
      * FIFO methods (cellGcmSys [mtrace]) -- what a frame of playback draws. */
     { static int at = -2, cnt = 0, seen = 0;
@@ -706,6 +707,7 @@ static s32 vdec_take_picture(VdecSlot* v, u32 dst, u32 type, u32 matrix, u8 alph
           printf("[mtrace] armed at picture %d for %d methods\n", at, cnt);
           g_rfom_trace_left = cnt;
       } }
+#endif
     if (dst) {                                         /* NULL: a skip */
         const unsigned long long t0 = vdec_us_now();
         vdec_store_picture(dst, q->yuv, q->item.width, q->item.height,
