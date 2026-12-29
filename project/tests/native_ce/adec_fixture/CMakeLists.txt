@@ -21,3 +21,20 @@ target_include_directories(adec PRIVATE "${PS3RECOMP_FFMPEG_INCLUDE_DIR}")
 target_compile_definitions(adec PRIVATE PS3RECOMP_FFMPEG_RUNTIME)
 add_test(NAME adec_disabled COMMAND adec disabled)
 set_tests_properties(adec_disabled PROPERTIES ENVIRONMENT "ADEC_AC3=0")
+
+# Opt-in local disc test. Put the title's avcodec, avutil and swresample on PATH.
+set(R1_MOVIE "" CACHE FILEPATH "Local R1 l01_s002_0_a_0100_ci.muxed.avi")
+if(R1_MOVIE)
+    set(R1_NATIVE_CE_GAME ON)
+    include(../ce_movie.cmake)
+    include(../ce_av.cmake)
+    r1_ce_av(av)
+    list(FILTER av INCLUDE REGEX "vdec_ffmpeg\\.c$")
+    add_executable(movie test_movie.c "${source}" ${av} "${R1_CE_ROOT}/libs/codec/ffmpeg_runtime.c")
+    target_include_directories(movie PRIVATE "${sdk}/include" "${sdk}/libs/codec" "${sdk}/runtime/ppu"
+        "${PS3RECOMP_FFMPEG_INCLUDE_DIR}")
+    target_compile_definitions(movie PRIVATE _CRT_SECURE_NO_WARNINGS
+        $<$<BOOL:${PS3RECOMP_FFMPEG_RUNTIME}>:PS3RECOMP_FFMPEG_RUNTIME>)
+    add_test(NAME movie_decode COMMAND movie "${R1_MOVIE}")
+    set_tests_properties(movie_decode PROPERTIES TIMEOUT 30 ENVIRONMENT "ADEC_AC3=1;ADEC_LOG=0")
+endif()

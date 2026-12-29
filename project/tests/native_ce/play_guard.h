@@ -6,7 +6,10 @@
 static bool r1_ce_play_ready()
 {
     char cwd[MAX_PATH], expected[MAX_PATH], stage[MAX_PATH];
-    if (_putenv_s("PS3_MUTE", "1") || _putenv_s("PORT_VOLUME", "0")) return false;
+    const char* sound = getenv("R1_CE_INTERACTIVE_AUDIO");
+    if (!sound || strcmp(sound, "1") || getenv("RSX_START_BACKGROUND")) {
+        if (_putenv_s("PS3_MUTE", "1") || _putenv_s("PORT_VOLUME", "0")) return false;
+    }
     const DWORD n = GetCurrentDirectoryA(MAX_PATH, cwd);
     const DWORD len = GetFullPathNameA(R1_PLAY_STAGE, MAX_PATH, stage, nullptr);
     if (!n || n >= MAX_PATH || !len || len >= MAX_PATH || _stricmp(cwd, stage)) return false;

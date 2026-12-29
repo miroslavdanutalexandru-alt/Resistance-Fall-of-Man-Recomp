@@ -76,6 +76,9 @@ ${movie}")
     _r1_vdec_slice(copy host "    if (dst) {                                         /* NULL: a skip */" "    free(q->yuv);")
     _r1_vdec_slice(old ce "    if (dst)                                           /* NULL: a skip */" "    free(q->yuv);")
     r1_hook(ce "${old}" "${copy}")
+    r1_hook(ce "        s_vdec_st_taken++;" [=[        s_vdec_st_taken++;
+        if (q->yuv && getenv("R1_CE_MOVIE_COUNTS"))
+            fprintf(stderr, "[r1-movie] picture %ux%u\n", q->item.width, q->item.height);]=])
 
     set(path "${CMAKE_CURRENT_BINARY_DIR}/ce_vdec/cellVdec.c")
     file(CONFIGURE OUTPUT "${path}" CONTENT "@ce@" @ONLY)

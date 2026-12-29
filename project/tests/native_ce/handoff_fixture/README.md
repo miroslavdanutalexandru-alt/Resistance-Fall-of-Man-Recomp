@@ -47,8 +47,20 @@ default direct-level build is unchanged.
 
 `play.py --menu` verifies the pinned Phase B executable, map and both ELFs.
 Add `--prepare` to stage them under the configured private `R1_PLAY_STAGE`
-without launching. Only `--menu --play` starts the supervisor. It retains
-private saves, HDD1, mute and cache guards without injecting a York payload
-or level arguments.
-The fixture does not exercise real guest dispatch, saves, graphics, audio,
-window continuity or the full host link.
+without launching. `--menu --play` starts the supervisor without injecting a
+York payload. `--york --play` starts the same movie-enabled host at York.
+Both retain private saves, HDD1 and cache guards. Audio output stays muted
+unless `--sound` is explicitly requested for interactive play.
+
+`--video-fixture` on the staged host exercises two draw-engine resets with
+the same hidden HWND, Vulkan device and swapchain. It runs no guest code.
+Do not call this reset from exitspawn: the PPU, SPU, SPURS workers and guest
+callbacks must first be stopped and joined. The live supervisor still uses
+separate processes and does not preserve the window across a game transition.
+
+`profile_level40.py` requires the reviewed host and original save manifest.
+It runs checkpoint 2 on a private desktop, skips movies only for profiling,
+and starts sampling after the level and on-foot activity markers. Replay
+`sample\present.csv` with `tools\r1_level40_profile.py --replay <csv> --map
+<play.map>`. Thread samples include waits; `sample\cpu.csv` records cumulative
+CPU seconds. Hidden presents are not displayed frames.

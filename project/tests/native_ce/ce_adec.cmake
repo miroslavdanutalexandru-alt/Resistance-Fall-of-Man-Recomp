@@ -111,6 +111,9 @@ ${write}s32 cellAdecDecodeAu(")
 ")
     r1_hook(ce "        vm_write32(bsi + 0x14, bytes);" "        vm_write32(bsi, a->codecType);
         vm_write32(bsi + 0x14, bytes);")
+    r1_hook(ce "            frames = (u32)ns;" [=[            frames = (u32)ns;
+            if (ns > 0 && getenv("R1_CE_MOVIE_COUNTS"))
+                fprintf(stderr, "[r1-movie] PCM samples=%d channels=%d\n", ns, nch);]=])
     set(unit "${CMAKE_CURRENT_BINARY_DIR}/ce_adec/cellAdec.c")
     file(CONFIGURE OUTPUT "${unit}" CONTENT "@ce@" @ONLY)
     set(${output} "${unit}" PARENT_SCOPE)

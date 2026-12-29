@@ -53,7 +53,7 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(env["PS3RECOMP_VK_CACHE_DIR"], str(self.stage / "cache"))
         self.assertEqual(env["RSX_FP_ROUND_HALF"], "1")
         self.assertEqual((env["PS3_MUTE"], env["PORT_VOLUME"]), ("1", "0"))
-        self.assertEqual(env["PS3_ARGV"], "-nomovies")
+        self.assertNotIn("PS3_ARGV", env)
         self.assertEqual(env["PS3_GAMEDATA_ROOT"], str(self.stage / "saves"))
         self.assertEqual(env["RFOM_SAVE_DIR"], env["PS3_GAMEDATA_ROOT"])
         for key in ("RFOM_BENCH", "PAD_SCRIPT", "PAD_STICK", "YDKJ_INJECT_PAD", "FREEZE_RELAUNCH"):
@@ -67,8 +67,8 @@ class PlayTests(unittest.TestCase):
         play.capture.verify_saves(self.original)
 
     def test_menu_stages_both_images_without_york_overrides(self):
-        build = self.root / "phase-b-dual-link"
-        build.mkdir()
+        build = self.root / "phase-b-session" / "host"
+        build.mkdir(parents=True)
         paths = [build / "r1_ce_play.exe", build / "play.map", self.root / play.EBOOT]
         paths[-1].parent.mkdir()
         for path in paths:
@@ -89,6 +89,17 @@ class PlayTests(unittest.TestCase):
         for key in ("PS3_BOOT_PATH", "PS3_ARGV", "PS3_EXITSPAWN_DATA"):
             self.assertNotIn(key, opts["env"])
         self.assertEqual(opts["env"]["RFOM_SAVE_DIR"], str(stage / "saves"))
+        self.assertEqual(opts["env"]["PS3_MUTE"], "1")
+        with patch.dict(os.environ, RFOM_SKIP_INTRO="0"):
+            self.assertEqual(play.environment(menu=True)["RFOM_SKIP_INTRO"], "0")
+        with patch.object(play.capture, "PORT", self.root), patch.object(play, "MENU_REVIEW", pins):
+            play.main(["--york", "--play", "--sound"])
+        args, opts = self.run_game.call_args
+        self.assertEqual(args[0], [stage / play.HOST, "--york"])
+        self.assertTrue((stage / play.HAND).exists())
+        self.assertNotIn("PS3_MUTE", opts["env"])
+        self.assertNotIn("PORT_VOLUME", opts["env"])
+        self.assertEqual(opts["env"]["R1_CE_INTERACTIVE_AUDIO"], "1")
 
     def test_verified_seed_never_replaces_learned_pipelines(self):
         seed = self.root / "phase-b-york-independent" / "vk_pipelines.bin"

@@ -46,13 +46,17 @@ foreach(unit IN ITEMS main stubs rfom_pcextra ppu_loader)
     set(header "#include \"${CMAKE_CURRENT_LIST_DIR}/handover.h\"")
     if(unit STREQUAL "main")
         set(anchor "int main(int argc, char** argv)")
-        r1_hook(src "${anchor}" "${header}\n${anchor}")
+        r1_hook(src "${anchor}" "${header}\n#include \"${CMAKE_CURRENT_LIST_DIR}/video_fixture.h\"\n${anchor}")
         r1_hook(src "    r1_install_input();" [=[
-    if (!getenv(r1_handover::channel)) {
+    if (argc == 2 && !strcmp(argv[1], "--video-fixture"))
+        return r1_handover::video_fixture();
+    if (argc == 2 && (!strcmp(argv[1], "--profile-level40") || !strcmp(argv[1], "--york"))) {
+        if (!r1_handover::direct_level(!strcmp(argv[1], "--profile-level40"))) return 88;
+        return r1_handover::supervise();
+    } else if (!getenv(r1_handover::channel)) {
         if (argc != 2 || strcmp(argv[1], "--menu")) return 88;
         return r1_handover::supervise();
-    }
-    if (!r1_handover::receive() || argc != 2 ||
+    } else if (!r1_handover::receive() || argc != 2 ||
         strcmp(argv[1], r1_handover::menu() ? "game\\EBOOT.elf" : "game\\game.elf")) return 88;
     r1_install_input();]=])
         if(R1_CE_SPU)
@@ -61,6 +65,31 @@ foreach(unit IN ITEMS main stubs rfom_pcextra ppu_loader)
     elseif(unit STREQUAL "rfom_pcextra")
         r1_hook(src "static struct PcExtraInit" "${header}\nstatic struct PcExtraInit")
         r1_hook(src "s_is_level_exe = true;" "s_is_level_exe = !r1_handover::menu();")
+        r1_hook(src "extern \"C\" void r1_ce_play_tick(void)\n{\n    init_once();\n    movie_tick();"
+            [=[extern "C" volatile int g_rfom_pause_ui;
+extern "C" void r1_ce_play_tick(void)
+{
+    init_once();
+    movie_tick();
+    static const bool profiling = getenv("R1_CE_LEVEL40_PROFILE") && getenv("RSX_START_BACKGROUND");
+    if (profiling && !s_movie_on && s_is_level_exe) {
+        static ULONGLONG retry;
+        static bool announced;
+        const auto now = GetTickCount64();
+        const auto play = g_rfom_play_ms;
+        if (!announced && g_rfom_space_start && now >= retry) {
+            g_pad_inj_sticks = 0x80808080u;
+            g_pad_inj_clear = 0;
+            g_pad_inj_btn = 8;
+            g_pad_inj_until = now + 150;
+            retry = now + 3000;
+            fprintf(stderr, "[level40] Start on level card\n");
+        }
+        if (!announced && play && now - play < 250 && !g_rfom_space_start && !g_rfom_pause_ui) {
+            fprintf(stderr, "[level40] player active\n");
+            announced = true;
+        }
+    }]=])
     elseif(unit STREQUAL "stubs")
         string(FIND "${src}" "static void hle_game_process_exitspawn(" start)
         string(FIND "${src}" "/* The toolkit's live debug console" end)

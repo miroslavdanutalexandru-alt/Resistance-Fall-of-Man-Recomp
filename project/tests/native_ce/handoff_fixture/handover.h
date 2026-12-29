@@ -19,6 +19,29 @@ struct Packet {
 inline Packet boot{};
 inline Packet* outgoing;
 
+inline bool direct_level(bool profile) {
+    const auto hidden = std::getenv("RSX_START_BACKGROUND");
+    if ((profile && (!hidden || std::strcmp(hidden, "1"))) || std::getenv(channel) || std::getenv("R1_CE_IMAGE"))
+        return false;
+    FILE* file = std::fopen("logs\\exitspawn_data.bin", "rb");
+    if (!file) return false;
+    const bool complete = std::fread(boot.data, 1, sizeof boot.data, file) == sizeof boot.data &&
+                          std::fgetc(file) == EOF && !std::ferror(file);
+    std::fclose(file);
+    if (!complete) return false;
+    strcpy_s(boot.path, "/dev_bdvd/PS3_GAME/USRDIR/game.self");
+    if (profile) {
+        strcpy_s(boot.args[0], "-nomovies");
+        strcpy_s(boot.args[1], "-checkpoint");
+        strcpy_s(boot.args[2], "2");
+        boot.argc = 3;
+    }
+    boot.size = sizeof boot.data;
+    std::memset(boot.data + 0x10, 0, 4);
+    boot.data[0x14] = profile ? 40 : 20;
+    return true;
+}
+
 inline bool menu() {
     static const bool frontend = [] {
         const char* image = std::getenv("R1_CE_IMAGE");
@@ -55,7 +78,8 @@ inline int supervise() {
     int result = failure;
     if (p && n && n < 32768 && SetEnvironmentVariableA(channel,
             std::to_string(reinterpret_cast<uintptr_t>(section)).c_str())) {
-        strcpy_s(p->path, "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN");
+        if (boot.path[0]) *p = boot;
+        else strcpy_s(p->path, "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN");
         bool frontend;
         while (valid(*p, frontend)) {
             if (!SetEnvironmentVariableA("R1_CE_IMAGE", frontend ? "menu" : "level") ||
@@ -64,7 +88,8 @@ inline int supervise() {
                 (frontend ? L"\" game\\EBOOT.elf" : L"\" game\\game.elf");
             STARTUPINFOW si{sizeof si};
             si.dwFlags = STARTF_USESHOWWINDOW;
-            si.wShowWindow = SW_SHOWNOACTIVATE;
+            const char* background = std::getenv("RSX_START_BACKGROUND");
+            si.wShowWindow = background && !std::strcmp(background, "1") ? SW_HIDE : SW_SHOWNOACTIVATE;
             PROCESS_INFORMATION pi{};
             if (!CreateProcessW(exe, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr,
                                 nullptr, &si, &pi)) break;

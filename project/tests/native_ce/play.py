@@ -16,8 +16,8 @@ STAGE = capture.ROOT / "user-play-11"
 HOST = r"build_game\r1_ce_play.exe"
 ELF = r"game\game.elf"
 EBOOT = r"game\EBOOT.elf"
-MENU_REVIEW = ("D00B2F4DEDFC5A75AE4C5DE1956F08486F74A8B938E197D791B473274F9D5DBF",
-               "1198BF5A4FFCF11FFB37F310D4F4B342CD4A05291D64324F5F81477D31465EEA",
+MENU_REVIEW = ("50BB53240F3470481037A9A03E608A6082DF1BA9B7F8E03B614C937CE25C99F8",
+               "A9365CFFEC2CE579789327C361A895C1B8AFF84CFBCD76B3ABFF6DE72B739A17",
                "59F560D221ACB946F325627317E983D8B81A0DB721A9B25280D8FBD277776177")
 HAND = r"logs\exitspawn_data.bin"
 YORK_SEED_SHA256 = "ac70a2a7103f74bc370c728e21b40a68fb83f3f31fac7b637192e5cd00234bae"
@@ -32,15 +32,15 @@ def check_path(path):
         raise RuntimeError(f"Shared file: {path}")
 
 
-def inputs(menu=False):
-    build, pins = (capture.ROOT / "phase-b-dual-link", MENU_REVIEW) if menu else (BUILD, REVIEW)
+def inputs(menu=False, direct=False):
+    build, pins = (capture.ROOT / "phase-b-session" / "host", MENU_REVIEW) if menu else (BUILD, REVIEW)
     if pins is None:
         raise RuntimeError("Play executable and map not reviewed")
     files = {HOST: (build / "r1_ce_play.exe", pins[0]), "play.map": (build / "play.map", pins[1])}
     if menu:
         files[EBOOT] = capture.PORT / EBOOT, pins[2]
     files.update({name: item for name, item in capture.INPUTS.items()
-                  if name == ELF or (not menu and name == HAND) or name.endswith(".dll")})
+                  if name == ELF or ((direct or not menu) and name == HAND) or name.endswith(".dll")})
     for source, pin in files.values():
         if not source.is_file() or capture.digest(source).upper() != pin:
             raise RuntimeError(f"Changed play input: {source}")
@@ -68,6 +68,9 @@ def stage_files(files, stage=None):
         if not (stage / folder).is_dir():
             raise RuntimeError(f"Missing private {folder}")
     for name, (_, pin) in files.items():
+        if name == HAND and EBOOT in files and not (stage / HAND).exists():
+            with (stage / HAND).open("xb") as stream:
+                stream.write(files[HAND][0].read_bytes())
         if capture.digest(stage / name).upper() != pin:
             raise RuntimeError(f"Changed staged input: {name}")
     for path in (r"build\ResistanceFoM.exe", r"build_game\ResistanceFoM.exe",
@@ -82,15 +85,15 @@ def stage_files(files, stage=None):
             raise RuntimeError("Changed York pipeline seed")
         with pipelines.open("xb") as stream:
             stream.write(data)
-    if EBOOT in files:
+    if EBOOT in files and HAND not in files:
         (stage / "hdd1").mkdir(exist_ok=True)
         return
-    hand = bytearray((stage / HAND).read_bytes())
-    if len(hand) < 0x15:
-        raise RuntimeError("Truncated level handoff")
-    # Clear Continue and select York without overriding the guest checkpoint.
-    hand[0x10:0x15] = bytes([0]) + (20).to_bytes(4, "big")
-    (stage / r"logs\play.bin").write_bytes(hand)
+    if EBOOT not in files:
+        hand = bytearray((stage / HAND).read_bytes())
+        if len(hand) < 0x15:
+            raise RuntimeError("Truncated level handoff")
+        hand[0x10:0x15] = bytes([0]) + (20).to_bytes(4, "big")
+        (stage / r"logs\play.bin").write_bytes(hand)
     # Direct boot skips the frontend that normally populates the HDD1 handoff.
     profile = stage / r"saves\dev_hdd0\home\00000001\savedata\BCUS98107_PROFILE\PROFILE.SAV"
     cache = stage / r"hdd1\cache\BCUS98107"
@@ -127,10 +130,11 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
                RFOM_DISCORD="0", RFOM_BENCH_KEY="off", SCREEN_AS_TEX="0", RSX_ACCUM_FRAME="1",
                SPURS_PM_YIELD="0", SPU_JOB_INTERP="0", RSX_MIDFLUSH="1")
     if menu:
-        env.update(RSX_CLAIM_FOREGROUND="0", RSX_FOCUS_PAUSE="0")
+        env.update(RSX_CLAIM_FOREGROUND="0", RSX_FOCUS_PAUSE="0",
+                   RFOM_SKIP_INTRO="1" if os.environ.get("RFOM_SKIP_INTRO") == "1" else "0")
     else:
         env.update(PS3_BOOT_PATH="/dev_bdvd/PS3_GAME/USRDIR/game.self",
-                   PS3_EXITSPAWN_DATA=str(stage / r"logs\play.bin"), PS3_ARGV="-nomovies")
+                   PS3_EXITSPAWN_DATA=str(stage / r"logs\play.bin"))
     for key in ("R1_CHIMERA_QUICK_RUNS", "R1_CHIMERA_INDEX_PACKETS", "PS3RECOMP_PSO_WAIT",
                 "RFOM_LIMITER_DEADLINE", "RFOM_WAITFLIP_FREE", "RFOM_AI_RATE30"):
         value = os.environ.get(key)
@@ -167,25 +171,35 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--play", action="store_true")
     mode.add_argument("--prepare", action="store_true")
-    parser.add_argument("--menu", action="store_true", help="Use the dual-image CE host")
+    boot = parser.add_mutually_exclusive_group()
+    boot.add_argument("--menu", action="store_true", help="Use the dual-image CE host")
+    boot.add_argument("--york", action="store_true", help="Direct York on the movie-enabled CE host")
+    parser.add_argument("--sound", action="store_true", help="Enable audio for interactive --menu or --york only")
     parser.add_argument("--soft-shadows", action="store_true")
     parser.add_argument("--window", type=window_size, default="1920x1080")
     args = parser.parse_args(argv)
+    dual = args.menu or args.york
+    if args.sound and not (args.play and dual):
+        parser.error("--sound requires --play and --menu or --york")
     if not (args.play or args.prepare):
-        inputs(args.menu)
+        inputs(dual, args.york)
         print("Play inputs verified. No launch.")
         return
-    stage = capture.ROOT / "user-play-11-phase-a-spu" if args.menu else STAGE
+    stage = capture.ROOT / "phase-b-session" / "user-play-11-phase-a-spu" if dual else STAGE
     with capture.exclusive_slot():
-        files = inputs(args.menu)
+        files = inputs(dual, args.york)
         try:
             stage_files(files, stage)
             if args.prepare:
                 print(f"{'Menu' if args.menu else 'York'} staged at {stage}. No launch.")
                 return
-            env = environment(args.soft_shadows, args.window, stage=stage, menu=args.menu)
+            env = environment(args.soft_shadows, args.window, stage=stage, menu=dual)
+            if args.sound:
+                del env["PS3_MUTE"], env["PORT_VOLUME"]
+                env["R1_CE_INTERACTIVE_AUDIO"] = "1"
+            target = "--menu" if args.menu else "--york" if args.york else stage / ELF
             with (stage / r"logs\play.log").open("wb") as log:
-                subprocess.run([stage / HOST, "--menu" if args.menu else stage / ELF], cwd=stage, env=env,
+                subprocess.run([stage / HOST, target], cwd=stage, env=env,
                                stdout=log, stderr=subprocess.STDOUT, check=True)
         finally:
             capture.verify_saves(capture.ORIGINAL)
