@@ -303,6 +303,14 @@ def environment(soft_shadows=False, window=None, *, stage=None, menu=False, sett
         except ValueError:
             value = 1.0
         env["RSX_SHADOW_SCALE"] = f"{value:g}"
+    # OLD RSX_UPSCALE (rsx_fsr.inc up_cfg: atof, not in (0, 1] -> 1, min 0.33; only with an upscaler) draws the scene
+    # at RSX_RES_SCALE x share and upscales it. CE's R1 upscaler is native-only, so the share is folded into
+    # RSX_SCALE: same scene resolution and GPU cost as OLD, instead of the full output size (4x the pixels at
+    # settings.bat 3 / 0.5). R1_CE_UPSCALE_FIT=0 keeps the output scale.
+    share = src.get("RSX_UPSCALE")
+    share = _c_number(share) if share else None
+    if share is not None and 0.0 < share < 1.0 and env["FSR"] == "1" and src.get("R1_CE_UPSCALE_FIT") != "0":
+        env["RSX_SCALE"] = f"{max(1.0, float(env['RSX_SCALE']) * max(0.33, share)):g}"
     # OLD audio buffer (cellAudio.c audio_buffer_ms: atoi, clamped 20..500); CE reads it as AUDIO_BUF_MS.
     # Unset keeps CE's own default, which belongs to CE's WASAPI path rather than OLD's SoundTouch stage.
     buf = src.get("PORT_AUDIO_BUFFER_MS")

@@ -240,6 +240,24 @@ class PlayTests(unittest.TestCase):
         with patch.dict(os.environ, dict(RSX_RES_SCALE="3", RFOM_SHADOW_SCALE="8")):
             self.assertEqual(play.environment()["RSX_SHADOW_SCALE"], "3")
 
+    def test_upscale_share_folds_into_scale(self):
+        cases = [(dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2"), "1.5"),
+                 (dict(RSX_RES_SCALE="2", RSX_UPSCALE="0.667", RSX_FSR="1"), "1.334"),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.1", RSX_FSR="1"), "1"),
+                 (dict(RSX_RES_SCALE="4", RSX_UPSCALE="0.25", RSX_FSR="1"), "1.32"),
+                 (dict(RSX_RES_SCALE="1.5", RSX_UPSCALE="0.5", RSX_FSR="1"), "1"),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="0"), "3"),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="1", RSX_FSR="2"), "3"),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="abc", RSX_FSR="2"), "3"),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2", R1_CE_UPSCALE_FIT="0"), "3")]
+        for given, want in cases:
+            with self.subTest(given=given), patch.dict(os.environ, given):
+                env = play.environment()
+                self.assertEqual(env["RSX_SCALE"], want)
+                self.assertNotIn("RSX_UPSCALE", env)
+        with patch.dict(os.environ, dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2", RFOM_SHADOW_SCALE="8")):
+            self.assertEqual(play.environment()["RSX_SHADOW_SCALE"], "3")
+
     def test_audio_buffer_follows_old_name(self):
         cases = [("80", "80"), ("150", "150"), (" 200ms", "200"), ("5", "20"), ("900", "500"), ("abc", "20")]
         for given, want in cases:
