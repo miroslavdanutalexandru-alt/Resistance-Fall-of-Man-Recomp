@@ -62,15 +62,18 @@ int sys_memory_in_user_windows(uint32_t addr)
     # One reservation ledger for 330 and direct 341 blocks. Re-scan gaps
     # after free, never hand direct blocks to the search-and-map bridge.
     r1_hook(ce "        { SYS_MEM_OVERFLOW_BASE, sys_mem_overflow_end() },\n" "")
-    r1_hook(ce "static uint32_t s_mapper_bump_ptr = SYS_MAPPER_BASE;" "")
-    r1_hook(ce "    s_mapper_bump_ptr = SYS_MAPPER_BASE;\n" "")
+    # PS3_MAPPER_BASE (CE 4e9e228a) moves where the gap search starts.
+    r1_hook(ce "static uint32_t s_mapper_bump_ptr = SYS_MAPPER_BASE;"
+        "static uint32_t s_r1_mapper_base = SYS_MAPPER_BASE;   /* PS3_MAPPER_BASE */")
+    r1_hook(ce "    s_mapper_bump_ptr = SYS_MAPPER_BASE;\n" "    s_r1_mapper_base = SYS_MAPPER_BASE;\n")
+    r1_hook(ce "s_mapper_bump_ptr = (uint32_t)v;" "s_r1_mapper_base = (uint32_t)v;")
     r1_hook(ce "mapper_address(uint64_t requested, uint64_t alignment)"
         "mapper_address(uint64_t requested, uint64_t alignment, int direct)")
     r1_hook(ce "    uint64_t addr = ((uint64_t)s_mapper_bump_ptr" [=[    int slot = 0;
     while (slot < SYS_MEMORY_ALLOC_MAX && s_mapper_reservations[slot].start) ++slot;
     if (slot == SYS_MEMORY_ALLOC_MAX) return 0;
     if (alignment < VM_PAGE_SIZE) alignment = VM_PAGE_SIZE;
-    uint64_t addr = ((uint64_t)SYS_MAPPER_BASE]=])
+    uint64_t addr = ((uint64_t)s_r1_mapper_base]=])
     r1_hook(ce "        uint64_t next = s_image_query ? s_image_query(addr," [=[        if (addr + size > SYS_MAPPER_END) return 0;
         uint64_t next = s_image_query ? s_image_query(addr,]=])
     r1_hook(ce "        if (next == addr) break;" [=[        for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
