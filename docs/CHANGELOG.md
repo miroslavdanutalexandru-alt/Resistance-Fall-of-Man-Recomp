@@ -30,6 +30,9 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   frame-time CSV and history row were written. The report is now finished first.
 - Benchmark summary (.txt) now lists how long the game waited on each SPU job list
   (caller, total and per-frame ms, longest wait), to find what holds the frame back.
+  It also times the tagged wait functions (0xB7B8C, 0x70408, 0x10A530, 0x91CA0, 0x1C05C)
+  and the RSX label waits (flip label 0x7F01C, counter 0xD7570, report 0x91CA0), split
+  into the time until the FIFO walker caught up (`get` = `put`) and the rest.
   `RFOM_WAITSTAT=0` = off.
 - CE build: the sound-mixer job clears its newly allocated memory blocks natively
   instead of one 16-byte store at a time (same result, checked loop by loop).

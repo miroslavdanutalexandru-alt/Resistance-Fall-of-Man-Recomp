@@ -288,11 +288,13 @@ static thread_local int t_spin_meter = 0;
 static double s_spin_wait_ms = 0, s_phys_wait_ms = 0;
 static const unsigned s_jw_tag[] = { 0xB7B8Cu, 0x70408u, 0x10A530u, 0x91CA0u, 0x1C05Cu };
 static double s_jw_ms[sizeof s_jw_tag / sizeof s_jw_tag[0]];
-extern "C" unsigned long long rfom_ftw_now(void) { return PS3_FT_ON() || t_spin_meter ? ps3_ft_now() : 0ull; }
+#include "rfom_waitstat.h"   /* RFOM_WAITSTAT kind 2: the same spans in the benchmark summary */
+extern "C" unsigned long long rfom_ftw_now(void) { return PS3_FT_ON() || t_spin_meter || rfom_waitstat_on() ? ps3_ft_now() : 0ull; }
 extern "C" void rfom_ftw_span(unsigned tag, unsigned long long t0, ppu_context* ctx)
 {
     if (!t0) return;
     const unsigned long long t1 = ps3_ft_now();
+    if (t1 > t0) rfom_waitstat_span(tag, (uint32_t)ctx->lr, t1 - t0);
     if (t_spin_meter && t1 > t0)
         for (unsigned i = 0; i < sizeof s_jw_tag / sizeof s_jw_tag[0]; i++)
             if (s_jw_tag[i] == tag) { s_jw_ms[i] += (t1 - t0) / 1e6; break; }

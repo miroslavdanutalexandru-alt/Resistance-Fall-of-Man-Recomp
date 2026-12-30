@@ -114,6 +114,14 @@
 "add": [
 "        { rfom_ftw_span(0x91CA0u, _ftw0, ctx); return; }"
 ]
+},
+{
+"at": 97,
+"ctx": "        { int64_t a = (int64_t)R_0; int64_t b = (int64_t)0; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((R_xer >> 31) & 1u); ctx->cr = R_cr = (R_cr & ~(0xFu << 0)) | (cr_val << 0); }",
+"rm": [],
+"add": [
+"        rfom_rsxwait(0x91CA0u, (uint32_t)vm_read64_fast(R_1 + 0x10), !((R_cr >> 1) & 1));   /* RFOM_WAITSTAT: report */"
+]
 }
 ],
 "func_000B674C": [
@@ -1425,6 +1433,26 @@
 "        rfom_waitstat(1, (uint32_t)R_8, (uint32_t)ctx->lr, (int)R_3);"
 ]
 }
+],
+"func_0007F01C": [
+{
+"at": 67,
+"ctx": "        { int64_t a = (int32_t)R_0; int64_t b = (int32_t)R_11; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((R_xer >> 31) & 1u); ctx->cr = R_cr = (R_cr & ~(0xFu << 0)) | (cr_val << 0); }",
+"rm": [],
+"add": [
+"        rfom_rsxwait(0x7F01Cu, (uint32_t)vm_read64_fast(R_1 + 0x150), (int)((R_cr >> 1) & 1));   /* RFOM_WAITSTAT: flip label */"
+]
+}
+],
+"func_000D7570": [
+{
+"at": 22,
+"ctx": "        { uint64_t a = (uint32_t)R_3; uint64_t b = (uint32_t)R_31; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((R_xer >> 31) & 1u); ctx->cr = R_cr = (R_cr & ~(0xFu << 4)) | (cr_val << 4); }",
+"rm": [],
+"add": [
+"        rfom_rsxwait(0xD7570u, (uint32_t)vm_read64_fast(R_1 + 0x90), !(((R_cr >> 1) & 1) || ((R_cr >> 7) & 1)));   /* RFOM_WAITSTAT */"
+]
+}
 ]
 },
 "preamble": [
@@ -1492,7 +1520,8 @@
 "extern \"C\" int rfom_native_bucketer(ppu_context* ctx, uint32_t toc);   /* RFOM_NATIVE_BUCKETER (project/stubs.cpp) */",
 "extern \"C\" float rfom_hf_leap_left(uint64_t obj, float left);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */",
 "extern \"C\" void rfom_hf_leap_rec(uint64_t obj);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */",
-"extern \"C\" void rfom_waitstat(int kind, uint32_t list, uint32_t lr, int done);"
+"extern \"C\" void rfom_waitstat(int kind, uint32_t list, uint32_t lr, int done);",
+"extern \"C\" void rfom_rsxwait(uint32_t site, uint32_t lr, int done);"
 ],
 "header": [
 {
