@@ -123,6 +123,12 @@ file(READ "${walker}" original)
 chimera_native_ce_get(original patched)
 native_ce_diagnostics(r1_native_ce_video "${video}" patched)
 chimera_native_ce_gcm_extensions(patched patched)
+# GCM_FLIP_TRAILER (flip_trailer.inc): the end-of-kick label release after a flip, in the same drain pass.
+include(source_hook.cmake)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/flip_trailer.inc")
+r1_hook(patched "/* The diagnostic switches below are tested on every drain pass"
+    "#include \"${CMAKE_CURRENT_SOURCE_DIR}/flip_trailer.inc\"\n/* The diagnostic switches below are tested on every drain pass")
+r1_hook(patched "{ why = \"flip\"; break; }" "{ r1_flip_trailer_release(put); why = \"flip\"; break; }")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/r1_native_ce_video")
 option(R1_NATIVE_CE_GAME "Link the lifted R1 game without launching it" OFF)
 option(R1_CE_D24_ROUND "Preserve the D24 endpoint when sampling packed depth" ${R1_NATIVE_CE_GAME})

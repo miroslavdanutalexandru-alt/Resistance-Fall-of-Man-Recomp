@@ -120,6 +120,7 @@
 "ctx": "        { int64_t a = (int64_t)R_0; int64_t b = (int64_t)0; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((R_xer >> 31) & 1u); ctx->cr = R_cr = (R_cr & ~(0xFu << 0)) | (cr_val << 0); }",
 "rm": [],
 "add": [
+"        if (((R_cr >> 1) & 1) && rfom_report_nowait(vm_read32(R_31 + 8))) ctx->cr = R_cr = (R_cr & ~0xFu) | 4u;   /* RFOM_REPORT_NOWAIT */",
 "        rfom_rsxwait(0x91CA0u, (uint32_t)vm_read64_fast(R_1 + 0x10), !((R_cr >> 1) & 1));   /* RFOM_WAITSTAT: report */"
 ]
 }
@@ -1521,7 +1522,8 @@
 "extern \"C\" float rfom_hf_leap_left(uint64_t obj, float left);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */",
 "extern \"C\" void rfom_hf_leap_rec(uint64_t obj);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */",
 "extern \"C\" void rfom_waitstat(int kind, uint32_t list, uint32_t lr, int done);",
-"extern \"C\" void rfom_rsxwait(uint32_t site, uint32_t lr, int done);"
+"extern \"C\" void rfom_rsxwait(uint32_t site, uint32_t lr, int done);",
+"extern \"C\" int rfom_report_nowait(uint32_t value);   /* RFOM_REPORT_NOWAIT (project/rfom_waitstat.cpp) */"
 ],
 "header": [
 {

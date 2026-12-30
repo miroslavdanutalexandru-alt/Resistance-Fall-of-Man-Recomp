@@ -33,14 +33,20 @@ PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (
               "25A1374835FBDA55598C687CA494392766E38EC6EACEC0CB750A6197952614C1"),
     "bundle": ("47D85927D4821309B9508C16DC1D659C7BE1933E4599DCEB7B7DAB6FB98DA984",   # + RFOM_WAITSTAT + RFOM_LS_FILL host-admit
                "3B988B376133EF6FD8FB362924A0A9418879CE0757076457FD345815D6ED26A6"),
-    "waits": (None, None),   # + RFOM_WAITSTAT kinds 2/3, bucketer default off; pinned after the build
+    "waits": (None, None),   # + RFOM_WAITSTAT kinds 2/3, GCM_FLIP_TRAILER, RFOM_REPORT_NOWAIT; pinned after the build
 }
+_PRE = {"GCM_FLIP_TRAILER": "0", "RFOM_REPORT_NOWAIT": "0"}   # the waits as before both fixes
 SERIES = {   # series -> {mode: (exe arm, extra env)}
     "kick": {"0": ("fast1", {"SPU_POLL_KICK_WAKE": "0"}), "1": ("fast1", {})},
     "fast": {"0": ("fast0", {}), "1": ("fast1", {})},
     "bucket": {"0": ("bundle", {"RFOM_NATIVE_BUCKETER": "0"}), "1": ("bundle", {"RFOM_NATIVE_BUCKETER": "1"})},
-    # wait budget: RFOM_WAITSTAT kinds 0-3 in every run; 1 = also PPU_WAITPROF (usleep/HLE ms by guest site)
-    "waits": {"0": ("waits", {}), "1": ("waits", {"PPU_WAITPROF": "1"})},
+    # wait budget, both fixes off: RFOM_WAITSTAT kinds 0-3 in every run; 1 = also PPU_WAITPROF (usleep/HLE ms by site)
+    "waits": {"0": ("waits", dict(_PRE)), "1": ("waits", dict(_PRE, PPU_WAITPROF="1"))},
+    # flip-label trailer A/B (RFOM_REPORT_NOWAIT off in both)
+    "trailer": {"0": ("waits", {"GCM_FLIP_TRAILER": "0", "RFOM_REPORT_NOWAIT": "0"}),
+                "1": ("waits", {"RFOM_REPORT_NOWAIT": "0"})},
+    # report no-wait A/B on top of the trailer
+    "nowait": {"0": ("waits", {"RFOM_REPORT_NOWAIT": "0"}), "1": ("waits", {})},
 }
 
 

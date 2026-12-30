@@ -84,6 +84,17 @@ extern "C" void rfom_waitstat_span(uint32_t tag, uint32_t lr, uint64_t ns)
     add(2, tag, lr, (LONG64)((double)ns * (double)s_freq / 1e9));
 }
 
+/* RFOM_REPORT_NOWAIT (default on, =0 off): func_00091CA0 polls the 8-byte timestamp of the frame's last ZPASS
+ * report, then reads the reports' value words. The runtime's walker writes GET_REPORT synchronously and always
+ * stores 0xFFFF for a ZPASS report, and the flip (func_0009165C) clears only the timestamps, so a value word
+ * already reading 0xFFFF is the value the walker will write: the wait only waits for the walker. */
+extern "C" int rfom_report_nowait(uint32_t value)
+{
+    static int en = -1;
+    if (en < 0) { const char* e = getenv("RFOM_REPORT_NOWAIT"); en = !(e && e[0] == '0'); }
+    return en && value == 0xFFFFu;
+}
+
 /* A wait is the run of "not done" checks at one (site, caller) ending in "done". A check more than 100 ms after
  * the previous one starts a new wait: the guest loops time out after ~2.5 s / 0.2 s and leave without a "done". */
 extern "C" void rfom_rsxwait(uint32_t site, uint32_t lr, int done)

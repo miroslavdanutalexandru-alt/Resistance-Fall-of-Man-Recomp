@@ -34,6 +34,12 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   and the RSX label waits (flip label 0x7F01C, report 0x91CA0, plus the PPU worker-job wait 0xD7570), split
   into the time until the FIFO walker caught up (`get` = `put`) and the rest.
   `RFOM_WAITSTAT=0` = off.
+- CE build: the RSX now writes the label the game's next frame waits for (0x41)
+  right after the flip, as on the PS3, instead of on the walker's next pass, so the
+  main thread can start its next frame sooner. `GCM_FLIP_TRAILER=0` = the old order.
+- CE build: the game no longer waits for the FIFO walker to reach its occlusion
+  reports (0x91CA0) when the report's value is already final (the CE walker always
+  writes 0xFFFF there). `RFOM_REPORT_NOWAIT=0` = always wait.
 - CE build: the sound-mixer job clears its newly allocated memory blocks natively
   instead of one 16-byte store at a time (same result, checked loop by loop).
   `RFOM_LS_FILL=0` = the original loop.
