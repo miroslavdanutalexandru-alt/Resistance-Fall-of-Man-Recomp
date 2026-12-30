@@ -1617,7 +1617,7 @@ static struct PcExtraInit {
 #elif defined(R1_CE_USER_PLAY)
         /* CE play: r1_ce_window.c's quit thread runs the PC UI (movie skip, controller-lost pause,
          * F9 extras, photo mode, crosshair). RFOM_CE_PC_UI=0: off. */
-        if (envi("CE_PC_UI", 1)) { g_pc_ui_tick = ui_tick; g_pc_want_pause = want_pause; }
+        if (envi("CE_PC_UI", 1)) { g_pc_ui_tick = ui_tick; g_pc_want_pause = want_pause; g_pc_more_menu = more_menu_req; }
 #endif
     }
 } s_pcextra_init;

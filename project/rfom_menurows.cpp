@@ -1545,7 +1545,7 @@ static std::string guest_str(uint32_t ea, size_t max)
     for (size_t i = 0; i < max; i++) { const char c = (char)vm_base[ea + i]; if (!c) break; r += c; }
     return r;
 }
-#ifdef R1_NATIVE_CE_HOST
+#if defined(R1_NATIVE_CE_HOST) && !defined(R1_CE_USER_PLAY)   /* CE play: r1_ce_pcmenu.inc (V18) */
 static constexpr int renderer_rows() { return 0; }
 #else
 static int renderer_rows() { return rfom_pm_rows(); }

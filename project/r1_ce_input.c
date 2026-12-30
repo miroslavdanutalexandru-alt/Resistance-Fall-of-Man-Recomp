@@ -99,6 +99,16 @@ void cellpad_set_glyph_pref(const char* v)
             (!_stricmp(v, "keys") || !_stricmp(v, "keyboard")) ? 0 : -1;
 }
 
+/* the PC menu (r1_ce_pcmenu.inc): live mouse sensitivity, as OLD cellPad.c */
+double cellpad_mouse_sens(void) { return s_kbm_sens; }
+void cellpad_set_mouse_sens(double s)
+{
+    if (!(s >= 0.1)) s = 0.1;
+    if (s > 4.0) s = 4.0;
+    s_kbm_sens = s;
+    g_ml_deg_per_count = s_ml_deg * s_kbm_sens;
+}
+
 static void update_device(void)
 {
     int kind = cellPad_host_kind(0);

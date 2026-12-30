@@ -17,6 +17,15 @@ void cellPad_poll(void) { ++s_polls; }
 void cellPad_set_remap(cellPad_remap_fn fn) { (void)fn; }
 void port_access_keys_focus(int focused) { ++s_ak_calls; s_ak_last = focused; }
 
+/* V18 PC menu: the live setters it calls */
+static double s_sens_live = 1.0, s_fov_live, s_gun_live;
+static char s_glyph_live[32] = "?";
+double cellpad_mouse_sens(void) { return s_sens_live; }
+void cellpad_set_mouse_sens(double s) { s_sens_live = s; }
+void cellpad_set_glyph_pref(const char* v) { snprintf(s_glyph_live, sizeof s_glyph_live, "%s", v ? v : "(null)"); }
+void rfom_fov_set_live(double deg) { s_fov_live = deg; }
+void rfom_gunfov_set_live(double deg) { s_gun_live = deg; }
+
 static int fails;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++fails; } } while (0)
 
@@ -243,6 +252,202 @@ static char* slurp(const char* path)
     return s;
 }
 
+static int file_is(const char* path, const char* want)
+{
+    char* s = slurp(path);
+    if (s) { char* w = s; for (char* r = s; *r; ++r) if (*r != '\r') *w++ = *r; *w = 0; }   /* text-mode writes */
+    int ok = s && !strcmp(s, want);
+    if (!ok) fprintf(stderr, "  %s = [%s]\n  want [%s]\n", path, s ? s : "(none)", want);
+    free(s);
+    return ok;
+}
+
+static void put(const char* path, const char* text)
+{
+    FILE* f = fopen(path, "wb");
+    if (f) { fputs(text, f); fclose(f); }
+}
+
+static int s_prompt_ret, s_prompt_calls, s_more_calls;
+static int fake_prompt(void) { ++s_prompt_calls; return s_prompt_ret; }
+static void fake_more(void) { ++s_more_calls; }
+
+/* V18: OLD rsx_pc_menu.inc's F10 PC menu on the CE window (r1_ce_pcmenu.inc) */
+static void test_pcmenu(void)
+{
+    char tmp[MAX_PATH], dir[MAX_PATH], old[MAX_PATH];
+    GetCurrentDirectoryA(MAX_PATH, old);
+    GetTempPathA(MAX_PATH, tmp);
+    snprintf(dir, sizeof dir, "%sr1_pcmenu_%lu", tmp, GetCurrentProcessId());
+    CreateDirectoryA(dir, NULL);
+    CHECK(SetCurrentDirectoryA(dir));
+
+    /* pm_file_set: the first matching line is replaced (blanks / case ignored), repeats dropped,
+     * appended when missing, "" removes it, a header only on a new file, no temp file left */
+    put("a.txt", "x=1\n  KEY=old\ny=2\nkey=dup\n");
+    CHECK(pm_file_set("a.txt", "key=", "key=new", NULL));
+    CHECK(file_is("a.txt", "x=1\nkey=new\ny=2\n"));
+    CHECK(pm_file_set("a.txt", "z=", "z=3", "HDR"));
+    CHECK(file_is("a.txt", "x=1\nkey=new\ny=2\nz=3\n"));
+    CHECK(pm_file_set("a.txt", "key=", "", NULL));
+    CHECK(file_is("a.txt", "x=1\ny=2\nz=3\n"));
+    CHECK(pm_file_set("none.txt", "k=", "", NULL) == 1 && GetFileAttributesA("none.txt") == INVALID_FILE_ATTRIBUTES);
+    CHECK(pm_file_set("new.bat", "set \"A=", "set \"A=1\"", "@echo off"));
+    CHECK(file_is("new.bat", "@echo off\nset \"A=1\"\n"));
+    CHECK(GetFileAttributesA("a.txt.pcmenu.tmp") == INVALID_FILE_ATTRIBUTES);
+
+    /* the options: the running value from the env, the saved one from settings.ini, a hand value kept */
+    put("settings.ini", "fps=90\nfov=100\n");
+    put("controls.txt", "# c\n  mouse_sensitivity = 1.50\nfoo = 1\n");
+    env("CHILD_RFOM_FPS="); env("RFOM_FPS=60"); env("RSX_FSR="); env("RFOM_FOV=95"); env("RFOM_GUN_FOV=");
+    env("RFOM_PAD_GLYPHS=");
+    s_sens_live = 1.0;
+    CHECK(rfom_pm_rows() == 6);
+    char t[64], v[64];
+    rfom_pm_row(PM_FPS, t, sizeof t, v, sizeof v);
+    CHECK(!strcmp(t, "Frame rate") && !strcmp(v, "90 (restart)"));
+    CHECK(s_pm[PM_FPS].run == 4 && s_pm[PM_FPS].sel == 7);
+    rfom_pm_row(PM_FSR, t, sizeof t, v, sizeof v);
+    CHECK(!strcmp(v, "Off  (PS3 original)"));
+    rfom_pm_row(PM_SENS, t, sizeof t, v, sizeof v);
+    CHECK(!strcmp(t, "Mouse sensitivity") && !strcmp(v, "1.50x"));   /* controls.txt over the pad code */
+    rfom_pm_row(PM_FOV, t, sizeof t, v, sizeof v);
+    CHECK(!strcmp(v, "100") && s_pm[PM_FOV].n == 6 && !strcmp(s_pm[PM_FOV].ch[5].value, "95"));
+    rfom_pm_row(PM_GUNFOV, t, sizeof t, v, sizeof v);
+    CHECK(!strcmp(v, "50  (PS3 original)"));
+    rfom_pm_row(6, t, sizeof t, v, sizeof v);
+    CHECK(!t[0] && !v[0]);
+
+    /* changes: written to the launcher's files, the live ones applied at once */
+    rfom_pm_change(PM_FOV, 1);
+    CHECK(s_fov_live == 110.0);
+    CHECK(file_is("settings.ini", "fps=90\nfov=110\n"));
+    CHECK(file_is("settings.bat", "@echo off\nset \"RFOM_FOV=110\"\n"));
+    rfom_pm_change(PM_GUNFOV, -5);   /* any step is one choice, wrapping */
+    CHECK(s_gun_live == 80.0 && file_is("settings.ini", "fps=90\nfov=110\ngunfov=80\n"));
+    rfom_pm_change(PM_PROMPTS, 2);
+    CHECK(!strcmp(s_glyph_live, "keys"));
+    rfom_pm_change(PM_PROMPTS, -1);
+    CHECK(!strcmp(s_glyph_live, ""));   /* Auto: the line leaves settings.bat */
+    CHECK(file_is("settings.bat", "@echo off\nset \"RFOM_FOV=110\"\nset \"RFOM_GUN_FOV=80\"\n"));
+    rfom_pm_change(PM_FPS, 0);   /* no step */
+    CHECK(s_pm[PM_FPS].sel == 7);
+    rfom_pm_change(PM_FPS, 1);
+    rfom_pm_row(PM_FPS, t, sizeof t, v, sizeof v);
+    CHECK(!strcmp(v, "120 (restart)") && file_is("settings.ini", "fps=120\nfov=110\ngunfov=80\npadglyphs=\n"));
+    /* sensitivity: 0.05 steps from the rounded value, 0.1..4.0, into controls.txt */
+    s_pm_sens = 1.53;
+    rfom_pm_change(PM_SENS, 1);
+    CHECK(fabs(s_pm_sens - 1.60) < 1e-9 && fabs(s_sens_live - 1.60) < 1e-9);
+    CHECK(file_is("controls.txt", "# c\nmouse_sensitivity = 1.60\nfoo = 1\n"));
+    s_pm_sens = 4.0;
+    rfom_pm_change(PM_SENS, 1);
+    CHECK(s_pm_sens == 4.0 && fabs(s_sens_live - 1.60) < 1e-9);   /* at the end: nothing written */
+    s_pm_sens = 0.12;
+    rfom_pm_change(PM_SENS, -1);
+    CHECK(fabs(s_pm_sens - 0.1) < 1e-9);
+
+    /* input: CE's pad bits and the stick as OLD's XInput, repeat after 400 ms then every 110 ms */
+    CHECK(pm_pad_bits(R1W_XA, 0) == PM_YES && pm_pad_bits(R1W_XB, 0) == PM_NO);
+    CHECK(pm_pad_bits(R1W_XSTART, 0) == PM_CLOSE && pm_pad_bits(R1W_XBACK, 0) == PM_CLOSE);
+    CHECK(pm_pad_bits(R1W_XUP | R1W_XDOWN | R1W_XLEFT | R1W_XRIGHT, 0) == (PM_UP | PM_DOWN | PM_LEFT | PM_RIGHT));
+    CHECK(pm_pad_bits(R1W_XX | R1W_XY, PM_UP) == PM_UP);
+    CHECK(pm_stick_bits(0, 20001) == PM_UP && pm_stick_bits(0, 20000) == 0 && pm_stick_bits(-20001, -20001) == (PM_LEFT | PM_DOWN));
+    CHECK(pm_stick_bits(20001, 0) == PM_RIGHT);
+    {
+        int prev = 0; ULONGLONG rep = 0;
+        CHECK(pm_edges_at(PM_UP, &prev, 1000, &rep) == PM_UP);
+        CHECK(pm_edges_at(PM_UP, &prev, 1399, &rep) == 0);
+        CHECK(pm_edges_at(PM_UP, &prev, 1400, &rep) == PM_UP);
+        CHECK(pm_edges_at(PM_UP, &prev, 1509, &rep) == 0);
+        CHECK(pm_edges_at(PM_UP, &prev, 1510, &rep) == PM_UP);
+        CHECK(pm_edges_at(PM_UP | PM_YES, &prev, 1520, &rep) == PM_YES);
+        CHECK(pm_edges_at(0, &prev, 1530, &rep) == 0 && rep == 0);
+        CHECK(pm_edges_at(PM_YES, &prev, 5000, &rep) == PM_YES && pm_edges_at(PM_YES, &prev, 9000, &rep) == 0);
+    }
+
+    /* the pages: Resume / PC Options / [More PC Options] / Quit to Desktop */
+    int armed = 1;
+    s_pm_prompt = fake_prompt;
+    g_pc_more_menu = NULL;
+    s_pm_page = 0; s_pm_sel = 0;
+    CHECK(pm_rows() == 3 && !strcmp(pm_label(2), "Quit to Desktop"));
+    CHECK(pm_handle(NULL, PM_UP, 0, &armed) == -1 && s_pm_sel == 2);
+    CHECK(pm_handle(NULL, PM_DOWN, 0, &armed) == -1 && s_pm_sel == 0);
+    CHECK(pm_handle(NULL, PM_LEFT, 0, &armed) == -1 && s_pm_sel == 0 && s_pm_page == 0);
+    CHECK(pm_handle(NULL, PM_YES, 0, &armed) == 0);              /* Resume */
+    CHECK(pm_handle(NULL, PM_CLOSE, 0, &armed) == 0);
+    CHECK(pm_handle(NULL, PM_NO, 0, &armed) == 0);
+    s_pm_sel = 2; s_prompt_ret = 0; s_prompt_calls = 0;
+    CHECK(pm_handle(NULL, PM_YES, 0, &armed) == -1 && s_prompt_calls == 1 && armed == 0 && s_pm_page == 0);
+    s_prompt_ret = 1; armed = 1;
+    CHECK(pm_handle(NULL, 0, 1, &armed) == 1 && s_prompt_calls == 2);   /* a click on Quit to Desktop */
+    CHECK(pm_handle(NULL, 0, -1, &armed) == -1 && s_prompt_calls == 2); /* a right click on the main page */
+    s_pm_sel = 1;
+    CHECK(pm_handle(NULL, PM_YES, 0, &armed) == -1 && s_pm_page == 1 && s_pm_sel == 0);
+    CHECK(pm_rows() == PM_COUNT + 1 && !strcmp(pm_label(PM_COUNT), "Back"));
+    {
+        char b[256];
+        const int was = s_pm[PM_FPS].sel;
+        CHECK(pm_handle(NULL, PM_LEFT, 0, &armed) == -1 && s_pm[PM_FPS].sel == was - 1);
+        pm_value(PM_FPS, b, sizeof b);
+        CHECK(!strcmp(b, "<   90 *   >"));
+        CHECK(pm_handle(NULL, 0, -1, &armed) == -1 && s_pm[PM_FPS].sel == was - 2);   /* right click: back one */
+        pm_value(PM_FPS, b, sizeof b);
+        CHECK(!strcmp(b, "<   82 *   >"));
+        pm_help(b, sizeof b);
+        CHECK(strstr(b, "* Applies the next time the game starts.") != NULL);
+        s_pm_sel = PM_SENS;
+        pm_value(PM_SENS, b, sizeof b);
+        CHECK(!strcmp(b, "<   0.10x   >"));
+    }
+    CHECK(pm_handle(NULL, PM_UP, 0, &armed) == -1 && s_pm_sel == PM_SENS - 1);
+    s_pm_sel = PM_COUNT;
+    CHECK(pm_handle(NULL, PM_RIGHT, 0, &armed) == -1 && s_pm_page == 1);   /* Back has no value */
+    CHECK(pm_handle(NULL, PM_YES, 0, &armed) == -1 && s_pm_page == 0 && s_pm_sel == 1);
+    s_pm_page = 1; s_pm_sel = 3;
+    CHECK(pm_handle(NULL, PM_NO, 0, &armed) == -1 && s_pm_page == 0 && s_pm_sel == 1);
+    s_pm_page = 1;
+    CHECK(pm_handle(NULL, PM_CLOSE, 0, &armed) == 0);
+    /* More PC Options (rfom_pcextra.cpp's F9 menu) once installed */
+    g_pc_more_menu = fake_more;
+    s_pm_page = 0; s_pm_sel = 2; s_prompt_calls = 0;
+    CHECK(pm_rows() == 4 && !strcmp(pm_label(2), "More PC Options") && !strcmp(pm_label(3), "Quit to Desktop"));
+    CHECK(pm_handle(NULL, PM_YES, 0, &armed) == 0 && s_more_calls == 1 && s_prompt_calls == 0);
+    s_pm_sel = 3;
+    CHECK(pm_handle(NULL, PM_YES, 0, &armed) == 1 && s_prompt_calls == 1);
+    {
+        char b[160];
+        s_pm_sel = 3; pm_help(b, sizeof b);
+        CHECK(!strncmp(b, "Waits for any save", 18));
+        s_pm_sel = 2; pm_help(b, sizeof b);
+        CHECK(!strncmp(b, "Key bindings", 12));
+    }
+    g_pc_more_menu = NULL;
+    s_pm_prompt = r1w_prompt_run;
+
+    SetCurrentDirectoryA(old);
+    const char* files[] = { "a.txt", "new.bat", "settings.ini", "settings.bat", "controls.txt" };
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i) {
+        char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\%s", dir, files[i]); DeleteFileA(p);
+    }
+    RemoveDirectoryA(dir);
+}
+
+/* F10 & co.: the PC menu unless RFOM_MENU_PC=0 (then the quit prompt alone, as before) */
+static void test_menu_switch(const char* mode, const char* window_src)
+{
+    CHECK(pm_enabled() == (strcmp(mode, "off") != 0));
+    char* src = slurp(window_src);
+    CHECK(src != NULL);
+    if (src) {
+        const char* thread = strstr(src, "static DWORD WINAPI r1w_quit_thread(LPVOID unused)");
+        const char* call = thread ? strstr(thread, "if (pm_enabled() ? pm_run() : r1w_prompt_run()) r1w_quit_clean(\"quit to desktop\");") : NULL;
+        CHECK(thread && call);
+        free(src);
+    }
+}
+
 static void test_engine(const char* path)
 {
     char* src = slurp(path);
@@ -260,12 +465,15 @@ static void test_engine(const char* path)
 
 int main(int argc, char** argv)
 {
+    if (argc > 2 && !strcmp(argv[2], "off")) env("RFOM_MENU_PC=0");
     test_config();
     test_filter();
     test_focus();
     test_quit_timing();
     test_pads();
     test_tick();
+    test_pcmenu();
+    test_menu_switch(argc > 2 ? argv[2] : "on", R1_WINDOW_SRC);
     if (argc > 1) test_engine(argv[1]);
     else { fprintf(stderr, "FAIL no engine path\n"); ++fails; }
     if (fails) return 1;

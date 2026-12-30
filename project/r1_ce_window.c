@@ -10,7 +10,8 @@
  *   - RSX_FOCUS_PAUSE (default 1) / RSX_FOCUS_MUTE (default = pause): pause
  *     and mute while the window is in the background or minimised.
  *   - RFOM_QUIT_PROMPT (default 1): F10, Esc held 1 s or Start held 1.5 s
- *     shows "Quit to desktop?" (Enter / A = yes, Esc / B = no). The X and
+ *     open the PC menu (r1_ce_pcmenu.inc; RFOM_MENU_PC=0: straight to
+ *     "Quit to desktop?", Enter / A = yes, Esc / B = no). The X and
  *     Alt+F4 quit without asking. Either way the process first waits (up to
  *     30 s) for a save in progress. ESC_CLOSES=1 quits on Esc.
  *   - cellpad_menu_buttons: every host pad's buttons as XInput bits, for the
@@ -20,7 +21,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "cellPad.h"
+#include "../ps3recomp/include/ps3emu/port_pc_extras.h"   /* pcx_ui_* (PORT_UI_SCALE) */
 #ifndef R1_WINDOW_TEST
 #include "port_access_keys.h"
 #else
@@ -54,6 +57,7 @@ extern int (*volatile r1_window_filter)(void*, unsigned, uintptr_t, intptr_t, in
 /* rfom_pcextra.cpp: its menus, photo mode and controller-lost pause */
 void (*volatile g_pc_ui_tick)(void* hwnd, int focused, int other_prompt);
 int (*volatile g_pc_want_pause)(void);
+void (*volatile g_pc_more_menu)(void);   /* the PC menu's "More PC Options" row */
 
 static struct { int alt_menu_fix, focus_pause, focus_mute, quit_prompt, esc_closes; } s_cfg;
 static HWND s_hwnd;
@@ -326,6 +330,8 @@ static int r1w_prompt_run(void)   /* 1 = quit */
     return result;
 }
 
+#include "r1_ce_pcmenu.inc"   /* V18: Resume / PC Options / Quit to Desktop (RFOM_MENU_PC=0 off) */
+
 /* Esc held 1 s or Start held 1.5 s while the window is in front asks to quit. */
 static int r1w_hold_due(ULONGLONG now, int esc, int start, ULONGLONG* esc_t, ULONGLONG* start_t)
 {
@@ -359,7 +365,7 @@ static DWORD WINAPI r1w_quit_thread(LPVOID unused)
         g_rfom_input_block = 1;
         s_quit_prompt = 1;
         r1w_focus_update();
-        if (r1w_prompt_run()) r1w_quit_clean("quit to desktop");
+        if (pm_enabled() ? pm_run() : r1w_prompt_run()) r1w_quit_clean("quit to desktop");
         InterlockedCompareExchange(&s_quit_req, 0, 1);
         s_quit_prompt = 0;
         g_rfom_input_block = 0;

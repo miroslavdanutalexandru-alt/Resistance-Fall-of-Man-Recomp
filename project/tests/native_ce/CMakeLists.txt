@@ -213,9 +213,12 @@ file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_engine.c" CONTENT "@vk_engine@" @
 set(y_engine "${generated}/rsx_vulkan_engine.c")
 add_executable(test_r1_window test_r1_window.c)
 target_include_directories(test_r1_window PRIVATE "${R1_CE_ROOT}/libs/input" "${R1_CE_ROOT}/include")
-target_compile_definitions(test_r1_window PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_compile_definitions(test_r1_window PRIVATE _CRT_SECURE_NO_WARNINGS
+    "R1_WINDOW_SRC=\"${CMAKE_CURRENT_SOURCE_DIR}/../../r1_ce_window.c\"")
 target_link_libraries(test_r1_window PRIVATE user32 gdi32)
 add_test(NAME r1_window COMMAND test_r1_window "${y_engine}")
+# V18: F10 opens OLD's PC menu (r1_ce_pcmenu.inc); RFOM_MENU_PC=0 = the quit prompt alone
+add_test(NAME r1_window_menu_off COMMAND test_r1_window "${y_engine}" off)
 # Y16: odd-sized BC (HUD/menu DXT) stays exact on the Vulkan engine; OLD's D3D12 RGBA8 path is not needed.
 add_executable(test_y16_bc_unaligned test_y16_bc_unaligned.c "${video}/rsx_texture_layout.c")
 target_include_directories(test_y16_bc_unaligned PRIVATE "${video}" "${R1_CE_ROOT}/include")
