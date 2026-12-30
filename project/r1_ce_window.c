@@ -56,7 +56,7 @@ extern volatile long rsx_focus_paused;      /* main.cpp: the frame clock stops d
 extern volatile int g_ps3_host_paused;       /* sys_ppu_thread.c: SPU polls nap while set */
 extern volatile long g_ps3_host_pause_gen;   /* sys_ppu_thread.c: stall logs skip pauses */
 extern volatile long g_ps3_audio_mute_rt;    /* cellAudio.c */
-extern volatile long g_ps3_savedata_busy;    /* cellSaveData.c */
+int ps3_savedata_busy(void);                 /* CE cellSaveData.c: saves in progress */
 extern volatile int g_rfom_input_block;      /* r1_controls.inc: the game sees no input */
 extern volatile int g_port_user_quit;        /* sysPrxForUser.c: a guest exit from now on is the player's */
 extern int (*volatile r1_window_filter)(void*, unsigned, uintptr_t, intptr_t, intptr_t*);
@@ -439,7 +439,7 @@ static void r1w_focus_update(void)
 /* Wait until no save has run for 400 ms (at most 30 s), then end. */
 static int r1w_save_settled(ULONGLONG now, ULONGLONG t0, ULONGLONG* idle_since)
 {
-    if (g_ps3_savedata_busy > 0) *idle_since = 0;
+    if (ps3_savedata_busy() > 0) *idle_since = 0;
     else if (!*idle_since) *idle_since = now;
     if (*idle_since && now - *idle_since >= 400) return 1;
     return now - t0 > 30000 ? 2 : 0;

@@ -7,7 +7,8 @@ volatile long rsx_focus_paused;
 volatile int g_ps3_host_paused;
 volatile long g_ps3_host_pause_gen;
 volatile long g_ps3_audio_mute_rt;
-volatile long g_ps3_savedata_busy;
+static volatile long g_ps3_savedata_busy;
+int ps3_savedata_busy(void) { return (int)g_ps3_savedata_busy; }
 volatile int g_rfom_input_block;
 volatile int g_port_user_quit;
 int (*volatile r1_window_filter)(void*, unsigned, uintptr_t, intptr_t, intptr_t*);

@@ -45,6 +45,7 @@ uint32_t g_ydkj_real_spurs_ea   = 0;   /* real CellSpurs instance EA (for the ta
 #include <time.h>
 #endif
 #include "spurs_mt.h"   /* Resistance port: lane pool size, CPU placement, targeted wakes */
+#include "../../runtime/spu/spu_poll_wake.h"   /* Resistance port: kicks wake job-list poll naps */
 #ifdef _WIN32
 #include <wchar.h>      /* swprintf: lane thread names */
 #endif
@@ -2597,6 +2598,7 @@ s32 cellSpursReadyCountStore(CellSpurs* spurs, CellSpursWorkloadId wid,
               s_workloads[wid].readyCount = value;
               vm_write8(fi->ea + SPURS_WKL_READY1 + wid, (u8)value);   /* coherent store (breaks SPU reservations) */
               spurs_kick_kernel(fi);   /* targeted: the kernel only, not every lane */
+              spu_poll_kick();         /* and a lane napping in a job-list poll (spu_poll_wake.h) */
               return CELL_OK;
           }
       } }
@@ -2618,6 +2620,7 @@ s32 cellSpursReadyCountStore(CellSpurs* spurs, CellSpursWorkloadId wid,
         _n++;
     }
     spurs_api_unlock(si);
+    spu_poll_kick();   /* spu_poll_wake.h */
     return CELL_OK;
 }
 

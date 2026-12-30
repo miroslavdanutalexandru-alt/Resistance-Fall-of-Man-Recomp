@@ -53,6 +53,18 @@ static inline int mfc_do_transfer(spu_context* spu,")
     const uint32_t op = cmd & ~7u;   /* GET*, PUT* without a class id;")
     r1_hook(dma "} else if (mfc_move_fast(spu, lsa, ea, size, op == MFC_GET_CMD)) {"
         "} else if ((r1_record_dma(spu, cmd, lsa, ea, size), mfc_move_fast(spu, lsa, ea, size, op == MFC_GET_CMD))) {")
+    # A SPURS kick (ReadyCountStore & co.) ends a lane's poll nap early instead
+    # of leaving it to the timer (SPU_POLL_KICK_WAKE=0: timer only). Pins
+    # before the waitable-timer nap keep Sleep(1) and get no hook.
+    set(poll_wake "${sdk}/runtime/spu/spu_poll_wake.h")
+    set(nap_wait "WaitForSingleObject(s_t, INFINITE); return; }")
+    string(FIND "${dma}" "${nap_wait}" r1_kick_wake)
+    if(r1_kick_wake GREATER -1)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${poll_wake}")
+        r1_hook(dma "static inline void spu_poll_nap(void)"
+            "#include \"${poll_wake}\"\nstatic inline void spu_poll_nap(void)")
+        r1_hook(dma "${nap_wait}" "(void)spu_poll_nap_wait(s_t); return; }")
+    endif()
     file(CONFIGURE OUTPUT "${out}/r1_dma.h" CONTENT "@dma@" @ONLY)
     r1_hook(channels "#include \"spu_dma.h\""
         "#include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ce_spu_hop.h\"
@@ -67,6 +79,9 @@ void spu_indirect_branch(spu_context* ctx)
         hook(ctx->resident_ovl);")
     if(WIN32 AND R1_CE_SPU_STOP_FIXTURE)
         r1_hook_spu_stop()
+    endif()
+    if(r1_kick_wake GREATER -1)
+        string(APPEND channels "\n#define SPU_POLL_WAKE_IMPL\n#include \"${poll_wake}\"\n")
     endif()
     set(src "${out}/spu_channels.c")
     file(CONFIGURE OUTPUT "${src}" CONTENT "@channels@
@@ -126,6 +141,12 @@ unsigned long spu_raw_host_tid(unsigned n)
     set(spurs_src "${R1_CE_ROOT}/libs/spurs/cellSpurs.c")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${spurs_src}")
     file(READ "${spurs_src}" spurs)
+    if(r1_kick_wake GREATER -1)
+        r1_hook(spurs "static void spurs_api_kick(struct SpursInst* si)"
+            "#include \"${poll_wake}\"\nstatic void spurs_api_kick(struct SpursInst* si)")
+        r1_hook(spurs "__atomic_fetch_add(&g_spurs_api_kicks, 1, __ATOMIC_RELAXED);"
+            "__atomic_fetch_add(&g_spurs_api_kicks, 1, __ATOMIC_RELAXED);\n    spu_poll_kick();")
+    endif()
     if(pin STREQUAL ce_admit_pin)
         set(lane_lookup "if (!si->ea || !si->kernel_live || lane >= si->nspus + si->nhandoff) continue;
         const unsigned index = lane < si->nspus ? lane : 6u + lane - si->nspus;")

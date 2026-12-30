@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdio.h>
 #include "../platform/win32_compat.h"
+#include "spu_poll_wake.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -1044,7 +1045,9 @@ static inline void spu_poll_nap(void)
             if (!s_t) s_t = CreateWaitableTimerExW(NULL, NULL, 0, 0x1F0003u); }
         if (s_t) {
             LARGE_INTEGER d; d.QuadPart = -(LONGLONG)s_us * 10;
-            if (SetWaitableTimer(s_t, &d, 0, NULL, NULL, FALSE)) { WaitForSingleObject(s_t, INFINITE); return; }
+            /* A job-list kick (cellSpursReadyCountStore) ends the nap early:
+             * spu_poll_wake.h. */
+            if (SetWaitableTimer(s_t, &d, 0, NULL, NULL, FALSE)) { (void)spu_poll_nap_wait(s_t); return; }
         }
     }
     Sleep(1);

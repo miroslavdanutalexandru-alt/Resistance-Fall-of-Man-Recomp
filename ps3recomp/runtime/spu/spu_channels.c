@@ -13,6 +13,8 @@
  */
 
 #include "spu_dma.h"
+#define SPU_POLL_WAKE_IMPL
+#include "spu_poll_wake.h"   /* defines the nap-wake slot table (include guard: once) */
 #include "../r1_ce_writer.h"
 extern volatile int g_ps3_host_paused; /* sys_ppu_thread.c: port pause */
 /* While the port has the game paused, every channel access is where an idle

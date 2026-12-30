@@ -6,6 +6,12 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- Faster SPU job pickup: when the game kicks a job list, an SPU lane that is
+  napping while it polls that list now wakes at once instead of waiting for its
+  nap timer to run out. York chains 7+ kick-and-wait steps per frame (draw sort,
+  collision, solver, culling, animation). `SPU_POLL_KICK_WAKE=0` restores the
+  timer-only nap.
+
 - Private York build only: `R1_CE_PHASE_A=ON` selects CE filesystem,
   save, system utility, stereo/5.1/7.1 audio and ATRAC adapters. The normal build
   is unchanged. Run `python runtime_inventory.py <build>` from
