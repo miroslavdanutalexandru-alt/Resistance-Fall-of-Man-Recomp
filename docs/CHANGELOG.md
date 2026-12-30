@@ -6,6 +6,14 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- CE build: faster SPU math. The SPU job code now does its float math the way
+  the PS3's SPUs do it (round toward zero), using the PC's own float
+  instructions instead of emulating the rounding step by step. Checked
+  bit-for-bit for every float operation in all 18 of the game's SPU programs.
+  York: +4.8 fps on average (48.1 -> 52.9), 1% lows 14 -> 21 fps, won 3/3
+  pairs. `SPU_FLOAT_RZ=0` = the old exact emulation.
+- Build: the game exe now gets a linker map file next to it (symbols for
+  profilers). `PORT_LINK_MAP=OFF` turns it off.
 - CE build: the per-frame render bucket sort (the game's SPU bucketer job) can
   now run as native C++ on the PPU, byte-for-byte the same output as the SPU job
   (checked by a test over 72 cases). Off by default (York: slower than the SPU

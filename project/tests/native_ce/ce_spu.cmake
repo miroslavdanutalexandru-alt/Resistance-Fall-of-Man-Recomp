@@ -18,6 +18,10 @@ function(r1_ce_channels output)
         "${spu}/spu_channels.c" "${spu}/spu_dma.h" "${old}")
     file(READ "${spu}/spu_channels.c" channels)
     r1_quiet_channels()
+    # SPU_FLOAT_RZ default ON for R1 (=0 off): every float op of all 18 lifted R1
+    # SPU programs is bit-exact under round-to-zero + FTZ/DAZ, York 011001 3/3 +4.8 fps.
+    r1_hook(channels "getenv(\"SPU_FLOAT_RZ\");\n        on = e && e[0] == '1' && !e[1];"
+        "getenv(\"SPU_FLOAT_RZ\");\n        on = !(e && e[0] == '0' && !e[1]);")
     file(READ "${spu}/spu_dma.h" dma)
     # R1 keeps command jobs alive while the PPU has no new work. Zero
     # disables the halt deadline, not CE's yield/backoff or repeat tracking.
