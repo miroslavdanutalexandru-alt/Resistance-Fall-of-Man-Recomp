@@ -30,7 +30,13 @@ static inline int r1nj_on(unsigned bit, const spu_context* ctx)
     (void)ctx;
     long long m = g_r1_native_jobs;
     if (__builtin_expect(m < 0, 0)) m = r1_native_jobs_init();
+#if SPU_LS_PROBES
     return (m >> bit & 1) && g_spu_ls_rdiag == 0 && g_spu_ls_wdiag == 0;
+#else
+    /* R1_CE_SPU_FAST: the lifted accesses have no diagnostic gate either, and
+     * nothing settles g_spu_ls_rdiag/wdiag, so only the mask decides. */
+    return (int)(m >> bit & 1);
+#endif
 }
 
 /* spu_ls_read128 / spu_ls_write128 without the diagnostic gate (declined above):

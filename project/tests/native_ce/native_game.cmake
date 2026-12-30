@@ -37,6 +37,7 @@ option(R1_CE_COLLECT_SPU_PROFILE "Instrument the private Level 40 SPU training b
 set(R1_CE_SPU_ABI "${R1_CE_TOOLS}/r2_ce_spu_abi.h" CACHE FILEPATH
     "spu_context layout guard force-included in relift images (r1_ce_spu_abi_admit.h for CE 3d6585f8)")
 option(R1_CE_SPU_SELFLOOP "Guarded in-function self loops for the plain SPU relift" ON)
+option(R1_CE_SPU_FAST "SPU images without LS diagnostic probes (SPU_LS_WATCH etc.) and /GS, like OLD" ON)
 option(R1_CE_NATIVE_JOBS "Native eC080/eC400 job loop kernels (run time: R1_NATIVE_JOBS=<hex mask>)" ON)
 option(R1_CE_YORK_BENCH "Build the private hidden York benchmark player" OFF)
 if(R1_CE_YORK_BENCH)
@@ -222,6 +223,14 @@ if(R1_CE_SPU)
     endif()
     target_compile_definitions(r1_ce_spu_images PRIVATE SPU_LS_NO_DBG SPU_USE_DISPATCH_MT
         SPU_XF_NO_EXACT SPU_XF_RZ_TRUST PORT_REQUIRE_X86_64_V3=1 g_ps3_ft=r1_ce_ps3_ft)
+    # OLD's RFOM_SPU_FAST in CE terms: CE ignores SPU_LS_NO_DBG, so every lifted
+    # LS access kept its diagnostic gate (a load + branch, reloaded after each
+    # store), and clang-cl's default /GS added cookie checks. Speed+PGO builds
+    # keep their reviewed profile (it would go out of date) until retrained.
+    if(R1_CE_SPU_FAST AND NOT R1_CE_SPU_SPEED)
+        target_compile_definitions(r1_ce_spu_images PRIVATE SPU_LS_PROBES=0)
+        target_compile_options(r1_ce_spu_images PRIVATE /GS-)
+    endif()
     target_include_directories(r1_ce_spu_images PRIVATE "${R1_CE_ROOT}/runtime/spu"
         "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
     if(R1_CE_SPU_RELIFT)

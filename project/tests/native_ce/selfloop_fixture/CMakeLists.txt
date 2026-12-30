@@ -51,3 +51,16 @@ target_include_directories(test_r1_native_jobs PRIVATE "${CMAKE_CURRENT_BINARY_D
     "${spu}" "${R1_CE_ROOT}/runtime" "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
 add_test(NAME r1_native_jobs COMMAND test_r1_native_jobs)
 set_tests_properties(r1_native_jobs PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "SPU_SELFLOOP=unset:;R1_NATIVE_JOBS=unset:")
+
+# The same differential built like the game's R1_CE_SPU_FAST images (LS probes
+# compiled out, /GS-): the ungated lifted bodies must still match the kernels.
+add_executable(test_r1_native_jobs_fast test_selfloop.c)
+target_compile_features(test_r1_native_jobs_fast PRIVATE c_std_17)
+target_compile_options(test_r1_native_jobs_fast PRIVATE -fno-strict-aliasing -fwrapv /arch:AVX2
+    /clang:-ffp-contract=off /O2 /GS- "/FI${R1_CE_SPU_ABI}")
+target_compile_definitions(test_r1_native_jobs_fast PRIVATE R1NJ_TEST SPU_LS_PROBES=0 SPU_INLINE_CH SPU_LS_NO_DBG SPU_USE_DISPATCH_MT
+    SPU_XF_NO_EXACT SPU_XF_RZ_TRUST PORT_REQUIRE_X86_64_V3=1 _CRT_SECURE_NO_WARNINGS)
+target_include_directories(test_r1_native_jobs_fast PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nj" "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    "${spu}" "${R1_CE_ROOT}/runtime" "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
+add_test(NAME r1_native_jobs_fast COMMAND test_r1_native_jobs_fast)
+set_tests_properties(r1_native_jobs_fast PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "SPU_SELFLOOP=unset:;R1_NATIVE_JOBS=unset:")

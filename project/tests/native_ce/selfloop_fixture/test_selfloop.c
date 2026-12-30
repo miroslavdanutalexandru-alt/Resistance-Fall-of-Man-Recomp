@@ -209,11 +209,17 @@ int main(void)
         /* declines: mask bit clear, or a local-store diagnostic armed */
         g_r1_native_jobs = 0;
         if (r1nj_on(0, 0)) { fprintf(stderr, "FAIL gate: mask 0 accepted\n"); fails++; }
+#if SPU_LS_PROBES
         g_r1_native_jobs = 0xFF; g_spu_ls_rdiag = 1;
         if (r1nj_on(0, 0)) { fprintf(stderr, "FAIL gate: read diagnostic armed accepted\n"); fails++; }
         g_spu_ls_rdiag = 0; g_spu_ls_wdiag = -1;
         if (r1nj_on(0, 0)) { fprintf(stderr, "FAIL gate: unsettled write gate accepted\n"); fails++; }
         g_spu_ls_wdiag = 0;
+#else
+        /* probes compiled out (R1_CE_SPU_FAST): the gates are never settled */
+        g_r1_native_jobs = 0xFF; g_spu_ls_rdiag = -1; g_spu_ls_wdiag = -1;
+        if (!r1nj_on(0, 0)) { fprintf(stderr, "FAIL gate: fast build declined with probes out\n"); fails++; }
+#endif
         /* mask off: the lifted body (with the self-loop guard) runs, same state */
         g_r1_native_jobs = 0; g_spu_selfloop_ce = 1;
         for (unsigned s = 0; s < 40; s++) {
