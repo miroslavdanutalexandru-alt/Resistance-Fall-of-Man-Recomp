@@ -365,6 +365,69 @@ target_compile_definitions(test_r1_window_offset PRIVATE _CRT_SECURE_NO_WARNINGS
 add_test(NAME r1_window_offset COMMAND test_r1_window_offset 1 "${generated}/rsx_draw_engine.c")
 add_test(NAME r1_window_offset_off COMMAND test_r1_window_offset 0 "${generated}/rsx_draw_engine.c")
 set_tests_properties(r1_window_offset_off PROPERTIES ENVIRONMENT RSX_WINDOW_OFFSET=0)
+# C25: LINE_SMOOTH_ENABLE draws smooth lines (OLD RSX_LINE_AA -> AntialiasedLineEnable) via
+# VK_*_line_rasterization RECTANGULAR_SMOOTH where the device has smoothLines (r1_line_aa.h);
+# RSX_LINE_AA=0 turns it off.
+set(la_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_line_aa.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${la_h}")
+file(READ "${generated}/rsx_draw_engine.c" engine)
+set(la_dec "void rsx_draw_engine_decode_render_state(const rsx_dispatch* rsx,")
+r1_hook(engine "${la_dec}" "#include \"${la_h}\"\n${la_dec}")
+set(la_mrt "    rs->blend_mrt      = rsx_dsp_reg(rsx, 0x036C) & 0xEu;")
+r1_hook(engine "${la_mrt}" "${la_mrt}\n    rs->blend_mrt |= r1_line_aa_bit(rsx_dsp_reg(rsx, R1_M_LINE_SMOOTH));")
+r1_hook(engine "u32 block[WORDS], depth[3], cull[4], zctl, surface, aa;"
+    "u32 block[WORDS], depth[3], cull[4], zctl, surface, aa, r1_ls;")
+r1_hook(engine "last.zctl == r[M_ZMIN_MAX_CONTROL >> 2] && last.surface == r[0x0208u >> 2]) {"
+    "last.zctl == r[M_ZMIN_MAX_CONTROL >> 2] && last.surface == r[0x0208u >> 2] &&
+        last.r1_ls == r[R1_M_LINE_SMOOTH >> 2]) {")
+r1_hook(engine "    last.aa = r[M_AA_CONTROL >> 2];"
+    "    last.aa = r[M_AA_CONTROL >> 2];\n    last.r1_ls = r[R1_M_LINE_SMOOTH >> 2];")
+file(CONFIGURE OUTPUT "${generated}/rsx_draw_engine.c" CONTENT "@engine@" @ONLY)
+file(READ "${y_engine}" vk_engine)
+set(la_inc "#include \"rsx_vulkan_driver_cache.inc\"")
+r1_hook(vk_engine "${la_inc}" "#include \"${la_h}\"\nstatic int s_r1_smooth_lines;\n${la_inc}")
+set(la_rz "    rz.polygonMode = VK_POLYGON_MODE_FILL; rz.lineWidth = 1.0f;")
+r1_hook(vk_engine "${la_rz}" "${la_rz}
+    VkPipelineRasterizationLineStateCreateInfoEXT r1_ls = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT };
+    if (r1_line_aa_pso(cls, rs->blend_mrt, s_r1_smooth_lines)) {
+        r1_ls.lineRasterizationMode = VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_EXT;
+        rz.pNext = &r1_ls;
+    }")
+file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_engine.c" CONTENT "@vk_engine@" @ONLY)
+if(R1_CE_D24_ROUND OR R1_CE_PASS_TRACE)
+    file(READ "${generated}/rsx_vulkan_encode.inc" vk_source)
+else()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${video}/rsx_vulkan_encode.inc")
+    file(READ "${video}/rsx_vulkan_encode.inc" vk_source)
+endif()
+r1_hook(vk_source "const char* dext[4]; u32 ndext = 0;" "const char* dext[6]; u32 ndext = 0;")
+set(la_m5 "    if (s_has_maint5) dext[ndext++] = \"VK_KHR_maintenance5\";")
+r1_hook(vk_source "${la_m5}" "    {   const char* r1x = has_ext(ep, ne, \"VK_KHR_line_rasterization\") ? \"VK_KHR_line_rasterization\"
+                        : has_ext(ep, ne, \"VK_EXT_line_rasterization\") ? \"VK_EXT_line_rasterization\" : NULL;
+        s_r1_smooth_lines = 0;
+        if (r1x && r1_line_aa_on()) {
+            VkPhysicalDeviceLineRasterizationFeaturesEXT q = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT };
+            VkPhysicalDeviceFeatures2 qf = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+            qf.pNext = &q;
+            vkGetPhysicalDeviceFeatures2(s_phys, &qf);
+            if (q.smoothLines) { dext[ndext++] = r1x; s_r1_smooth_lines = 1; }
+        }
+        fprintf(stderr, \"[rsx engine/vulkan] smooth lines (RSX_LINE_AA): %s\\n\", s_r1_smooth_lines ? \"on\" : \"off\");
+    }
+${la_m5}")
+set(la_e13 "e13.pNext = (s_has_maint5 && fm5.maintenance5) ? &em5 : NULL;")
+r1_hook(vk_source "${la_e13}" "${la_e13}
+    VkPhysicalDeviceLineRasterizationFeaturesEXT r1_elf = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT };
+    r1_elf.smoothLines = VK_TRUE;
+    if (s_r1_smooth_lines) { if (e13.pNext) em5.pNext = &r1_elf; else e13.pNext = &r1_elf; }")
+file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
+add_executable(test_r1_line_aa test_r1_line_aa.c)
+target_compile_definitions(test_r1_line_aa PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_line_aa COMMAND test_r1_line_aa 1
+    "${generated}/rsx_draw_engine.c" "${generated}/rsx_vulkan_engine.c" "${generated}/rsx_vulkan_encode.inc")
+add_test(NAME r1_line_aa_off COMMAND test_r1_line_aa 0
+    "${generated}/rsx_draw_engine.c" "${generated}/rsx_vulkan_engine.c" "${generated}/rsx_vulkan_encode.inc")
+set_tests_properties(r1_line_aa_off PROPERTIES ENVIRONMENT RSX_LINE_AA=0)
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
