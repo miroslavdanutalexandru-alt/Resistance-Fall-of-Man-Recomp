@@ -287,6 +287,16 @@ class PlayTests(unittest.TestCase):
             env = play.environment()
         for key in ("RSX_TEX_MIPS", "RSX_LOD_BIAS", "PORT_UPSCALE_LOD_BIAS"):
             self.assertNotIn(key, env)
+    def test_display_sync_env_passes_validated(self):
+        with patch.dict(os.environ, dict(RFOM_DISPLAY_SYNC="off", PORT_DISPLAY_SYNC="G-Sync", PORT_PACING_ADAPT="0",
+                                         PORT_PACING_REFRESH_TOL="0")):
+            env = play.environment()
+        self.assertEqual([env[k] for k in ("RFOM_DISPLAY_SYNC", "PORT_DISPLAY_SYNC", "PORT_PACING_ADAPT", "PORT_PACING_REFRESH_TOL")],
+                         ["off", "G-Sync", "0", "0"])
+        with patch.dict(os.environ, dict(RFOM_DISPLAY_SYNC="off;x", PORT_PACING_ADAPT="2", PORT_PACING_REFRESH_TOL="")):
+            env = play.environment()
+        for key in ("RFOM_DISPLAY_SYNC", "PORT_DISPLAY_SYNC", "PORT_PACING_ADAPT", "PORT_PACING_REFRESH_TOL"):
+            self.assertNotIn(key, env)
     def test_texture_packs_use_game_root_not_private_save_stage(self):
         with patch.dict(os.environ, dict(RSX_HD_UI="on", RSX_TEXTURES_HD="1")):
             env = play.environment()

@@ -684,11 +684,29 @@ set(shot_blit "                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIM
 r1_hook(vk_source "${shot_blit}" "${shot_blit}\n                r1_shot_grab(src);   /* D7a */")
 set(shot_wait "    if (wait || (present_surface && s_headless)) fence_wait(f);")
 r1_hook(vk_source "${shot_wait}" "${shot_wait}\n    r1_shot_after(f);   /* D7a */")
+# C8: OLD RFOM_DISPLAY_SYNC fixed-refresh pacing (r1_display_sync.h + project/port_display_sync.h): auto
+# measures VRR, presents FIFO until it decides, on a fixed refresh paces the limiter to refresh / k (FIFO,
+# phase-locked); the chain is rebuilt only when the present mode changes. RFOM_DISPLAY_SYNC=off turns it off.
+set(pds_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_display_sync.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${pds_h}" "${CMAKE_CURRENT_SOURCE_DIR}/../../port_display_sync.h")
+r1_hook(vk_source "#include \"${grade_h}\"" "#include \"${pds_h}\"\nstatic int s_r1_pds_fifo;   /* C8 */\n#include \"${grade_h}\"")
+set(pds_mw "        if (r1_mw != s_r1_movie_fifo) {")
+r1_hook(vk_source "${pds_mw}" "        const int r1_pf = r1_pds_present(s_vsync, !s_vsync && r1_movie_on_screen(), s_hwnd);   /* C8 */
+        const int r1_old = s_r1_movie_fifo || s_r1_pds_fifo;
+        s_r1_pds_fifo = r1_pf;
+        if ((r1_mw || r1_pf) == r1_old) s_r1_movie_fifo = r1_mw;   /* the same present mode: no rebuild */
+        if ((r1_mw || r1_pf) != r1_old) {")
+r1_hook(vk_source "    if (!s_vsync && !s_r1_movie_fifo) {" "    if (!s_vsync && !s_r1_movie_fifo && !s_r1_pds_fifo) {")
+set(pds_pr "        const VkResult pr = vkQueuePresentKHR(s_queue, &pi);")
+r1_hook(vk_source "${pds_pr}" "${pds_pr}\n        r1_pds_after_present();   /* C8 */")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_shot test_r1_shot.c)
 target_include_directories(test_r1_shot PRIVATE "${vk}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(test_r1_shot PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_shot COMMAND test_r1_shot "${generated}/rsx_vulkan_encode.inc")
+add_executable(test_r1_display_sync test_r1_display_sync.c)
+target_compile_definitions(test_r1_display_sync PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_display_sync COMMAND test_r1_display_sync "${generated}/rsx_vulkan_encode.inc")
 add_executable(test_r1_pc_grade test_r1_pc_grade.c)
 target_compile_definitions(test_r1_pc_grade PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_pc_grade COMMAND test_r1_pc_grade 1 "${generated}/rsx_vulkan_encode.inc")

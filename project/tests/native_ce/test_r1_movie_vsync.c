@@ -111,7 +111,7 @@ int main(int argc, char** argv)
             CHECK(file_has(t, "r1_movie_vsync.h\"\nstatic int s_r1_movie_fifo, s_r1_imm_ok = 1;\nstatic r1_movie_vsync_state s_r1_mvs;\nstatic void eng_submit("));
             CHECK(file_has(t, "const int r1_mw = r1_movie_vsync_step(&s_r1_mvs, r1_movie_now_ms(), s_vsync, r1_movie_on_screen(),"));
             CHECK(file_has(t, "s_r1_movie_fifo = r1_mw;\n            vkDeviceWaitIdle(s_dev);\n            if (eng_swapchain_create() != 0)"));
-            CHECK(file_has(t, "if (pms[r1_i] == VK_PRESENT_MODE_IMMEDIATE_KHR) s_r1_imm_ok = 1;\n    if (!s_vsync && !s_r1_movie_fifo) {"));
+            CHECK(file_has(t, "if (pms[r1_i] == VK_PRESENT_MODE_IMMEDIATE_KHR) s_r1_imm_ok = 1;\n    if (!s_vsync && !s_r1_movie_fifo"));   /* C8 adds && !s_r1_pds_fifo */
             const char* a = strstr(t, "r1_movie_vsync_step(&s_r1_mvs");
             const char* b = strstr(t, "vkAcquireNextImageKHR(s_dev, s_swap");
             CHECK(a && b && a < b);   /* the chain is rebuilt before this frame's acquire */
