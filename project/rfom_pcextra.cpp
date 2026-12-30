@@ -457,6 +457,19 @@ static std::vector<double> s_bench_shots;
 static size_t s_bench_shot_i = 0;
 static double s_bench_m1 = 0;          /* end of the measurement: the screenshots are timed from here */
 extern "C" void port_bench_shot(const wchar_t* path);   /* the screenshot code: this frame to that PNG */
+#if defined(R1_CE_USER_PLAY)
+/* D7b: CE play takes the shots in the present (tests/native_ce/r1_shot.h), which counts the finished
+ * writes; the headless host has no present, so BENCH_SHOTS stays off there */
+#define R1_BENCH_SHOTS 1
+extern "C" volatile long g_r1_shot_bench_done;
+static long s_bench_done0 = 0;
+static bool bench_shots_written(void) { return g_r1_shot_bench_done - s_bench_done0 >= (long)s_bench_shots.size(); }
+#else
+#ifndef R1_NATIVE_CE_HOST
+#define R1_BENCH_SHOTS 1
+#endif
+static bool bench_shots_written(void) { return true; }
+#endif
 static void bench_run_begin(void)
 {
     SYSTEMTIME t; GetLocalTime(&t);
@@ -465,7 +478,10 @@ static void bench_run_begin(void)
     CreateDirectoryA("logs", NULL); CreateDirectoryA("logs\\bench", NULL);
     s_bench_dir = CreateDirectoryA(d, NULL) || GetLastError() == ERROR_ALREADY_EXISTS ? d : "";
     s_bench_shots.clear(); s_bench_shot_i = 0;
-#ifndef R1_NATIVE_CE_HOST
+#ifdef R1_BENCH_SHOTS
+#ifdef R1_CE_USER_PLAY
+    s_bench_done0 = g_r1_shot_bench_done;
+#endif
     const std::string v = envs("BENCH_SHOTS", "");
     if (!v.empty() && _stricmp(v.c_str(), "off") != 0 && v != "0")
         for (size_t i = 0; i < v.size();) {
@@ -485,7 +501,7 @@ static void bench_shot_tick(void)
     wchar_t cwd[MAX_PATH], p[MAX_PATH];
     GetCurrentDirectoryW(MAX_PATH, cwd);
     swprintf_s(p, L"%s\\%hs\\shot_%.0fs.png", cwd, s_bench_dir.c_str(), at);
-#ifndef R1_NATIVE_CE_HOST
+#ifdef R1_BENCH_SHOTS
     port_bench_shot(p);
 #endif
 }
@@ -562,7 +578,7 @@ static void bench_tick(HWND game)
     if (!s_bench || s_bench_state == 2) return;
     if (s_bench_state == 3) {                /* screenshots after the measurement, then done */
         bench_shot_tick();
-        if (s_bench_shot_i >= s_bench_shots.size() || now_s() - s_bench_m1 > 125) {
+        if ((s_bench_shot_i >= s_bench_shots.size() && bench_shots_written()) || now_s() - s_bench_m1 > 125) {
             s_bench_state = 2;
             if (envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
         }
@@ -1455,8 +1471,10 @@ static void ui_tick(void* hwnd_, int focused, int other_prompt)
     const ULONGLONG now = GetTickCount64();
 #ifndef R1_NATIVE_CE_HOST
     movie_tick();
-    bench_tick(hwnd);
-#endif   /* CE: r1_ce_play_tick runs both on the frame clock */
+#endif   /* CE: r1_ce_play_tick runs it on the frame clock */
+#if !defined(R1_NATIVE_CE_HOST) || defined(R1_CE_USER_PLAY)
+    bench_tick(hwnd);   /* D7b: CE play too; BENCH_QUIT closes this window (r1_ce_window.c clean quit) */
+#endif
     bench_key_tick(focused, other_prompt);
 
     if (s_more_req) { s_more_req = 0; if (!s_open && !s_photo_on) rfx_open_menu(); }

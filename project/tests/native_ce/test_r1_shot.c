@@ -15,7 +15,7 @@ typedef struct { int block; VkDeviceSize off, size; } MemAlloc;
 typedef struct { EngObjKind kind; VkFormat fmt; VkImage img; u32 w, h; VkImageLayout layout; } EngObj;
 #define HOST_MEM (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
 static VkDevice s_dev; static VkCommandBuffer s_cmd; static int s_bar_global;
-static int n_make, n_make_fail_cached, n_render_end, n_flush, n_copy, n_hostbar, n_destroy, n_free, n_wait;
+static int n_make, n_make_fail_cached, n_make_fail_all, n_make_unmapped, n_render_end, n_flush, n_copy, n_hostbar, n_destroy, n_free, n_wait;
 static VkDeviceSize last_bytes; static VkMemoryPropertyFlags last_want; static u64 last_wait;
 static VkBufferImageCopy last_copy; static VkImageLayout copy_layout_seen;
 static u8 s_mapped[64 * 4 * 4];
@@ -23,8 +23,8 @@ static int seq, seq_layout, seq_copy, seq_bar;
 static VkBuffer make_buffer(VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags want, MemAlloc* mem)
 {
     ++n_make; last_bytes = bytes; last_want = want; (void)usage;
-    if (n_make_fail_cached && (want & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) return VK_NULL_HANDLE;
-    mem->block = 3; mem->off = 0; mem->size = bytes;
+    if (n_make_fail_all || (n_make_fail_cached && (want & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))) return VK_NULL_HANDLE;
+    mem->block = n_make_unmapped ? 4 : 3; mem->off = 0; mem->size = bytes;
     return (VkBuffer)(uintptr_t)0xB0F;
 }
 static void render_end(void) { ++n_render_end; }
@@ -223,6 +223,89 @@ static void test_engine_half(void)
     clean_dir();
 }
 
+/* D7b: the scripted benchmark's shots: their own path, no toast, each one counted when it is finished */
+static long wait_done(long want)
+{
+    for (int i = 0; i < 400 && g_r1_shot_bench_done < want; i++) Sleep(25);
+    return g_r1_shot_bench_done;
+}
+
+static void test_bench(void)
+{
+    g_r1_shot_toast = toast;
+    CreateDirectoryW(L"run", NULL);
+    /* the writer: the given path, no toast, counted; nothing in screenshots\ */
+    R1Shot* s = (R1Shot*)calloc(1, sizeof *s);
+    s->w = 2; s->h = 1; s->pitch = 8; s->mode = 2;
+    s->px = (unsigned char*)calloc(1, 8);
+    s->px[0] = 11; s->px[1] = 22; s->px[2] = 33; s->px[4] = 44; s->px[5] = 55; s->px[6] = 66;
+    wcscpy(s->bench, L"run\\shot_10s.png");
+    s_toasts = 0; g_r1_shot_bench_done = 0;
+    CHECK(r1_shot_save(s) == 1);
+    CHECK(s_toasts == 0 && g_r1_shot_bench_done == 1);
+    { unsigned char bgr[6]; wchar_t n[MAX_PATH];
+      CHECK(png_read(L"run\\shot_10s.png", bgr, 2, 1) && bgr[0] == 11 && bgr[2] == 33 && bgr[3] == 44 && bgr[5] == 66);
+      CHECK(!newest(n)); }
+    DeleteFileW(L"run\\shot_10s.png");
+    /* a write that fails still counts (the run must not wait for it) */
+    s = (R1Shot*)calloc(1, sizeof *s);
+    s->w = 1; s->h = 1; s->pitch = 4; s->mode = 1; s->px = (unsigned char*)calloc(1, 4);
+    wcscpy(s->bench, L"no_such_dir\\shot_1s.png");
+    CHECK(r1_shot_save(s) == 0);
+    CHECK(s_toasts == 0 && g_r1_shot_bench_done == 2);
+    clean_dir();
+
+    /* the engine: port_bench_shot asks for the next presented frame */
+    EngObj o = {0};
+    o.kind = OBJ_COLOR; o.fmt = VK_FORMAT_R8G8B8A8_UNORM; o.w = 4; o.h = 3; o.img = (VkImage)(uintptr_t)0x1AB;
+    n_make_fail_cached = 0; g_r1_shot_req = 0; g_r1_shot_bench_done = 0; s_toasts = 0;
+    port_bench_shot(L"run\\shot_30s.png");
+    CHECK(g_r1_shot_req == 1);
+    const int copies = n_copy;
+    r1_shot_grab(&o);
+    CHECK(g_r1_shot_req == 0 && n_copy == copies + 1 && !wcscmp(s_r1_shot.bench, L"run\\shot_30s.png"));
+    for (unsigned i = 0; i < 12; i++) { s_mapped[i * 4 + 0] = (u8)(i * 3); s_mapped[i * 4 + 1] = (u8)(i + 100); s_mapped[i * 4 + 2] = (u8)(200 - i); }
+    r1_shot_after(50);
+    CHECK(s_r1_shot.bench[0] == 0);
+    CHECK(wait_done(1) == 1 && s_toasts == 0);
+    { unsigned char bgr[36]; wchar_t n[MAX_PATH];
+      CHECK(png_read(L"run\\shot_30s.png", bgr, 4, 3));
+      for (unsigned i = 0; i < 12; i++) CHECK(bgr[i * 3 + 0] == 200 - i && bgr[i * 3 + 1] == i + 100 && bgr[i * 3 + 2] == (u8)(i * 3));
+      CHECK(!newest(n)); }
+    DeleteFileW(L"run\\shot_30s.png");
+    /* the next user shot (F12) is not a benchmark one: OLD's name, the toast, not counted */
+    ResetEvent(s_toast_ev);
+    g_r1_shot_req = 1;
+    r1_shot_grab(&o);
+    CHECK(s_r1_shot.bench[0] == 0);
+    r1_shot_after(51);
+    wait_toast(1);
+    Sleep(50);
+    CHECK(g_r1_shot_bench_done == 1);
+    { wchar_t n[MAX_PATH]; CHECK(newest(n)); }
+    clean_dir();
+    /* shots the engine cannot take still count: unsupported format, no memory, no readback */
+    s_toasts = 0;
+    o.fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
+    port_bench_shot(L"run\\a.png"); r1_shot_grab(&o);
+    CHECK(g_r1_shot_bench_done == 2 && s_r1_shot.buf == VK_NULL_HANDLE);
+    o.fmt = VK_FORMAT_R8G8B8A8_UNORM; n_make_fail_all = 1;
+    port_bench_shot(L"run\\b.png"); r1_shot_grab(&o);
+    CHECK(g_r1_shot_bench_done == 3 && s_r1_shot.buf == VK_NULL_HANDLE);
+    n_make_fail_all = 0; n_make_unmapped = 1;
+    port_bench_shot(L"run\\c.png"); r1_shot_grab(&o);
+    CHECK(s_r1_shot.buf != VK_NULL_HANDLE && g_r1_shot_bench_done == 3);
+    r1_shot_after(52);
+    CHECK(g_r1_shot_bench_done == 4 && s_r1_shot.buf == VK_NULL_HANDLE);
+    n_make_unmapped = 0;
+    /* those used up the benchmark flag: a user shot that fails is not counted */
+    o.fmt = VK_FORMAT_R16G16B16A16_SFLOAT; g_r1_shot_req = 1; r1_shot_grab(&o);
+    CHECK(g_r1_shot_bench_done == 4 && s_toasts == 0);
+    { WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(L"run\\*.png", &fd);
+      CHECK(h == INVALID_HANDLE_VALUE); if (h != INVALID_HANDLE_VALUE) FindClose(h); }
+    RemoveDirectoryW(L"run");
+}
+
 static char* slurp(const char* path)
 {
     FILE* f = fopen(path, "rb");
@@ -269,6 +352,31 @@ static void test_hooks(const char* path)
     free(src);
 }
 
+/* D7b in rfom_pcextra.cpp: CE play runs the scripted benchmark, takes its shots and quits only after
+ * the writes; the headless host (no present) keeps BENCH_SHOTS off */
+static void test_pcextra(const char* path)
+{
+    char* src = slurp(path);
+    CHECK(src != NULL);
+    if (!src) return;
+    const char* def = once(src, "#if defined(R1_CE_USER_PLAY)\r\n/* D7b:");
+    const char* on = def ? strstr(def, "#define R1_BENCH_SHOTS 1") : NULL;
+    const char* els = def ? strstr(def, "#else") : NULL;
+    CHECK(on && els && on < els);
+    once(src, "g_r1_shot_bench_done - s_bench_done0 >= (long)s_bench_shots.size()");
+    const char* parse = once(src, "s_bench_done0 = g_r1_shot_bench_done;");
+    const char* env = once(src, "envs(\"BENCH_SHOTS\", \"\")");
+    CHECK(parse && env && parse < env && env - parse < 80);
+    const char* shot = once(src, "port_bench_shot(p);");
+    CHECK(shot && !strncmp(shot - 27, "#ifdef R1_BENCH_SHOTS\r\n    ", 27));
+    once(src, "if ((s_bench_shot_i >= s_bench_shots.size() && bench_shots_written()) || now_s() - s_bench_m1 > 125) {");
+    const char* ui = once(src, "static void ui_tick(void* hwnd_, int focused, int other_prompt)");
+    const char* gate = once(src, "#if !defined(R1_NATIVE_CE_HOST) || defined(R1_CE_USER_PLAY)\r\n    bench_tick(hwnd);");
+    const char* key = ui ? strstr(ui, "bench_key_tick(focused, other_prompt);") : NULL;
+    CHECK(ui && gate && key && ui < gate && gate < key && key - gate < 200);
+    free(src);
+}
+
 int main(int argc, char** argv)
 {
     s_toast_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -281,10 +389,13 @@ int main(int argc, char** argv)
     test_pure();
     test_save();
     test_engine_half();
+    test_bench();
     SetCurrentDirectoryA(old);
     RemoveDirectoryA(dir);
     if (argc > 1) test_hooks(argv[1]);
     else { fprintf(stderr, "FAIL no encode.inc path\n"); ++fails; }
+    if (argc > 2) test_pcextra(argv[2]);
+    else { fprintf(stderr, "FAIL no rfom_pcextra.cpp path\n"); ++fails; }
     if (fails) return 1;
     puts("r1_shot: ok");
     return 0;

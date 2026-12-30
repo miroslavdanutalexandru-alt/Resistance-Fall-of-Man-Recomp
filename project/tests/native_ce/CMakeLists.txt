@@ -703,7 +703,8 @@ file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@"
 add_executable(test_r1_shot test_r1_shot.c)
 target_include_directories(test_r1_shot PRIVATE "${vk}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(test_r1_shot PRIVATE _CRT_SECURE_NO_WARNINGS)
-add_test(NAME r1_shot COMMAND test_r1_shot "${generated}/rsx_vulkan_encode.inc")
+add_test(NAME r1_shot COMMAND test_r1_shot "${generated}/rsx_vulkan_encode.inc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../rfom_pcextra.cpp")
 add_executable(test_r1_display_sync test_r1_display_sync.c)
 target_compile_definitions(test_r1_display_sync PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_display_sync COMMAND test_r1_display_sync "${generated}/rsx_vulkan_encode.inc")
