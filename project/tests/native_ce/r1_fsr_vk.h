@@ -37,6 +37,31 @@ int  rsx_dlss_vk_begin(uint32_t w, uint32_t h, int objmv_drawn, rsx_dlss_vk_plan
 void rsx_dlss_vk_end(const rsx_dlss_vk_plan* p, int ok);
 uint32_t rsx_dlss_vk_phases(float ratio);
 
+/* Phase 2, the GPU half's helpers (r1_fsr_vk.inc) for the engine's r1_fsr_vk_gpu.inc:
+ *   rsx_dlss_vk_wanted     FSR is configured (the device then enables what FSR 3.1's Vulkan backend needs)
+ *   rsx_dlss_vk_mv_hlsl    the vector pass (rsx_dlss.cpp kCS) with its storage formats for Vulkan; NULL = kCS changed
+ *   rsx_dlss_vk_cs_spirv   HLSL compute -> SPIR-V (glslang; malloc'd words, their count; 0 = failed, see log)
+ *   rsx_dlss_vk_ffx_*      FSR 3.1 (amd_fidelityfx_vk.dll): create for the plan's sizes, dispatch, destroy */
+#define R1_FSR_VK_BIND_T 0u    /* t0 depth, t4 last frame's depth, t5 objects' vectors */
+#define R1_FSR_VK_BIND_U 8u    /* u0 vectors, u1 linear depth */
+#define R1_FSR_VK_BIND_B 16u   /* b0 the plan's k[44] */
+int rsx_dlss_vk_wanted(void);
+void rsx_dlss_vk_fail(const char* what, long long code);   /* FSR off for this run (rsx_dlss.cpp fail) */
+const char* rsx_dlss_vk_mv_hlsl(void);
+uint32_t rsx_dlss_vk_cs_spirv(const char* hlsl, uint32_t** words, char* log, uint32_t log_size);
+#ifdef VK_VERSION_1_0
+typedef struct rsx_dlss_vk_image {
+    VkImage img;
+    VkFormat fmt;
+    uint32_t w, h;
+    VkImageUsageFlags usage;
+} rsx_dlss_vk_image;
+int  rsx_dlss_vk_ffx_create(VkDevice dev, VkPhysicalDevice phys, PFN_vkGetDeviceProcAddr gdpa, const rsx_dlss_vk_plan* p);
+int  rsx_dlss_vk_ffx_dispatch(VkCommandBuffer cmd, const rsx_dlss_vk_image* color, const rsx_dlss_vk_image* depth,
+                              const rsx_dlss_vk_image* mv, const rsx_dlss_vk_image* out, const rsx_dlss_vk_plan* p);
+#endif
+void rsx_dlss_vk_ffx_destroy(void);
+
 #ifdef __cplusplus
 }
 #endif

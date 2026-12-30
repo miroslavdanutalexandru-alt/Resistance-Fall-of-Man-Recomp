@@ -434,7 +434,7 @@ else()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${video}/rsx_vulkan_encode.inc")
     file(READ "${video}/rsx_vulkan_encode.inc" vk_source)
 endif()
-r1_hook(vk_source "const char* dext[4]; u32 ndext = 0;" "const char* dext[6]; u32 ndext = 0;")
+r1_hook(vk_source "const char* dext[4]; u32 ndext = 0;" "const char* dext[9]; u32 ndext = 0;")   # C25 + V1
 set(la_m5 "    if (s_has_maint5) dext[ndext++] = \"VK_KHR_maintenance5\";")
 r1_hook(vk_source "${la_m5}" "    {   const char* r1x = has_ext(ep, ne, \"VK_KHR_line_rasterization\") ? \"VK_KHR_line_rasterization\"
                         : has_ext(ep, ne, \"VK_EXT_line_rasterization\") ? \"VK_EXT_line_rasterization\" : NULL;
@@ -454,6 +454,55 @@ r1_hook(vk_source "${la_e13}" "${la_e13}
     VkPhysicalDeviceLineRasterizationFeaturesEXT r1_elf = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT };
     r1_elf.smoothLines = VK_TRUE;
     if (s_r1_smooth_lines) { if (e13.pNext) em5.pNext = &r1_elf; else e13.pNext = &r1_elf; }")
+# V1 phase 2: the device FSR 3.1's Vulkan backend needs (R2's r2aa_extend_device set, only when FSR is configured),
+# the GPU half (r1_fsr_vk_gpu.inc: vector pass, FSR dispatch, copy back) and its shutdown.
+set(fsr_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_fsr_vk.h")
+set(fsr_gpu "${CMAKE_CURRENT_SOURCE_DIR}/r1_fsr_vk_gpu.inc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${fsr_h}" "${fsr_gpu}")
+r1_hook(vk_source "${la_m5}" "${la_m5}
+    s_r1_fsr_want = rsx_dlss_vk_wanted();
+    if (s_r1_fsr_want) {   /* V1: FSR 3.1 loads these extensions' KHR entry points */
+        static const char* const r1_fx[3] = { \"VK_KHR_get_memory_requirements2\", \"VK_KHR_dedicated_allocation\", \"VK_EXT_subgroup_size_control\" };
+        for (u32 i = 0; i < 3; i++) if (has_ext(ep, ne, r1_fx[i])) dext[ndext++] = r1_fx[i];
+    }")
+set(fsr_aniso "    s_has_aniso = f2.features.samplerAnisotropy ? 1 : 0;")
+r1_hook(vk_source "${fsr_aniso}" "${fsr_aniso}
+    VkPhysicalDeviceVulkan11Features e11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
+    s_r1_fsr_dev = 0;
+    if (s_r1_fsr_want) {   /* V1: what FSR 3.1's Vulkan backend uses where the device has it */
+        VkPhysicalDeviceVulkan11Features f11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
+        VkPhysicalDeviceFeatures2 q2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        q2.pNext = &f11;
+        vkGetPhysicalDeviceFeatures2(s_phys, &q2);
+        e2.features.shaderInt16 = f2.features.shaderInt16;
+        e2.features.shaderImageGatherExtended = f2.features.shaderImageGatherExtended;
+        e2.features.shaderStorageImageExtendedFormats = f2.features.shaderStorageImageExtendedFormats;
+        e2.features.shaderStorageImageReadWithoutFormat = f2.features.shaderStorageImageReadWithoutFormat;
+        e2.features.shaderStorageImageWriteWithoutFormat = f2.features.shaderStorageImageWriteWithoutFormat;
+        e12.shaderFloat16 = f12.shaderFloat16;
+        e12.shaderInt8 = f12.shaderInt8;
+        e12.shaderSubgroupExtendedTypes = f12.shaderSubgroupExtendedTypes;
+        e12.storageBuffer8BitAccess = f12.storageBuffer8BitAccess;
+        e11.storageBuffer16BitAccess = f11.storageBuffer16BitAccess;
+        e11.uniformAndStorageBuffer16BitAccess = f11.uniformAndStorageBuffer16BitAccess;
+        e11.storagePushConstant16 = f11.storagePushConstant16;
+        e11.storageInputOutput16 = f11.storageInputOutput16;
+        e13.subgroupSizeControl = f13.subgroupSizeControl;
+        e13.computeFullSubgroups = f13.computeFullSubgroups;
+        e11.pNext = e2.pNext; e2.pNext = &e11;
+        s_r1_fsr_dev = f2.features.shaderStorageImageExtendedFormats ? 1 : 0;   /* the vector pass's RG16F storage */
+        fprintf(stderr, \"[FSR] Vulkan device: %s\\n\", s_r1_fsr_dev ? \"FSR 3.1's features enabled\" : \"no extended storage formats -- FSR off\");
+    }")
+r1_hook(vk_source "    eng_list_stop();   /* its workers build into s_pipe */
+    if (s_dev) vkDeviceWaitIdle(s_dev);" "    eng_list_stop();   /* its workers build into s_pipe */
+    if (s_dev) vkDeviceWaitIdle(s_dev);
+    r1_fsr_vk_shutdown();   /* V1 */")
+string(PREPEND vk_source "#include \"${fsr_h}\"
+static int s_r1_fsr_want, s_r1_fsr_dev;   /* V1: FSR configured / the device has what FSR 3.1 needs */
+int r1_fsr_vk_run(u32 color, u32 depth, int objmv_drawn);
+static void r1_fsr_vk_shutdown(void);
+")
+string(APPEND vk_source "\n#include \"${fsr_gpu}\"\n")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_line_aa test_r1_line_aa.c)
 target_compile_definitions(test_r1_line_aa PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -815,9 +864,11 @@ file(READ "${video}/rsx_dlss.cpp" dlss_source)
 string(APPEND dlss_source "\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/r1_fsr_vk.inc\"\n")
 file(CONFIGURE OUTPUT "${generated}/rsx_dlss.cpp" CONTENT "@dlss_source@" @ONLY)
 add_executable(test_r1_fsr_vk test_r1_fsr_vk.cpp "${generated}/rsx_dlss.cpp")
+set(ffx_vk_inc "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/ffx_vk/include")
 target_include_directories(test_r1_fsr_vk PRIVATE "${video}" "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_definitions(test_r1_fsr_vk PRIVATE _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(test_r1_fsr_vk PRIVATE d3dcompiler d3d12)
+target_include_directories(test_r1_fsr_vk SYSTEM PRIVATE "${vk}" "${glsl}" "${CMAKE_CURRENT_BINARY_DIR}/compat" "${ffx_vk_inc}")
+target_compile_definitions(test_r1_fsr_vk PRIVATE _CRT_SECURE_NO_WARNINGS "R1_GEN_ENCODE=\"${generated}/rsx_vulkan_encode.inc\"")
+target_link_libraries(test_r1_fsr_vk PRIVATE d3dcompiler d3d12 chimera_host_glslang)
 target_compile_features(test_r1_fsr_vk PRIVATE cxx_std_20)
 add_test(NAME r1_fsr_vk COMMAND test_r1_fsr_vk)
 set_tests_properties(r1_fsr_vk PROPERTIES ENVIRONMENT "FSR=1;UPSCALER=;DLSS=;FSR_MODE=;DLSS_JITTER=;DLSS_JSIGN=;FSR_SHARPNESS=0.25")
@@ -835,7 +886,7 @@ target_compile_features(r1_native_ce_video PRIVATE c_std_17 cxx_std_20)
 # Do not let selectany merge these incompatible layouts into the title PPU state.
 target_compile_definitions(r1_native_ce_video PRIVATE _CRT_SECURE_NO_WARNINGS CHIMERA_CE_TITLE="r1"
     g_ps3_ft=r1_ce_ps3_ft PS3RECOMP_HAVE_VULKAN=1 PS3RECOMP_HAVE_GLSLANG_SPIRV=1)
-target_include_directories(r1_native_ce_video SYSTEM PRIVATE "${vk}" "${glsl}" "${CMAKE_CURRENT_BINARY_DIR}/compat")
+target_include_directories(r1_native_ce_video SYSTEM PRIVATE "${vk}" "${glsl}" "${CMAKE_CURRENT_BINARY_DIR}/compat" "${ffx_vk_inc}")
 target_link_libraries(r1_native_ce_video PUBLIC chimera_host_glslang)
 target_include_directories(r1_native_ce_video PRIVATE "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/spu")
 foreach(lib IN ITEMS video system filesystem input audio network spurs sync codec font misc)

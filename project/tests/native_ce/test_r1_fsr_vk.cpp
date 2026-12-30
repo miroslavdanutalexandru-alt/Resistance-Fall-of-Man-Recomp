@@ -8,6 +8,13 @@
 #include <initializer_list>
 #include "rsx_dlss.h"
 #include "r1_fsr_vk.h"
+#include <string>
+#include <vector>
+#include "ffx_api/ffx_api.h"
+#include "ffx_api/ffx_upscale.h"
+
+uint32_t r1_fsr_vk_create_flags();
+void r1_fsr_vk_fill_dispatch(const rsx_dlss_vk_plan* p, ffxDispatchDescUpscale* d);
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -256,6 +263,78 @@ int main(int argc, char** argv)
     rsx_dlss_vk_end(&p, 1);
     flip();
 
+    /* V1 phase 2: the vector pass as SPIR-V -- the bindings the engine's set layout uses, set 0, the storage formats */
+    {
+        const char* hl = rsx_dlss_vk_mv_hlsl();
+        CHECK(hl != nullptr);
+        uint32_t* w = nullptr; char log[2048];
+        const uint32_t n = rsx_dlss_vk_cs_spirv(hl, &w, log, sizeof log);
+        if (!n) fprintf(stderr, "%s\n", log);
+        CHECK(n > 5 && w && w[0] == 0x07230203u);
+        std::vector<uint32_t> binds; int set_nonzero = 0, rg16f = 0, r32f = 0, rg32f = 0, lsize = 0;
+        for (uint32_t i = 5; n && i < n;) {
+            const uint32_t op = w[i] & 0xFFFFu, len = w[i] >> 16;
+            if (!len) break;
+            if (op == 71 && len >= 4 && w[i + 2] == 33) binds.push_back(w[i + 3]);
+            if (op == 71 && len >= 4 && w[i + 2] == 34 && w[i + 3] != 0) set_nonzero++;
+            if (op == 25 && len >= 9) { rg16f += w[i + 8] == 7; r32f += w[i + 8] == 3; rg32f += w[i + 8] == 6; }
+            if (op == 16 && len >= 6 && w[i + 2] == 17) lsize = w[i + 3] == 8 && w[i + 4] == 8 && w[i + 5] == 1;
+            i += len;
+        }
+        std::vector<uint32_t> want = { R1_FSR_VK_BIND_T + 0, R1_FSR_VK_BIND_T + 4, R1_FSR_VK_BIND_T + 5,
+                                       R1_FSR_VK_BIND_U + 0, R1_FSR_VK_BIND_U + 1, R1_FSR_VK_BIND_B };
+        for (uint32_t b : want) {
+            int c = 0; for (uint32_t x : binds) c += x == b;
+            CHECK(c == 1);
+        }
+        CHECK(binds.size() == want.size());
+        CHECK(set_nonzero == 0);
+        CHECK(rg16f == 1 && r32f >= 1 && rg32f == 0);
+        CHECK(lsize == 1);
+        free(w);
+        uint32_t* w2 = nullptr;
+        CHECK(rsx_dlss_vk_cs_spirv("this is not HLSL", &w2, log, sizeof log) == 0 && log[0] != 0);
+    }
+    /* the D3D12 path's FSR create flags and dispatch fields */
+    CHECK(r1_fsr_vk_create_flags() == (uint32_t)(FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE |
+                                                 FFX_UPSCALE_ENABLE_DEPTH_INFINITE));
+    {
+        rsx_dlss_vk_plan q; memset(&q, 0, sizeof q);
+        q.w = 1280; q.h = 720; q.rw = 1280; q.rh = 720; q.fjx = 0.25f; q.fjy = -0.375f; q.sharpness = 0.25f;
+        q.dt_ms = 16.5f; q.reset = 1; q.nearp = 10.0f; q.farp = 50000.0f; q.fov = 1.1f;
+        ffxDispatchDescUpscale d; memset(&d, 0, sizeof d);
+        r1_fsr_vk_fill_dispatch(&q, &d);
+        CHECK(d.jitterOffset.x == 0.25f && d.jitterOffset.y == -0.375f);
+        CHECK(d.motionVectorScale.x == 1.0f && d.motionVectorScale.y == 1.0f);
+        CHECK(d.renderSize.width == 1280 && d.renderSize.height == 720 && d.upscaleSize.width == 1280 && d.upscaleSize.height == 720);
+        CHECK(d.enableSharpening == true && d.sharpness == 0.25f);
+        CHECK(d.frameTimeDelta == 16.5f && d.preExposure == 1.0f && d.reset == true);
+        CHECK(d.cameraNear == 10.0f && d.cameraFar == 50000.0f && d.cameraFovAngleVertical == 1.1f);
+        CHECK(d.viewSpaceToMetersFactor == 0.01f && d.flags == FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB);
+        q.sharpness = 0.0f; q.reset = 0; q.rw = 640; q.rh = 360;
+        r1_fsr_vk_fill_dispatch(&q, &d);
+        CHECK(d.enableSharpening == false && d.reset == false && d.renderSize.width == 640 && d.renderSize.height == 360);
+    }
+#ifdef R1_GEN_ENCODE
+    /* the engine hooks: FSR's device features only when configured, the GPU half and its shutdown compiled in */
+    {
+        FILE* f = fopen(R1_GEN_ENCODE, "rb");
+        CHECK(f != nullptr);
+        std::string e;
+        if (f) { char b[65536]; size_t r; while ((r = fread(b, 1, sizeof b, f)) > 0) e.append(b, r); fclose(f); }
+        auto has = [&](const char* t) { return e.find(t) != std::string::npos; };
+        CHECK(has("const char* dext[9];"));
+        CHECK(has("s_r1_fsr_want = rsx_dlss_vk_wanted();"));
+        CHECK(has("if (s_r1_fsr_want) {   /* V1: what FSR 3.1's Vulkan backend uses"));
+        CHECK(has("e11.pNext = e2.pNext; e2.pNext = &e11;"));
+        CHECK(has("s_r1_fsr_dev = f2.features.shaderStorageImageExtendedFormats ? 1 : 0;"));
+        CHECK(has("r1_fsr_vk_shutdown();   /* V1 */"));
+        CHECK(has("r1_fsr_vk_gpu.inc"));
+        const size_t want = e.find("s_r1_fsr_want = rsx_dlss_vk_wanted();"), feat = e.find("if (s_r1_fsr_want) {   /* V1: what"),
+                     dev = e.find("vkCreateDevice(s_phys, &dci");
+        CHECK(want < feat && feat < dev && dev != std::string::npos);
+    }
+#endif
     if (!fails) printf("r1_fsr_vk: ok\n");
     return fails ? 1 : 0;
 }

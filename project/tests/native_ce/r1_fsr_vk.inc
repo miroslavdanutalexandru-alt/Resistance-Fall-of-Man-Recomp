@@ -1,6 +1,18 @@
 /* V1 (r1_fsr_vk.h): the Vulkan engine's entry points, appended to a generated copy of CE's rsx_dlss.cpp so they share
  * its record-side state (scene target, jitter phase, camera votes, history). The CPU half mirrors rsx_dlss_run; the
- * GPU half (vector pass, FSR dispatch, copy back) is the Vulkan engine's. */
+ * GPU half (vector pass, FSR dispatch, copy back) is the Vulkan engine's (r1_fsr_vk_gpu.inc); its C++ helpers are
+ * here: the vector pass's HLSL and its SPIR-V (glslang), and FSR 3.1's Vulkan backend (amd_fidelityfx_vk.dll). */
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <vulkan/vulkan.h>
+#include <mutex>
+#include "ffx_api/ffx_api.h"
+#include "ffx_api/ffx_upscale.h"
+#include "ffx_api/vk/ffx_api_vk.h"
+#include <glslang/Public/ShaderLang.h>
+#include <glslang/Public/ResourceLimits.h>
+#include <glslang/SPIRV/GlslangToSpv.h>
 #include "r1_fsr_vk.h"
 
 namespace {
@@ -99,6 +111,225 @@ void rsx_dlss_vk_end(const rsx_dlss_vk_plan* p, int ok)
     { static int n = 0; if (n++ == 0) fprintf(stderr, "[FSR] first %s frame on Vulkan (%u scene draws, %ux%u -> %ux%u, camera %s)%c",
                                               kFsrName[p->mode], s_enc_scene_draws, p->rw, p->rh, p->w, p->h,
                                               p->cam_valid ? "found" : "NOT found", NL); }
+}
+
+}
+
+/* ---------------------------------------------------------------- V1 phase 2: the GPU half's C++ helpers */
+namespace {
+PfnFfxCreateContext r1f_create = nullptr;
+PfnFfxDestroyContext r1f_destroy = nullptr;
+PfnFfxQuery r1f_query = nullptr;
+PfnFfxDispatch r1f_dispatch = nullptr;
+ffxContext r1f_ctx = nullptr;
+uint32_t r1f_rw = 0, r1f_rh = 0, r1f_w = 0, r1f_h = 0;
+int r1f_mode = -1;
+
+/* amd_fidelityfx_vk.dll next to the exe, else in FSR_DLL_DIR (the D3D12 path's rule) */
+int r1f_load()
+{
+    static int done = 0, ok = 0;
+    if (done) return ok;
+    done = 1;
+    wchar_t dir[MAX_PATH], path[MAX_PATH + 64];
+    const char* fd = getenv("FSR_DLL_DIR");
+    if (fd && *fd) MultiByteToWideChar(CP_ACP, 0, fd, -1, dir, MAX_PATH);
+    else exe_dir(dir);
+    _snwprintf(path, MAX_PATH + 64, L"%ls\\amd_fidelityfx_vk.dll", dir);
+    HMODULE h = LoadLibraryW(path);
+    if (h) {
+        r1f_create = (PfnFfxCreateContext)(void*)GetProcAddress(h, "ffxCreateContext");
+        r1f_destroy = (PfnFfxDestroyContext)(void*)GetProcAddress(h, "ffxDestroyContext");
+        r1f_query = (PfnFfxQuery)(void*)GetProcAddress(h, "ffxQuery");
+        r1f_dispatch = (PfnFfxDispatch)(void*)GetProcAddress(h, "ffxDispatch");
+    }
+    ok = h && r1f_create && r1f_destroy && r1f_query && r1f_dispatch;
+    if (!ok) fprintf(stderr, "[FSR] %ls not found or incomplete%c", path, NL);
+    return ok;
+}
+void r1f_message(uint32_t type, const wchar_t* m)
+{
+    static int n = 0;
+    if (n++ < 40) fprintf(stderr, "[FSR] %s: %ls%c", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning", m, NL);
+}
+}
+
+/* The D3D12 path's ffx_create flags: the scene colour is 8-bit and gamma-like, depth 0 near / 1 far (infinite) */
+uint32_t r1_fsr_vk_create_flags()
+{
+    return FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE | FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
+}
+
+/* The D3D12 path's dispatch fields (rsx_dlss_run step 3) from the plan */
+void r1_fsr_vk_fill_dispatch(const rsx_dlss_vk_plan* p, ffxDispatchDescUpscale* d)
+{
+    d->jitterOffset.x = p->fjx; d->jitterOffset.y = p->fjy;
+    d->motionVectorScale.x = 1.0f; d->motionVectorScale.y = 1.0f;
+    d->renderSize.width = p->rw; d->renderSize.height = p->rh;
+    d->upscaleSize.width = p->w; d->upscaleSize.height = p->h;
+    d->enableSharpening = p->sharpness > 0.0f; d->sharpness = p->sharpness;
+    d->frameTimeDelta = p->dt_ms; d->preExposure = 1.0f; d->reset = p->reset != 0;
+    d->cameraNear = p->nearp; d->cameraFar = p->farp; d->cameraFovAngleVertical = p->fov;
+    d->viewSpaceToMetersFactor = 0.01f;   /* the game works in centimetres */
+    d->flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+}
+
+FfxApiResource r1_fsr_vk_res(const rsx_dlss_vk_image* im, uint32_t usage, uint32_t state)
+{
+    VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ci.imageType = VK_IMAGE_TYPE_2D; ci.format = im->fmt;
+    ci.extent.width = im->w; ci.extent.height = im->h; ci.extent.depth = 1;
+    ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.usage = im->usage; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    return ffxApiGetResourceVK((void*)im->img, ffxApiGetImageResourceDescriptionVK(im->img, ci, usage), state);
+}
+
+extern "C" {
+
+int rsx_dlss_vk_wanted(void)
+{
+    cfg_load();
+    return g.mode && !s_failed;
+}
+
+void rsx_dlss_vk_fail(const char* what, long long code) { fail(what, code); }
+
+/* kCS with the storage images' formats spelled out (glslang would declare float2 as Rg32f; glslang ignores
+ * DXC's [[vk::image_format]], its own spelling is [[spv::format_*]]) */
+const char* rsx_dlss_vk_mv_hlsl(void)
+{
+    static std::string s;
+    static int ok = -1;
+    if (ok < 0) {
+        s = kCS;
+        const char* from[2] = { "RWTexture2D<float2> mv", "RWTexture2D<float> dz" };
+        const char* to[2] = { "[[spv::format_rg16f]] RWTexture2D<float2> mv", "[[spv::format_r32f]] RWTexture2D<float> dz" };
+        ok = 1;
+        for (int i = 0; i < 2; i++) {
+            const size_t at = s.find(from[i]);
+            if (at == std::string::npos) { ok = 0; break; }
+            s.replace(at, strlen(from[i]), to[i]);
+        }
+    }
+    return ok ? s.c_str() : nullptr;
+}
+
+uint32_t rsx_dlss_vk_cs_spirv(const char* hlsl, uint32_t** words, char* log, uint32_t log_size)
+{
+    static std::once_flag once;
+    static bool init_ok = false;
+    std::call_once(once, [] { init_ok = glslang::InitializeProcess(); });
+    if (log && log_size) log[0] = 0;
+    if (!hlsl || !words || !init_ok) return 0;
+    const EShMessages msgs = (EShMessages)(EShMsgSpvRules | EShMsgVulkanRules | EShMsgReadHlsl);
+    glslang::TShader sh(EShLangCompute);
+    const char* strings[1] = { hlsl };
+    sh.setStrings(strings, 1);
+    sh.setEnvInput(glslang::EShSourceHlsl, EShLangCompute, glslang::EShClientVulkan, 100);
+    sh.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_3);
+    sh.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_3);
+    sh.setEntryPoint("main");
+    sh.setAutoMapBindings(false);
+    sh.setShiftBinding(glslang::EResTexture, R1_FSR_VK_BIND_T);
+    sh.setShiftBinding(glslang::EResImage, R1_FSR_VK_BIND_U);
+    sh.setShiftBinding(glslang::EResUav, R1_FSR_VK_BIND_U);
+    sh.setShiftBinding(glslang::EResUbo, R1_FSR_VK_BIND_B);
+    if (!sh.parse(GetDefaultResources(), 100, false, msgs)) {
+        if (log && log_size) snprintf(log, log_size, "HLSL parse: %s", sh.getInfoLog());
+        return 0;
+    }
+    glslang::TProgram prog;
+    prog.addShader(&sh);
+    if (!prog.link(msgs) || !prog.mapIO()) {
+        if (log && log_size) snprintf(log, log_size, "HLSL link: %s", prog.getInfoLog());
+        return 0;
+    }
+    std::vector<unsigned int> spv;
+    spv::SpvBuildLogger logger;
+    glslang::SpvOptions opts;
+    opts.disableOptimizer = false;
+    glslang::GlslangToSpv(*prog.getIntermediate(EShLangCompute), spv, &logger, &opts);
+    if (spv.empty()) {
+        if (log && log_size) snprintf(log, log_size, "SPIR-V: %s", logger.getAllMessages().c_str());
+        return 0;
+    }
+    *words = (uint32_t*)malloc(spv.size() * 4);
+    if (!*words) return 0;
+    memcpy(*words, spv.data(), spv.size() * 4);
+    return (uint32_t)spv.size();
+}
+
+/* FSR 3.1 for the plan's sizes (the D3D12 path's ffx_create, with the Vulkan backend). Remade when they change: the
+ * caller has waited for the GPU. 0 = FSR off for this run (s_failed). */
+int rsx_dlss_vk_ffx_create(VkDevice dev, VkPhysicalDevice phys, PFN_vkGetDeviceProcAddr gdpa, const rsx_dlss_vk_plan* p)
+{
+    if (!p || s_failed) return 0;
+    if (r1f_ctx && r1f_rw == p->rw && r1f_rh == p->rh && r1f_w == p->w && r1f_h == p->h && r1f_mode == p->mode) return 1;
+    if (!r1f_load()) { fail("FSR (amd_fidelityfx_vk.dll)", 0); return 0; }
+    if (r1f_ctx) { r1f_destroy(&r1f_ctx, nullptr); r1f_ctx = nullptr; }
+    ffxCreateBackendVKDesc be = {};
+    be.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
+    be.vkDevice = dev; be.vkPhysicalDevice = phys; be.vkDeviceProcAddr = gdpa;
+    ffxCreateContextDescUpscale cd = {};
+    cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE; cd.header.pNext = &be.header;
+    cd.flags = r1_fsr_vk_create_flags();
+    cd.maxRenderSize.width = p->rw; cd.maxRenderSize.height = p->rh;
+    cd.maxUpscaleSize.width = p->w; cd.maxUpscaleSize.height = p->h;
+    cd.fpMessage = r1f_message;
+    ffxOverrideVersion ov = {};
+    if (g.fsr_ver[0]) {   /* FSR_VERSION: a provider by name, as the D3D12 path */
+        uint64_t cnt = 0;
+        ffxQueryDescGetVersions q = {};
+        q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS; q.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+        q.device = dev; q.outputCount = &cnt;
+        if (r1f_query(nullptr, &q.header) == FFX_API_RETURN_OK && cnt > 0 && cnt < 32) {
+            uint64_t ids[32] = {0}; const char* names[32] = {0};
+            q.versionIds = ids; q.versionNames = names;
+            if (r1f_query(nullptr, &q.header) == FFX_API_RETURN_OK)
+                for (uint64_t i = 0; i < cnt; i++)
+                    if (names[i] && strstr(names[i], g.fsr_ver)) {
+                        ov.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION; ov.versionId = ids[i];
+                        ov.header.pNext = cd.header.pNext; cd.header.pNext = &ov.header;
+                        fprintf(stderr, "[FSR] FSR_VERSION=%s: using %s%c", g.fsr_ver, names[i], NL);
+                        break;
+                    }
+        }
+    }
+    const ffxReturnCode_t r = r1f_create(&r1f_ctx, &cd.header, nullptr);
+    if (r != FFX_API_RETURN_OK || !r1f_ctx) { fail("FSR context creation (Vulkan)", r); r1f_ctx = nullptr; return 0; }
+    const char* provider = "?";
+    ffxQueryGetProviderVersion pv = {};
+    pv.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
+    if (r1f_query(&r1f_ctx, &pv.header) == FFX_API_RETURN_OK && pv.versionName) provider = pv.versionName;
+    r1f_rw = p->rw; r1f_rh = p->rh; r1f_w = p->w; r1f_h = p->h; r1f_mode = p->mode;
+    fprintf(stderr, "[FSR] %s %ux%u -> %ux%u created on Vulkan (provider %s, sharpening %.2f)%c", kFsrName[p->mode],
+            p->rw, p->rh, p->w, p->h, provider, p->sharpness, NL);
+    return 1;
+}
+
+int rsx_dlss_vk_ffx_dispatch(VkCommandBuffer cmd, const rsx_dlss_vk_image* color, const rsx_dlss_vk_image* depth,
+                             const rsx_dlss_vk_image* mv, const rsx_dlss_vk_image* out, const rsx_dlss_vk_plan* p)
+{
+    if (!r1f_ctx || !p) return 0;
+    ffxDispatchDescUpscale d = {};
+    d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+    d.commandList = cmd;
+    d.color = r1_fsr_vk_res(color, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    d.depth = r1_fsr_vk_res(depth, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    d.motionVectors = r1_fsr_vk_res(mv, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    d.output = r1_fsr_vk_res(out, FFX_API_RESOURCE_USAGE_UAV, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+    r1_fsr_vk_fill_dispatch(p, &d);
+    const ffxReturnCode_t rc = r1f_dispatch(&r1f_ctx, &d.header);
+    if (rc != FFX_API_RETURN_OK) { static int n = 0; if (n++ < 5) fprintf(stderr, "[FSR] Vulkan dispatch failed (%u)%c", (unsigned)rc, NL); return 0; }
+    return 1;
+}
+
+/* The GPU is idle (engine shutdown) */
+void rsx_dlss_vk_ffx_destroy(void)
+{
+    if (r1f_ctx && r1f_destroy) r1f_destroy(&r1f_ctx, nullptr);
+    r1f_ctx = nullptr; r1f_mode = -1; r1f_rw = r1f_rh = r1f_w = r1f_h = 0;
+    s_hist_ok = 0;
 }
 
 }
