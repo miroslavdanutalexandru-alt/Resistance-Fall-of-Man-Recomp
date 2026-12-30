@@ -643,6 +643,15 @@ set(r1_rep [=[
 r1_hook(vk_source "${grade_lut}" "${grade_lut}\n${r1_rep}")
 set(grade_reset "    s_obj_count = s_obj_free_count = s_retired_count = 0;")
 r1_hook(vk_source "${grade_reset}" "${grade_reset}\n    s_r1_grade_obj = s_r1_cvd_obj = s_r1_lut_tex = s_r1_sharp_obj = 0;   /* V6-V9: their objects are gone */")
+# V10: OLD RFOM_HDR_SAT / PORT_HDR_SAT (0..2, default 1 = CE's picture exactly) in the HDR present pass,
+# OLD's BT.2020-linear chroma scale after the paper white (r1_hdr_sat.h); the amount in hdr2.z.
+set(hs_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_hdr_sat.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${hs_h}")
+r1_hook(vk_source "#include \"${grade_h}\"" "#include \"${hs_h}\"\n#include \"${grade_h}\"")
+r1_hook(vk_source "        size_t n = strlen(kPresentHdrHLSL);"
+    "        const char* r1_hsrc = r1_hdr_sat_hlsl(kPresentHdrHLSL);   /* V10 */\n        size_t n = strlen(r1_hsrc);")
+r1_hook(vk_source "memcpy(t, kPresentHdrHLSL, n + 1);" "memcpy(t, r1_hsrc, n + 1);")
+r1_hook(vk_source "s_hdr_pq ? 1.0f : 0.0f, s_hdr_hue, 0.0f, 0.0f };" "s_hdr_pq ? 1.0f : 0.0f, s_hdr_hue, r1_hdr_sat(), 0.0f };")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_pc_grade test_r1_pc_grade.c)
 target_compile_definitions(test_r1_pc_grade PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -671,6 +680,11 @@ target_include_directories(test_r1_lod_bias PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 add_test(NAME r1_lod_bias COMMAND test_r1_lod_bias 0 "${generated}/rsx_vulkan_engine.c")
 add_test(NAME r1_lod_bias_set COMMAND test_r1_lod_bias -0.5 "${generated}/rsx_vulkan_engine.c")
 set_tests_properties(r1_lod_bias_set PROPERTIES ENVIRONMENT RSX_LOD_BIAS=-0.5)
+# V10 test: OLD parse, BT.2020 math vs OLD, OLD literals (OLD source), shader placement, hook pins
+add_executable(test_r1_hdr_sat test_r1_hdr_sat.c)
+target_include_directories(test_r1_hdr_sat PRIVATE "${video}")
+target_compile_definitions(test_r1_hdr_sat PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_hdr_sat COMMAND test_r1_hdr_sat "${CMAKE_CURRENT_SOURCE_DIR}/../../../ps3recomp/libs/video/rsx_d3d12_backend.c" "${generated}/rsx_vulkan_encode.inc")
 # V23 test: RSX_START_BACKGROUND first-character rule (hook from handoff_fixture/video.cmake)
 if(R1_CE_HANDOVER AND (R1_CE_D24_ROUND OR R1_CE_PASS_TRACE))
     add_executable(test_r1_start_bg test_r1_start_bg.c)

@@ -1,6 +1,7 @@
 """Private York fast boot or --menu. Only --play starts the window; default is read-only."""
 import argparse
 import hashlib
+import math
 import os
 import re
 from pathlib import Path
@@ -182,14 +183,33 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
         except ValueError:
             value = 1.0
         env["RSX_SHADOW_SCALE"] = f"{value:g}"
-    for suffix, key in (("HDR", "RSX_HDR"), ("HDR_PAPER", "RSX_HDR_WHITE"), ("HDR_PEAK", "RSX_HDR_PEAK")):
-        value = os.environ.get("RFOM_" + suffix) or os.environ.get("PORT_" + suffix)
-        if suffix == "HDR":
-            if value and value.lower() in ("1", "auto", "hdr10", "scrgb"):
-                env[key] = "1"
-        elif value and re.fullmatch(r"[0-9]{1,5}", value) and 0 < int(value) <= 10000:
-            env[key] = value
+    # OLD HDR rules (rsx_d3d12_backend.c hdr_env / hdr_envf): RFOM_x, else PORT_x; numbers may use a decimal comma
+    hdr = {suffix: os.environ.get("RFOM_" + suffix) or os.environ.get("PORT_" + suffix)
+           for suffix in ("HDR", "HDR_PAPER", "HDR_PEAK", "HDR_SAT")}
+    if hdr["HDR"] and hdr["HDR"].lower() in ("1", "2", "on", "auto", "hdr10", "scrgb"):
+        env["RSX_HDR"] = "1"
+    paper, peak, sat = (_old_hdr_number(hdr[k]) for k in ("HDR_PAPER", "HDR_PEAK", "HDR_SAT"))
+    if paper is not None and paper > 0:
+        env["RSX_HDR_WHITE"] = f"{min(500.0, max(80.0, paper)):g}"
+    if peak is not None and 0 < peak < math.inf:
+        env["RSX_HDR_PEAK"] = f"{peak:g}"
+    if hdr["HDR_SAT"]:
+        env["RFOM_HDR_SAT"] = f"{min(2.0, sat):g}" if sat is not None else "1"
     return env
+
+
+def _c_number(value):
+    """C strtod/atof of the leading number; None when there is none."""
+    match = re.match(r"\s*[+-]?(?:inf(?:inity)?|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)", value, re.IGNORECASE)
+    return float(match.group(0)) if match else None
+
+
+def _old_hdr_number(value):
+    """OLD hdr_envf: strtod of the leading number (',' read as '.'); None when unset, not a number or below 0."""
+    if not value:
+        return None
+    number = _c_number(value[:31].replace(",", "."))
+    return number if number is not None and number >= 0 else None
 
 
 def main(argv=None):

@@ -205,6 +205,23 @@ class PlayTests(unittest.TestCase):
         self.assertNotIn("RSX_HDR_HUE", env)
         self.assertNotIn("RFOM_BENCH", env)
 
+    def test_hdr_env_follows_old_rules(self):
+        cases = [
+            (dict(RFOM_HDR="on", RFOM_HDR_PAPER="1000", PORT_HDR_PEAK="650,5", RFOM_HDR_SAT="0,8"),
+             dict(RSX_HDR="1", RSX_HDR_WHITE="500", RSX_HDR_PEAK="650.5", RFOM_HDR_SAT="0.8")),
+            (dict(PORT_HDR="2", PORT_HDR_PAPER="20", RFOM_HDR_SAT="5"),
+             dict(RSX_HDR="1", RSX_HDR_WHITE="80", RFOM_HDR_SAT="2")),
+            (dict(RFOM_HDR="SCRGB", RFOM_HDR_PAPER="abc", RFOM_HDR_PEAK="-5", PORT_HDR_SAT="grey"),
+             dict(RSX_HDR="1", RFOM_HDR_SAT="1")),
+            (dict(RFOM_HDR="off", RFOM_HDR_PAPER="203.5nits", RFOM_HDR_PEAK="0"),
+             dict(RSX_HDR_WHITE="203.5")),
+        ]
+        for given, want in cases:
+            with self.subTest(given=given), patch.dict(os.environ, given):
+                env = play.environment()
+                for key in ("RSX_HDR", "RSX_HDR_WHITE", "RSX_HDR_PEAK", "RFOM_HDR_SAT"):
+                    self.assertEqual(env.get(key), want.get(key), key)
+
     def test_timing_overrides_keep_private_cap(self):
         with patch.dict(os.environ, dict(RFOM_LIMITER_DEADLINE="0", RFOM_WAITFLIP_FREE="1",
                                         RFOM_AI_RATE30="0", RFOM_FPS="120")):
