@@ -22,6 +22,10 @@ MENU_REVIEW = ("50BB53240F3470481037A9A03E608A6082DF1BA9B7F8E03B614C937CE25C99F8
                "A9365CFFEC2CE579789327C361A895C1B8AFF84CFBCD76B3ABFF6DE72B739A17",
                "59F560D221ACB946F325627317E983D8B81A0DB721A9B25280D8FBD277776177")
 HAND = r"logs\exitspawn_data.bin"
+# V1: FSR 3.1's Vulkan backend beside the exe (r1_fsr_vk.inc r1f_load; tools\ffx_vk\PROVENANCE.txt)
+FFX_VK = r"build_game\amd_fidelityfx_vk.dll"
+FFX_VK_SOURCE = capture.PORT / r"tools\ffx_vk\amd_fidelityfx_vk.dll"
+FFX_VK_SHA256 = "A1624CC4238FEF046F30C4D80CE3F47BE63FC5F5373F49E3EE9EDB9960F54C78"
 YORK_SEED_SHA256 = "ac70a2a7103f74bc370c728e21b40a68fb83f3f31fac7b637192e5cd00234bae"
 REVIEW = ("7E145385E12CFD87F68FACA887F3F4CEF274CA22E3F84DFD5A05FA6F6D235ABC",
           "C78C277D94034C2751D5CFBCA2AF66F875C79B7BA468C068BC6E660001AD6E8D")
@@ -50,6 +54,7 @@ def inputs(menu=False, direct=False, *, training=False):
         files[EBOOT] = capture.PORT / EBOOT, pins[2]
     files.update({name: item for name, item in capture.INPUTS.items()
                   if name == ELF or ((direct or not menu) and name == HAND) or name.endswith(".dll")})
+    files[FFX_VK] = FFX_VK_SOURCE, FFX_VK_SHA256
     for source, pin in files.values():
         if not source.is_file() or capture.digest(source).upper() != pin:
             raise RuntimeError(f"Changed play input: {source}")
@@ -77,6 +82,9 @@ def stage_files(files, stage=None):
     for folder in ("saves", "logs", "cache"):
         if not (stage / folder).is_dir():
             raise RuntimeError(f"Missing private {folder}")
+    if FFX_VK in files and not (stage / FFX_VK).exists():   # a stage made before V1
+        with (stage / FFX_VK).open("xb") as stream:
+            stream.write(files[FFX_VK][0].read_bytes())
     for name, (_, pin) in files.items():
         if name == HAND and EBOOT in files and not (stage / HAND).exists():
             with (stage / HAND).open("xb") as stream:
@@ -132,9 +140,12 @@ def window_size(value):
 
 
 # S1: OLD run.bat calls settings.bat (Launcher.exe) after its own defaults. Keys the stage owns or CE does not
-# have yet stay out (game files, saves, online, V1 upscaler); R1_* is the CE switch namespace.
+# have yet stay out (game files, saves, online, V1 upscaler: RSX_FSR maps to FSR below, RSX_UPSCALE <1 not on CE);
+# R1_* is the CE switch namespace.
 SETTINGS_EXCLUDE = frozenset({"PORT_GAMEFILES", "RFOM_SAVE_DIR", "PSNR_SERVER", "PS3_NP_ONLINE_ID", "PS3_NET_ONLINE",
                               "PS3_NET_TRACE", "RSX_FSR", "RSX_UPSCALE"})
+# CE's upscaler switches (rsx_dlss.cpp cfg_load); play.py sets them from OLD's RSX_FSR / RSX_FSR_SHARP
+UPSCALER_KEYS = ("UPSCALER", "DLSS", "DLSS_MODE", "FSR", "FSR_MODE", "FSR_SHARPNESS")
 SETTINGS_OVER = frozenset({"RFOM_FPS"})   # base keys settings.bat overrides (OLD CHILD_RFOM_FPS)
 # CE reads RSX_VSYNC as on/off (OLD: swap interval 1-3) and RSX_ANISO 0 as unset (OLD 0 = trilinear = CE 1)
 SETTINGS_MAP = {"RSX_VSYNC": {"2": "1", "3": "1"}, "RSX_ANISO": {"0": "1"}}
@@ -205,7 +216,7 @@ def environment(soft_shadows=False, window=None, *, stage=None, menu=False, sett
             window = "1920x1080"
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ("PS3", "RFOM_", "RSX_", "PORT_", "CHILD_", "PAD_", "YDKJ_", "R1_", "FREEZE_",
-         "SPU_", "SPURS_", "GCM_", "PPU_"))}
+         "SPU_", "SPURS_", "GCM_", "PPU_")) and k.upper() not in UPSCALER_KEYS}
     env.update(PS3_MUTE="1", PORT_VOLUME="0", PS3_VFS_ROOT=str(capture.VFS), RFOM_SAVE_DIR=str(stage / "saves"),
                PS3_GAMEDATA_ROOT=str(stage / "saves"), PS3_HDD1_ROOT=str(stage / "hdd1"),
                PS3RECOMP_VULKAN_HEADLESS="0", RSX_DISPLAY="windowed", RSX_BACKEND="vulkan",
@@ -269,6 +280,17 @@ def environment(soft_shadows=False, window=None, *, stage=None, menu=False, sett
         if value.lower() not in ("", "0", "off"):
             path = Path(folder) if value.lower() in ("1", "on") else Path(value)
             env[key] = str(capture.VFS.parent / path)
+    # V1 anti-aliasing (OLD rsx_fsr.inc; Launcher/autoconfig default 1): 0 off, 1 FSR 3.1 native AA; 2 DLAA / 3 XeSS
+    # are not on CE's Vulkan engine yet and take OLD's fallback, FSR 3.1. RSX_FSR_SHARP: RCAS (OLD atof, default 0.25).
+    aa = src.get("RSX_FSR") or "1"   # OLD atoi, < 1 = off
+    aa = re.match(r"[ \t\n\v\f\r]*([+-]?[0-9]+)", aa)
+    if not aa or int(aa.group(1)) <= 0:
+        env["FSR"] = "0"
+    else:
+        env["FSR"] = "1"   # FSR_MODE unset = native
+        sharp = src.get("RSX_FSR_SHARP")
+        sharp = (_c_number(sharp) or 0.0) if sharp else 0.25   # OLD atof (no number = 0), clamped 0..1
+        env["FSR_SHARPNESS"] = f"{min(1.0, max(0.0, sharp)):g}"   # max(0.0, nan) = 0.0 like OLD's nan > 0 test
     res = src.get("RSX_RES_SCALE")   # V5: OLD internal resolution (atof, not >= 1 -> 1, max 4)
     if res is not None:
         number = _c_number(res)

@@ -21,7 +21,10 @@ class PlayTests(unittest.TestCase):
         hand.write_bytes(bytes([1]) * 64)
         play.capture.INPUTS[play.HAND] = hand, play.capture.digest(hand).upper()
         pins = tuple(play.capture.digest(p).upper() for p in (host, mapping))
-        changes = patch.multiple(play, STAGE=self.stage, BUILD=self.root, REVIEW=pins)
+        ffx = self.root / "ffx_vk.dll"
+        ffx.write_bytes(b"fake ffx")
+        changes = patch.multiple(play, STAGE=self.stage, BUILD=self.root, REVIEW=pins, FFX_VK_SOURCE=ffx,
+                                 FFX_VK_SHA256=play.capture.digest(ffx).upper())
         changes.start()
         self.addCleanup(changes.stop)
         mock = patch.object(play.subprocess, "run")
@@ -344,7 +347,7 @@ class PlayTests(unittest.TestCase):
             "@echo off", "rem Written by Launcher.exe", 'set "CHILD_RFOM_FPS=72"', 'set "RSX_VSYNC=2"',
             'set "RSX_ANISO=0"', 'set "RFOM_FOV=90"', 'set "PAD_CURVE=2"', 'set "PAD_CURVE="',
             'set "PAD_DEADZONE=0.1"', 'set "PAD_DEADZONE=0.25"', 'set "RFOM_GUN_FOV=999"', 'set "PORT_UI_SCALE=%X%"',
-            'set "NOT_A_LAUNCHER_KEY=1"', 'set "RSX_FSR=1"', r'set "PORT_GAMEFILES=E:\game"', 'set "RSX_TEXPACK=1"', 'set "RSX_TEXDUMP=0"',
+            'set "NOT_A_LAUNCHER_KEY=1"', 'set "RSX_FSR=0"', r'set "PORT_GAMEFILES=E:\game"', 'set "RSX_TEXPACK=1"', 'set "RSX_TEXDUMP=0"',
             'set "RSX_WINDOW=2560x1440"', 'set "RSX_FOCUS_PAUSE=1"', 'set "RSX_DISPLAY=borderless"',
             'set "RFOM_SAVE_DIR=portable"', 'SET "rfom_menu_fps=30"', "")), encoding="utf-8")
         with patch.dict(os.environ, {"USERPROFILE": str(self.root)}):
@@ -369,6 +372,7 @@ class PlayTests(unittest.TestCase):
         for key in ("RFOM_GUN_FOV", "RSX_FSR", "PORT_GAMEFILES", "CHILD_RFOM_FPS", "RSX_TEXDUMP"):
             self.assertNotIn(key, env)
         self.assertEqual(env["RFOM_SAVE_DIR"], str(self.stage / "saves"))
+        self.assertEqual(env["FSR"], "0")
         self.assertEqual((menu["RSX_FOCUS_PAUSE"], menu["RSX_DISPLAY"]), ("0", "windowed"))
         self.assertEqual(ambient["RFOM_FOV"], "100")
         self.assertNotIn("RSX_VSYNC", ambient)
@@ -382,6 +386,34 @@ class PlayTests(unittest.TestCase):
             self.assertEqual(play.old_settings(game), {"RSX_ANISO": "8"})
             (game / "portable.txt").write_text("")
             self.assertEqual(play.old_settings(game), {})
+
+    def test_fsr_follows_old_launcher_default_and_ships_ffx_vk(self):
+        real = play.capture.digest(play.capture.PORT / r"tools\ffx_vk\amd_fidelityfx_vk.dll")   # setUp fakes the pin
+        self.assertIn(real, (play.capture.PORT / r"tools\ffx_vk\PROVENANCE.txt").read_text().lower())
+        self.assertIn(f'FFX_VK_SHA256 = "{real.upper()}"', open(play.__file__, encoding="utf-8").read())
+        with patch.dict(os.environ, dict(UPSCALER="dlss_performance", DLSS="1", FSR_MODE="performance", fsr="0")):
+            env = play.environment()
+        self.assertEqual((env["FSR"], env["FSR_SHARPNESS"]), ("1", "0.25"))
+        for key in ("UPSCALER", "DLSS", "FSR_MODE", "fsr"):
+            self.assertNotIn(key, env)
+        for value, want in (("0", "0"), ("-1", "0"), ("x", "0"), (" 2", "1"), ("3", "1"), ("1x", "1")):
+            env = play.environment(settings={"RSX_FSR": value})
+            self.assertEqual(env["FSR"], want, value)
+            self.assertEqual("FSR_SHARPNESS" in env, want == "1", value)
+        for value, want in (("0.5", "0.5"), ("2", "1"), ("-1", "0"), ("x", "0"), ("nan", "0"), (".1x", "0.1")):
+            self.assertEqual(play.environment(settings={"RSX_FSR_SHARP": value})["FSR_SHARPNESS"], want, value)
+        with patch.dict(os.environ, RSX_FSR="0"):
+            self.assertEqual(play.environment(settings={"RSX_FSR": "1"})["FSR"], "0")
+        self.assertNotIn("RSX_FSR", play.environment(settings={"RSX_FSR": "1"}))
+        play.main(["--prepare"])
+        staged = self.stage / play.FFX_VK
+        self.assertEqual(staged.read_bytes(), b"fake ffx")
+        staged.unlink()   # a stage made before V1 gets the DLL; a changed one is refused
+        play.main(["--prepare"])
+        self.assertEqual(staged.read_bytes(), b"fake ffx")
+        staged.write_bytes(b"other")
+        with self.assertRaisesRegex(RuntimeError, "Changed staged input"):
+            play.main(["--prepare"])
 
     def test_play_applies_settings_bat(self):
         with patch.object(play, "old_settings", return_value={"RFOM_FPS": "72", "RSX_ANISO": "4"}) as settings:
