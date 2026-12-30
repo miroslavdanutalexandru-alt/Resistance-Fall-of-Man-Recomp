@@ -303,6 +303,12 @@ def environment(soft_shadows=False, window=None, *, stage=None, menu=False, sett
         except ValueError:
             value = 1.0
         env["RSX_SHADOW_SCALE"] = f"{value:g}"
+    # OLD audio buffer (cellAudio.c audio_buffer_ms: atoi, clamped 20..500); CE reads it as AUDIO_BUF_MS.
+    # Unset keeps CE's own default, which belongs to CE's WASAPI path rather than OLD's SoundTouch stage.
+    buf = src.get("PORT_AUDIO_BUFFER_MS")
+    if buf:
+        ms = re.match(r"[ \t\n\v\f\r]*([+-]?[0-9]+)", buf)
+        env["AUDIO_BUF_MS"] = str(min(500, max(20, int(ms.group(1)) if ms else 0)))
     # OLD HDR rules (rsx_d3d12_backend.c hdr_env / hdr_envf): RFOM_x, else PORT_x; numbers may use a decimal comma
     hdr = {suffix: src.get("RFOM_" + suffix) or src.get("PORT_" + suffix)
            for suffix in ("HDR", "HDR_PAPER", "HDR_PEAK", "HDR_SAT")}

@@ -240,6 +240,18 @@ class PlayTests(unittest.TestCase):
         with patch.dict(os.environ, dict(RSX_RES_SCALE="3", RFOM_SHADOW_SCALE="8")):
             self.assertEqual(play.environment()["RSX_SHADOW_SCALE"], "3")
 
+    def test_audio_buffer_follows_old_name(self):
+        cases = [("80", "80"), ("150", "150"), (" 200ms", "200"), ("5", "20"), ("900", "500"), ("abc", "20")]
+        for given, want in cases:
+            with self.subTest(given=given), patch.dict(os.environ, dict(PORT_AUDIO_BUFFER_MS=given)):
+                env = play.environment()
+                self.assertEqual(env.get("AUDIO_BUF_MS"), want)
+                self.assertNotIn("PORT_AUDIO_BUFFER_MS", env)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PORT_AUDIO_BUFFER_MS", None)
+            os.environ.pop("AUDIO_BUF_MS", None)
+            self.assertNotIn("AUDIO_BUF_MS", play.environment())
+
     def test_window_env_follows_old(self):
         for given, want in (("borderless", "borderless"), ("FullScreen", "borderless"), ("1", "borderless"),
                             ("windowed", "windowed"), ("exclusive", "windowed"), ("0", "windowed"), ("", "windowed")):
