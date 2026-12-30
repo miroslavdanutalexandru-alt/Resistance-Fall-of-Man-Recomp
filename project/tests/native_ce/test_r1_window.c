@@ -12,6 +12,7 @@ volatile int g_rfom_input_block;
 volatile int g_port_user_quit;
 int (*volatile r1_window_filter)(void*, unsigned, uintptr_t, intptr_t, intptr_t*);
 volatile int g_rsx_display_reload;
+volatile long g_r1_shot_req;
 unsigned long (*volatile r1_window_style)(unsigned long);
 void (*volatile r1_window_place)(int*, int*, int*, int*);
 
@@ -457,6 +458,44 @@ static void test_v20(void)
     env("RSX_DISPLAY="); env("RSX_WINDOW=");
 }
 
+/* D7a: OLD's screenshot keys (rsx_d3d12_backend.c 2007-2030): F12 (a fresh press, no Ctrl), PrtScn
+ * (key-up only), Alt+PrtScn (SYSKEYUP, eaten); RSX_SCREENSHOT=0 = none */
+static void ctrl_held(int on)
+{
+    BYTE ks[256];
+    GetKeyboardState(ks);
+    ks[VK_CONTROL] = on ? 0x80 : 0; ks[VK_LCONTROL] = on ? 0x80 : 0;
+    SetKeyboardState(ks);
+}
+static void test_shot_keys(void)
+{
+    intptr_t r;
+    env("RSX_SCREENSHOT="); r1w_config_load();
+    CHECK(s_cfg.screenshot == 1);
+    ctrl_held(0);
+    g_r1_shot_req = 0; CHECK(wsend(WM_KEYDOWN, VK_F12, 1, &r) == 0 && g_r1_shot_req == 1);
+    g_r1_shot_req = 0; CHECK(wsend(WM_KEYDOWN, VK_F12, (intptr_t)1 << 30 | 1, &r) == 0 && g_r1_shot_req == 0);   /* auto-repeat */
+    g_r1_shot_req = 0; CHECK(wsend(WM_KEYDOWN, VK_F11, 1, &r) == 0 && g_r1_shot_req == 0);
+    g_r1_shot_req = 0; CHECK(wsend(WM_KEYUP, VK_F12, 1, &r) == 0 && g_r1_shot_req == 0);
+    ctrl_held(1);
+    CHECK((GetKeyState(VK_CONTROL) & 0x8000) != 0);
+    g_r1_shot_req = 0; CHECK(wsend(WM_KEYDOWN, VK_F12, 1, &r) == 0 && g_r1_shot_req == 0);   /* Ctrl+F12 is not a shot */
+    ctrl_held(0);
+    g_r1_shot_req = 0; CHECK(wsend(WM_KEYUP, VK_SNAPSHOT, 0, &r) == 0 && g_r1_shot_req == 1);
+    g_r1_shot_req = 0; CHECK(wsend(WM_KEYDOWN, VK_SNAPSHOT, 0, &r) == 0 && g_r1_shot_req == 0);
+    g_r1_shot_req = 0; r = 7;
+    CHECK(wsend(WM_SYSKEYUP, VK_SNAPSHOT, 0, &r) == 1 && r == 0 && g_r1_shot_req == 1);   /* Alt+PrtScn */
+    g_r1_shot_req = 0; CHECK(wsend(WM_SYSKEYUP, VK_F10, 0, &r) == 1 && g_r1_shot_req == 0);
+    env("RSX_SCREENSHOT=0"); r1w_config_load();
+    CHECK(s_cfg.screenshot == 0);
+    g_r1_shot_req = 0;
+    CHECK(wsend(WM_KEYDOWN, VK_F12, 1, &r) == 0);
+    CHECK(wsend(WM_KEYUP, VK_SNAPSHOT, 0, &r) == 0);
+    CHECK(wsend(WM_SYSKEYUP, VK_SNAPSHOT, 0, &r) == 0);
+    CHECK(g_r1_shot_req == 0);
+    env("RSX_SCREENSHOT="); r1w_config_load();
+}
+
 /* V18: OLD rsx_pc_menu.inc's F10 PC menu on the CE window (r1_ce_pcmenu.inc) */
 static void test_pcmenu(void)
 {
@@ -701,6 +740,7 @@ int main(int argc, char** argv)
     test_pads();
     test_tick();
     test_v20();
+    test_shot_keys();
     test_pcmenu();
     test_menu_switch(argc > 2 ? argv[2] : "on", R1_WINDOW_SRC);
     test_uiscale(R1_WINDOW_SRC);

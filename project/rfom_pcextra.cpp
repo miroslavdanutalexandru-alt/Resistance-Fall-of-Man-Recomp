@@ -1581,10 +1581,12 @@ static void ui_tick(void* hwnd_, int focused, int other_prompt)
 }
 
 #ifdef R1_CE_USER_PLAY
+extern "C" void (*volatile g_r1_shot_toast)(const char*, const char*, char);   /* r1_shot.h (D7a) */
 extern "C" void r1_ce_play_tick(void)
 {
     init_once();
     movie_tick();
+    g_r1_shot_toast = rfpf_toast;
 }
 #elif defined(R1_NATIVE_CE_HOST)
 extern "C" int r1_ce_headless_tick(void)

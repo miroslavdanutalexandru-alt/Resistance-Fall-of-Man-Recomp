@@ -61,6 +61,7 @@ extern volatile int g_rfom_input_block;      /* r1_controls.inc: the game sees n
 extern volatile int g_port_user_quit;        /* sysPrxForUser.c: a guest exit from now on is the player's */
 extern int (*volatile r1_window_filter)(void*, unsigned, uintptr_t, intptr_t, intptr_t*);
 extern volatile int g_rsx_display_reload;    /* rsx_draw_engine.c: the engine re-reads RSX_DISPLAY at its pump */
+extern volatile long g_r1_shot_req;          /* r1_shot.h (engine): D7a, the next presented frame to a PNG */
 /* the engine's eng_create_window (CMakeLists.txt R1 hooks): the windowed style and place */
 extern unsigned long (*volatile r1_window_style)(unsigned long);
 extern void (*volatile r1_window_place)(int* x, int* y, int* w, int* h);
@@ -71,7 +72,7 @@ int (*volatile g_pc_want_pause)(void);
 void (*volatile g_pc_more_menu)(void);   /* the PC menu's "More PC Options" row */
 
 static struct { int alt_menu_fix, focus_pause, focus_mute, quit_prompt, esc_closes,
-                alt_enter, resizable, remember; } s_cfg;
+                alt_enter, resizable, remember, screenshot; } s_cfg;
 static HWND s_hwnd;
 static volatile long s_app_active = 1;
 static volatile long s_quit_req;      /* 1 = ask, 2 = quit now */
@@ -95,6 +96,7 @@ static void r1w_config_load(void)
     { const char* e = getenv("RSX_ALT_ENTER"); s_cfg.alt_enter = !(e && *e == '0'); }
     { const char* e = getenv("RSX_RESIZABLE"); s_cfg.resizable = !(e && *e == '0'); }
     { const char* e = getenv("RSX_WINDOW_REMEMBER"); s_cfg.remember = !(e && *e == '0'); }
+    { const char* e = getenv("RSX_SCREENSHOT"); s_cfg.screenshot = !(e && *e == '0'); }
 }
 
 /* ---- V20: the window (OLD rsx_d3d12_backend.c v133 / v200) ---- */
@@ -373,6 +375,11 @@ static int r1w_filter(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp, intpt
         r1w_winpos_save((HWND)hwnd);
         return 0;
     case WM_SYSKEYUP:
+        if (wp == VK_SNAPSHOT && s_cfg.screenshot) {   /* D7a: Alt+PrtScn (OLD) */
+            InterlockedExchange(&g_r1_shot_req, 1);
+            *result = 0;
+            return 1;
+        }
         if (wp == VK_F10) { *result = 0; return 1; }   /* F10 would open the (absent) menu bar */
         return 0;
     case WM_SYSCOMMAND:
@@ -386,7 +393,12 @@ static int r1w_filter(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp, intpt
         if (!wp) ClipCursor(NULL);
         return 0;   /* the engine's mouse code still sees it */
     case WM_KEYDOWN:
+        if (wp == VK_F12 && s_cfg.screenshot && !(GetKeyState(VK_CONTROL) & 0x8000) && !(lp & (1 << 30)))
+            InterlockedExchange(&g_r1_shot_req, 1);   /* D7a: F12 (OLD), a fresh press without Ctrl */
         if (wp == VK_ESCAPE && s_cfg.esc_closes) InterlockedExchange(&s_quit_req, 2);
+        return 0;
+    case WM_KEYUP:
+        if (wp == VK_SNAPSHOT && s_cfg.screenshot) InterlockedExchange(&g_r1_shot_req, 1);   /* PrtScn only sends key-up */
         return 0;
     case WM_CLOSE:
         r1w_winpos_save((HWND)hwnd);
