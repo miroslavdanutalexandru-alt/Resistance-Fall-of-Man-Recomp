@@ -166,6 +166,13 @@ int main(int argc, char** argv)
     /* Draw order: a depth-writing draw and a depth clear both drop the copy. */
     CHECK(count(de, "g.zdepths[zslot].packed_valid = 0;") >= 2, "packed copy not invalidated by draw+clear");
     has(de, "if (zslot != ENG_INVALID && rs->depth_test && rs->depth_write && rs->depth_func != 0x0200u) {", "depth write");
+    /* Y3 order: a colour target at the address wins, then the newest packed
+     * zeta (OLD off_rt_find before zc_find). */
+    {
+        const char* rt = de ? strstr(de, "        if (sampled >= 0) {\n            const eng_surface* src = &g.surfaces[sampled];") : NULL;
+        const char* zc = de ? strstr(de, "if (base_fmt == 0x85u && maybe && !t.cubemap) {") : NULL;
+        CHECK(rt && zc && rt < zc, "colour target must be chosen before the packed zeta");
+    }
     free(de); free(enc); free(ve);
 
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
