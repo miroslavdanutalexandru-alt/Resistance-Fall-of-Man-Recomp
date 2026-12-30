@@ -25,7 +25,8 @@ from york_ab import CE_STAGE, acquire, metrics, verify_render
 
 STAGES = {"bundle": BASE / "user-play-11-phase-a-spu-york-admit",   # host-admit R1_PLAY_STAGE; others: york-pgo
           "census": BASE / "user-play-11-phase-a-spu-york-admit",
-          "gcc": BASE / "user-play-11-phase-a-spu-york-admit"}
+          "gcc": BASE / "user-play-11-phase-a-spu-york-admit",
+          "njstats": BASE / "user-play-11-phase-a-spu-york-admit"}
 SECONDS = {"gcc": 20}   # bench seconds per arm (default 30)
 
 EXES = BASE / "york-ce-ab-exe"
@@ -41,6 +42,8 @@ PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (
                "4693A3B247ABE3F0AA3DCF241BDAA0054FF28507EDEFC3DB1F12FB684732CA2E"),  # + RFOM_PROFILE, RFOM_DRAWCENSUS, RFOM_NATIVE_SHADOW (993f2ab); pinned after the build
     "gcc": ("B933A982EABD5F874A8016FD1EA71EDE6A175F9C13DACB8E0EC8D55BFCC67A25",
             "75811ACF6127F287B8699F8D7671552476F171E49CC4A908180040FBF6DF46C2"),  # + igGeomCullClip 42C8/4410 bulk passes
+    "njstats": ("D19F50B0ABC4DA3EC225C17B2253647E4827F99A308DEA916A8B1AB1CC524771",
+                "9C078D3F5314E12FABAC050A16C4E92548955F2C5F0B645EE2E090691FC7306F"),  # + R1_NJ_STATS kernel / job time table in the bench summary
 }
 _PRE = {"GCM_FLIP_TRAILER": "0", "RFOM_REPORT_NOWAIT": "0"}   # the waits as before both fixes
 SERIES = {   # series -> {mode: (exe arm, extra env)}
@@ -61,6 +64,8 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
                                 "RFOM_GPU_TIMING": "1", "RFOM_WAITSTAT": "1"})},
     # igGeomCullClip loops (R1_NATIVE_JOBS bits 9/10) lifted vs native + bulk, everything else on
     "gcc": {"0": ("gcc", {"R1_NATIVE_JOBS": "107"}), "1": ("gcc", {})},
+    # same, with R1_NJ_STATS (on under RFOM_BENCH): native vs lifted entries and igGeomCullClip job ms per arm
+    "njstats": {"0": ("njstats", {"R1_NATIVE_JOBS": "107"}), "1": ("njstats", {"R1_NATIVE_JOBS": "707"})},
 }
 
 
@@ -132,7 +137,7 @@ def sample(arm, extra, out):
     return row["level"], metrics(times)
 
 
-def run(series, pattern="011001"):
+def run(series, pattern="011001", warmup=False):
     batch = BASE / f"york-{time.time_ns()}"
     batch.mkdir()
     print(batch, flush=True)
@@ -141,11 +146,15 @@ def run(series, pattern="011001"):
         writer.writerow(["series", "run", "mode", "arm", "level", "avg_fps", "low1_fps", "p99_ms", "pct_over_16_67"])
         for name in series:
             level = None
-            for i, mode in enumerate(pattern):
+            # --warmup: one discarded run first (York speeds up within and across the first runs)
+            for i, mode in enumerate(pattern[0] * warmup + pattern, -warmup):
                 arm, extra = SERIES[name][mode]
                 out = batch / f"{name}-{i}-{mode}-CE"
                 out.mkdir()
                 scene, values = sample(arm, extra, out)
+                if i < 0:
+                    print(out.name, "warm-up, discarded", tuple(round(v, 3) for v in values), flush=True)
+                    continue
                 if level is not None and scene != level:
                     raise RuntimeError(f"Different York settings: {level} vs {scene}")
                 level = scene
@@ -158,6 +167,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--series", nargs="+", choices=sorted(SERIES), default=["kick", "fast"])
     parser.add_argument("--pattern", default="011001")
+    parser.add_argument("--warmup", action="store_true", help="one discarded run of the first mode first")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--run", action="store_true")
     group.add_argument("--worker", type=Path)
@@ -186,4 +196,4 @@ if __name__ == "__main__":
         capture.verify_saves(capture.ORIGINAL)
         print("Inputs verified. No launch." if not args.run else "Launching York CE A/B.", flush=True)
         if args.run:
-            run(args.series, args.pattern)
+            run(args.series, args.pattern, args.warmup)

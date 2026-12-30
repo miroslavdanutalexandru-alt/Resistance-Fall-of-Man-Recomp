@@ -25,7 +25,9 @@
  * A kernel declines (nothing written, the lifted body runs) when its bit is
  * clear or a local-store diagnostic is armed (g_spu_ls_rdiag / g_spu_ls_wdiag
  * not 0: SPU_LS_WATCH, SPU_SMC_WATCH, SPU_LS_LOWREAD, SPU_WWS_PROBE, or not yet
- * settled by a lifted access). */
+ * settled by a lifted access).
+ * R1_NJ_STATS (r1nj_stats.h; on under RFOM_BENCH) counts native vs lifted
+ * entries per bit and the bulk passes for the benchmark summary. */
 #ifndef R1_NATIVE_JOBS_H
 #define R1_NATIVE_JOBS_H
 #include "spu_context.h"
@@ -33,18 +35,36 @@
 extern volatile long long g_r1_native_jobs;   /* -1 unread, else the mask */
 long long r1_native_jobs_init(void);
 
+/* R1_NJ_STATS counters (r1nj_stats.h); the fixtures (R1NJ_TEST) count nothing. */
+#ifndef R1NJ_TEST
+#include "r1nj_stats.h"
+#define R1NJ_STATS_ON() __builtin_expect(g_r1_native_jobs >> R1NJ_STATS_BIT & 1, 0)
+#define R1NJ_STAT(f, n) do { if (R1NJ_STATS_ON()) r1nj_sp()->f += (n); } while (0)
+#else
+#define R1NJ_STAT(f, n) ((void)0)
+#endif
+
 static inline int r1nj_on(unsigned bit, const spu_context* ctx)
 {
     (void)ctx;
     long long m = g_r1_native_jobs;
     if (__builtin_expect(m < 0, 0)) m = r1_native_jobs_init();
 #if SPU_LS_PROBES
-    return (m >> bit & 1) && g_spu_ls_rdiag == 0 && g_spu_ls_wdiag == 0;
+    const int on = (m >> bit & 1) && g_spu_ls_rdiag == 0 && g_spu_ls_wdiag == 0;
 #else
     /* R1_CE_SPU_FAST: the lifted accesses have no diagnostic gate either, and
      * nothing settles g_spu_ls_rdiag/wdiag, so only the mask decides. */
-    return (int)(m >> bit & 1);
+    const int on = (int)(m >> bit & 1);
 #endif
+#ifndef R1NJ_TEST
+    if (__builtin_expect(m >> R1NJ_STATS_BIT & 1, 0)) {
+        r1nj_stats* p = r1nj_sp();
+        if (on) p->nat[bit & 15]++; else p->lift[bit & 15]++;
+        if (bit == 9) p->img9 = ctx->resident_ovl;
+        else if (bit == 10) p->img10 = ctx->resident_ovl;
+    }
+#endif
+    return on;
 }
 
 /* spu_ls_read128 / spu_ls_write128 without the diagnostic gate (declined above):

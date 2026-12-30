@@ -73,16 +73,18 @@ static inline u128 r1gc_u(__m128i v) { u128 r; _mm_storeu_si128((__m128i*)r._u8,
 static inline void r1gc_42C8_bulk(spu_context* ctx)
 {
     const uint32_t r11w = ctx->gpr[11]._u32[0], r28w = ctx->gpr[28]._u32[0];
-    if ((uint64_t)r11w + 6u > r28w) return;
+    R1NJ_STAT(b42_calls, 1);
+    if ((uint64_t)r11w + 6u > r28w) { R1NJ_STAT(b42_decl[0], 1); return; }
     uint32_t left = (r28w - r11w - 6u) / 6u + 1u;   /* looping iterations */
-    if (left < 4u || R1GC_OFF) return;
+    if (left < 4u) { R1NJ_STAT(b42_decl[0], 1); return; }
+    if (R1GC_OFF) { R1NJ_STAT(b42_decl[4], 1); return; }
     const u128* g = ctx->gpr;
     if (g[26]._u32[0] != 0x04050607u || g[26]._u32[1] != 0x08090A0Bu ||
         g[26]._u32[2] != 0x00010203u || g[26]._u32[3] != 0x00010203u ||
         g[34]._u32[0] != 0x08090A0Bu || g[34]._u32[1] != 0x08090A0Bu ||
         g[34]._u32[2] != 0x08090A0Bu || g[34]._u32[3] != 0x08090A0Bu)
-        return;
-    if (!r1nj_direct(ctx, 0x42C4u) || !r1nj_direct(ctx, 0x42C8u)) return;
+        { R1NJ_STAT(b42_decl[1], 1); return; }
+    if (!r1nj_direct(ctx, 0x42C4u) || !r1nj_direct(ctx, 0x42C8u)) { R1NJ_STAT(b42_decl[2], 1); return; }
 
     uint8_t* const ls = ctx->ls;
     const uint32_t r22w = g[22]._u32[0], r21w = g[21]._u32[0], r32w = g[32]._u32[0];
@@ -178,8 +180,9 @@ static inline void r1gc_42C8_bulk(spu_context* ctx)
         if (j) { v0 = V0[j]; v1 = V1[j]; v2 = V2[j]; w15 = I15[j]; w18 = I18[j]; w19 = I19[j]; }
         if (j < nb) { R1GC_COUNT(g_r1gc_42C8_stops, 1); break; }
     }
-    if (!done) return;
+    if (!done) { R1NJ_STAT(b42_decl[3], 1); return; }
     R1GC_COUNT(g_r1gc_42C8_iters, done);
+    R1NJ_STAT(b42_iters, done);
     /* r15/r18/r19 as the last done iteration loaded them; nothing has been
      * stored since that read, so the local store still holds its quadwords */
     const uint32_t a = r11 - 6u;

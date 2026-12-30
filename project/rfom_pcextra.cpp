@@ -53,6 +53,14 @@
 #include "rfom_profile.h"             /* RFOM_PROFILE: in-process all-thread profiler over the measurement */
 extern "C" void rfom_native_reset(void);   /* RFOM_DRAWCENSUS / RFOM_NATIVE_SHADOW (rfom_native_draw.cpp) */
 extern "C" void rfom_native_dump(FILE* f, unsigned frames, const char* dir);
+/* R1_NJ_STATS native SPU kernel / job time table (generated CE spu_channels.c,
+ * tests/native_ce/ce_spu.cmake); builds without it link the no-op stubs. */
+extern "C" void r1nj_stats_reset(void);
+extern "C" void r1nj_stats_dump(FILE* f, unsigned long long frames);
+extern "C" void r1nj_stats_reset_none(void) {}
+extern "C" void r1nj_stats_dump_none(FILE*, unsigned long long) {}
+#pragma comment(linker, "/alternatename:r1nj_stats_reset=r1nj_stats_reset_none")
+#pragma comment(linker, "/alternatename:r1nj_stats_dump=r1nj_stats_dump_none")
 extern "C" void r1_native_frame_end(uint32_t frame);
 #pragma comment(lib, "xinput.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -547,6 +555,7 @@ static std::string bench_report(const float* ft, unsigned n, double secs, int ki
         }
         if (kind == 1) rfom_waitstat_dump(f, st.frames);
         if (kind == 1) rfom_native_dump(f, st.frames, s_bench_dir.c_str());
+        if (kind == 1) r1nj_stats_dump(f, st.frames);
         fprintf(f, "frame cap        %s\n", getenv(PCX_PREFIX "_FPS") ? getenv(PCX_PREFIX "_FPS") : "default");
         fprintf(f, "frame times      %s\n", csv.c_str());
         fclose(f);
@@ -628,7 +637,7 @@ static void bench_tick_locked(HWND game)
               return; }
           if (said == 1) { said = 2; LOG("benchmark: scripted sequence %s", rfom_zoom_hold_blocked() ? "still running, measuring anyway" : "ended"); } }
         if (s_cap_on) cap_stop_report();     /* a hotkey capture still running is saved first */
-        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin(); rfom_waitstat_reset(); rfom_native_reset();
+        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin(); rfom_waitstat_reset(); rfom_native_reset(); r1nj_stats_reset();
         rfom_profile_begin(s_bench_dir.empty() ? "logs\\bench" : s_bench_dir.c_str());
         s_bench_dpf_sum = s_bench_upd_sum = 0; s_bench_prof_n = 0;
         rsx_prof_enable(1);

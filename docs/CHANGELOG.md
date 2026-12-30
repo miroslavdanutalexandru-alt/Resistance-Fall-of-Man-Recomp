@@ -20,6 +20,11 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   2.3x (cull) and 1.7x (clip codes) faster than the lifted SPU code on long
   lists. Off by default because York showed no FPS gain yet; `R1_NATIVE_JOBS=707`
   turns them on.
+- CE build, benchmark: the summary now lists, per native SPU kernel, how often
+  the native and the lifted code ran, the cull/clip bulk passes (runs, skips by
+  reason, loop iterations) and the SPU job time per frame for each job module
+  (the cull/clip job marked). On during `RFOM_BENCH`; `R1_NJ_STATS=0` = off,
+  `1` = also outside benchmarks.
 - CE build: fewer sound cut-outs at low frame rates. The SPU lane that runs the
   game's sound list gets above-normal priority while it runs it, as in the old
   port, so a busy CPU no longer starves the mixer. `PORT_AUDIO_SPU_BOOST=0` = off,

@@ -71,8 +71,11 @@ static inline int mfc_do_transfer(spu_context* spu,")
 #include \"r1_dma.h\"")
     r1_hook(channels "void spu_indirect_branch(spu_context* ctx)\n{"
         "void (*volatile g_spu_job_begin_hook)(int);
+extern volatile long long g_r1_native_jobs;
+void r1nj_job_branch(spu_context* ctx);
 void spu_indirect_branch(spu_context* ctx)
 {
+    if (__builtin_expect((g_r1_native_jobs >> 40 & 3) == 1, 0) && ctx->policy_mode) r1nj_job_branch(ctx);
     void (*hook)(int) = g_spu_job_begin_hook;
     if (hook && ctx->policy_mode && (ctx->pc & SPU_LS_MASK) >= 0x4000u &&
         (ctx->pc & SPU_LS_MASK) < 0x3E000u && (ctx->gpr[0]._u32[0] & SPU_LS_MASK) == 0x2AA0u)
@@ -98,14 +101,118 @@ int spu_selfloop_ce_init(void)
     return on;
 }
 #include <stdio.h>
+#include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/r1nj_stats.h\"
 volatile long long g_r1_native_jobs = -1;
 long long r1_native_jobs_init(void)
 {
     const char* e = getenv(\"R1_NATIVE_JOBS\");
     long long m = e ? strtoll(e, 0, 16) & 0x7FF : 0x107; /* default: eC080 12940/12200, eC400 12F40 + CC78 (bit-exact fixtures); 6dc2 42C8 + 4410 (0x600) opt-in: no York gain; R1_NATIVE_JOBS=0 = lifted */
-    if (m) fprintf(stderr, \"[r1-native-jobs] mask 0x%llX\\n\", m);
+    const char* s = getenv(\"R1_NJ_STATS\");
+    if (s ? s[0] == '1' : getenv(\"RFOM_BENCH\") != 0) m |= 1ll << R1NJ_STATS_BIT;
+    if (m) fprintf(stderr, \"[r1-native-jobs] mask 0x%llX%s\\n\", m & 0x7FF, m >> R1NJ_STATS_BIT & 1 ? \" (stats on)\" : \"\");
     g_r1_native_jobs = m;
     return m;
+}
+/* R1_NJ_STATS (r1nj_stats.h): one slot per SPU host thread, summed at dump. */
+SPU_THREAD_LOCAL r1nj_stats* g_r1nj_tls;
+#define R1NJ_SLOTS 32
+static r1nj_stats s_r1nj_pool[R1NJ_SLOTS + 1];
+static volatile long s_r1nj_used;
+r1nj_stats* r1nj_stats_slot(void)
+{
+    long i = __atomic_fetch_add(&s_r1nj_used, 1, __ATOMIC_RELAXED);
+    if (i >= R1NJ_SLOTS) i = R1NJ_SLOTS;   /* overflow: one shared slot */
+    return g_r1nj_tls = &s_r1nj_pool[i];
+}
+static long long r1nj_qpc(void)
+{
+    LARGE_INTEGER c; QueryPerformanceCounter(&c); return c.QuadPart;
+}
+/* A WWS job runs from its branch-in (r0 = 0x2AA0, pc in the code buffer) to
+ * its return to the policy module at 0x2AA0; resident_ovl is still the
+ * finished job's module here (a new job's module is matched after this). */
+void r1nj_job_branch(spu_context* ctx)
+{
+    const uint32_t pc = ctx->pc & SPU_LS_MASK & ~3u;
+    const int begin = pc >= 0x4000u && pc < 0x3E000u && (ctx->gpr[0]._u32[0] & SPU_LS_MASK) == 0x2AA0u;
+    if (!begin && pc != 0x2AA0u) return;
+    r1nj_stats* p = r1nj_sp();
+    const long long t = r1nj_qpc();
+    if (p->job_t0) {
+        const unsigned long long d = (unsigned long long)(t - p->job_t0);
+        r1nj_job_img* j = 0;
+        for (int i = 0; i < R1NJ_JOB_IMGS; i++) {
+            if (!p->job[i].n) { j = &p->job[i]; j->img = ctx->resident_ovl; break; }
+            if (p->job[i].img == ctx->resident_ovl) { j = &p->job[i]; break; }
+        }
+        if (j) { j->n++; j->ticks += d; if (d > j->max) j->max = d; }
+        if (begin) p->job_cut++; else p->job_ret++;
+        p->job_t0 = 0;
+    }
+    if (begin) p->job_t0 = t;
+}
+void r1nj_stats_reset(void)
+{
+    long n = s_r1nj_used; if (n > R1NJ_SLOTS + 1) n = R1NJ_SLOTS + 1;
+    for (long i = 0; i < n; i++) {
+        r1nj_stats* p = &s_r1nj_pool[i];
+        memset(p->nat, 0, sizeof p->nat); memset(p->lift, 0, sizeof p->lift);
+        p->b42_calls = p->b42_iters = p->b44_calls = p->b44_iters = p->b44_runs = 0;
+        memset(p->b42_decl, 0, sizeof p->b42_decl);
+        p->job_ret = p->job_cut = 0;
+        memset(p->job, 0, sizeof p->job);
+    }
+}
+void r1nj_stats_dump(FILE* f, unsigned long long frames)
+{
+    const long long m = g_r1_native_jobs;
+    if (m < 0 || !(m >> R1NJ_STATS_BIT & 1) || !frames) return;
+    static r1nj_stats s; memset(&s, 0, sizeof s);
+    r1nj_job_img jobs[64]; int nj = 0;
+    long n = s_r1nj_used; if (n > R1NJ_SLOTS + 1) n = R1NJ_SLOTS + 1;
+    int lanes = 0;
+    for (long i = 0; i < n; i++) {
+        const r1nj_stats* p = &s_r1nj_pool[i];
+        for (int b = 0; b < 16; b++) { s.nat[b] += p->nat[b]; s.lift[b] += p->lift[b]; }
+        for (int k = 0; k < 5; k++) s.b42_decl[k] += p->b42_decl[k];
+        s.b42_calls += p->b42_calls; s.b42_iters += p->b42_iters;
+        s.b44_calls += p->b44_calls; s.b44_iters += p->b44_iters; s.b44_runs += p->b44_runs;
+        if (p->img9) s.img9 = p->img9;
+        if (p->img10) s.img10 = p->img10;
+        s.job_ret += p->job_ret; s.job_cut += p->job_cut;
+        if (p->job_ret + p->job_cut) lanes++;
+        for (int k = 0; k < R1NJ_JOB_IMGS && p->job[k].n; k++) {
+            int x = 0;
+            while (x < nj && jobs[x].img != p->job[k].img) x++;
+            if (x == nj) { if (nj == 64) continue; jobs[nj] = p->job[k]; jobs[nj].max = 0; jobs[nj].n = jobs[nj].ticks = 0; nj++; }
+            jobs[x].n += p->job[k].n; jobs[x].ticks += p->job[k].ticks;
+            if (p->job[k].max > jobs[x].max) jobs[x].max = p->job[k].max;
+        }
+    }
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    const double fr = (double)frames, ms = 1000.0 / (double)fq.QuadPart;
+    fprintf(f, \"\\nnative SPU kernels (R1_NJ_STATS; mask 0x%llX; entries per frame)\\n\", m & 0x7FF);
+    for (int b = 0; b < 16; b++)
+        if (s.nat[b] + s.lift[b])
+            fprintf(f, \"  bit %2d  native %10.1f  lifted %10.1f  (%5.1f%% native)\\n\", b, s.nat[b] / fr, s.lift[b] / fr,
+                    100.0 * s.nat[b] / (double)(s.nat[b] + s.lift[b]));
+    fprintf(f, \"  42C8 bulk: %.1f calls/frame, %.1f iterations/frame (%.1f per call); declines/frame short %.1f regs %.1f direct %.1f stop0 %.1f off %.1f\\n\",
+            s.b42_calls / fr, s.b42_iters / fr, s.b42_calls ? (double)s.b42_iters / s.b42_calls : 0.0,
+            s.b42_decl[0] / fr, s.b42_decl[1] / fr, s.b42_decl[2] / fr, s.b42_decl[3] / fr, s.b42_decl[4] / fr);
+    fprintf(f, \"  4410 bulk: %.1f calls/frame, %.1f ran, %.1f iterations/frame (%.1f per run)\\n\",
+            s.b44_calls / fr, s.b44_runs / fr, s.b44_iters / fr, s.b44_runs ? (double)s.b44_iters / s.b44_runs : 0.0);
+    fprintf(f, \"WWS job time per module image (branch-in to return at 0x2AA0; %d lanes; closed by return %llu, by next job %llu)\\n\",
+            lanes, s.job_ret, s.job_cut);
+    fprintf(f, \"  %5s %10s %10s %10s %10s\\n\", \"image\", \"jobs/fr\", \"ms/frame\", \"avg us\", \"max us\");
+    for (int k = 0; k < nj; k++) {
+        int best = k;
+        for (int x = k + 1; x < nj; x++) if (jobs[x].ticks > jobs[best].ticks) best = x;
+        r1nj_job_img tmp = jobs[k]; jobs[k] = jobs[best]; jobs[best] = tmp;
+        if (k >= 16) continue;
+        fprintf(f, \"  %5d %10.2f %10.3f %10.1f %10.1f%s\\n\", jobs[k].img, jobs[k].n / fr, jobs[k].ticks * ms / fr,
+                jobs[k].n ? jobs[k].ticks * ms * 1000.0 / jobs[k].n : 0.0, jobs[k].max * ms * 1000.0,
+                jobs[k].img && (jobs[k].img == s.img9 || jobs[k].img == s.img10) ? \"  <- igGeomCullClip (6dc2)\" : \"\");
+    }
 }@debug@
 @trace@
 " @ONLY)

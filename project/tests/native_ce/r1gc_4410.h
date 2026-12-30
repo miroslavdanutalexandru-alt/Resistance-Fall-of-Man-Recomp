@@ -239,8 +239,11 @@ extern unsigned long long g_r1gc_4410_iters;
 static inline int r1gc_4410_bulk_(uint8_t* ls, u128* r);
 static inline int r1gc_4410_bulk(uint8_t* ls, u128* r)
 {
+    R1NJ_STAT(b44_calls, 1);
     if (R1GC_OFF) return 0;
     const int k = r1gc_4410_bulk_(ls, r);
+    R1NJ_STAT(b44_runs, k != 0);
+    R1NJ_STAT(b44_iters, (unsigned)k);
 #ifdef R1NJ_TEST
     R1GC_COUNT(g_r1gc_4410_iters, (unsigned)k);
 #endif
