@@ -180,7 +180,12 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
                          ("PORT_UPSCALE_LOD_BIAS", r"off|auto|nv|auto-1|output|output-1|-?[0-9](\.[0-9]{1,4})?"),
                          # C8 fixed-refresh pacing (r1_display_sync.h; default auto)
                          ("RFOM_DISPLAY_SYNC", r"(?i)auto|vrr|g-?sync|freesync|fixed|vsync|on|off|0|1"), ("PORT_DISPLAY_SYNC", r"(?i)auto|vrr|g-?sync|freesync|fixed|vsync|on|off|0|1"),
-                         ("PORT_PACING_ADAPT", r"(?i)0|1|on|off|no|yes|true|false"), ("PORT_PACING_REFRESH_TOL", r"[01]")):
+                         ("PORT_PACING_ADAPT", r"(?i)0|1|on|off|no|yes|true|false"), ("PORT_PACING_REFRESH_TOL", r"[01]"),
+                         # P1 shader precompile before play (r1_pso_preload.h; default on)
+                         ("PORT_SHADER_PRELOAD", r"(?i)0|1|on|off|no|yes|true|false"),
+                         ("RSX_PSO_PRECOMPILE", r"(?i)[0-9]{1,3}|on|off|no|yes|true|false"),
+                         ("RSX_PSO_PRECOMPILE_THREADS", r"[0-9]{1,3}"),
+                         ("PORT_SHADER_PRELOAD_BUDGET", r"[0-9]{1,6}"), ("RSX_PSO_PRECOMPILE_BUDGET", r"[0-9]{1,6}")):
         value = os.environ.get(key, "")
         if re.fullmatch(pattern, value):
             env[key] = value

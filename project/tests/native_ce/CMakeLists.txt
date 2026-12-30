@@ -748,6 +748,40 @@ target_compile_definitions(test_r1_texwatch PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_texwatch COMMAND test_r1_texwatch 1 "${generated}/rsx_draw_engine.c")
 add_test(NAME r1_texwatch_off COMMAND test_r1_texwatch 0 "${generated}/rsx_draw_engine.c")
 set_tests_properties(r1_texwatch_off PROPERTIES ENVIRONMENT RSX_TEX_WRITEWATCH=0)
+# P1: OLD's shader precompile before play (PORT_SHADER_PRELOAD / RSX_PSO_PRECOMPILE, default on): the pipeline
+# list's workers at normal priority on OLD's thread count while the render thread waits, pumping the window
+# (skip keys, budget, progress title); 0 = CE's background warm-up only. The generated copy of the list sits
+# beside the generated encode.inc, whose #include finds it first.
+set(pp_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_pso_preload.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${pp_h}" "${video}/rsx_vulkan_pipeline_list.inc")
+file(READ "${video}/rsx_vulkan_pipeline_list.inc" plist)
+r1_hook(plist "static HANDLE s_warm_threads[8];" "#include \"${pp_h}\"
+static HANDLE s_warm_threads[R1_PSO_MAX_THREADS];   /* P1: OLD's up to 64 */
+static volatile LONG s_r1_pso_boot;   /* P1: play waits for the workers */
+static int r1_pso_boot_wanted(void) { return !s_headless && s_hwnd && r1_pso_preload_on(); }")
+r1_hook(plist "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);"
+    "    r1_pso_worker_priority(&s_r1_pso_boot);   /* P1: normal while play waits */")
+r1_hook(plist "!(wait && wait[0] == '1')))" "!(wait && wait[0] == '1') && !r1_pso_boot_wanted()))")
+r1_hook(plist "    if (!s_list_npp || (pw && pw[0] == '0')) return;"
+    "    s_r1_pso_boot = s_list_npp && r1_pso_boot_wanted();   /* P1 */
+    if (!s_list_npp || (pw && pw[0] == '0' && !s_r1_pso_boot)) return;")
+r1_hook(plist "    if (n > 8) n = 8;"
+    "    if (n > 8) n = 8;
+    if (s_r1_pso_boot) n = r1_pso_threads(si.dwNumberOfProcessors, s_list_npp);   /* P1: OLD's count */")
+r1_hook(plist "    if (!wait || wait[0] != '1') return;"
+    "    if (s_r1_pso_boot) {   /* P1: OLD's wait, the window kept alive */
+        const char* r1_pw = getenv(\"PS3RECOMP_PSO_PREWARM\");
+        r1_pso_wait(s_warm_threads, s_warm_nthreads, s_hwnd, &s_warm_done, s_list_npp, &s_r1_pso_boot, &s_warm_quit,
+                    &s_window_closed, !(r1_pw && r1_pw[0] == '0'));
+        return;
+    }
+    if (!wait || wait[0] != '1') return;")
+file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_pipeline_list.inc" CONTENT "@plist@" @ONLY)
+add_executable(test_r1_pso_preload test_r1_pso_preload.c)
+target_compile_definitions(test_r1_pso_preload PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(test_r1_pso_preload PRIVATE user32)
+add_test(NAME r1_pso_preload COMMAND test_r1_pso_preload "${generated}/rsx_vulkan_pipeline_list.inc"
+    "${generated}/rsx_vulkan_encode.inc" "${CMAKE_CURRENT_SOURCE_DIR}/../../../ps3recomp/libs/video/rsx_d3d12_backend.c")
 # V12 test: exact OLD parse (port_dlss_quality.h verbatim), key/clamp, hook pins; default and RSX_LOD_BIAS=-0.5
 add_executable(test_r1_lod_bias test_r1_lod_bias.c)
 target_include_directories(test_r1_lod_bias PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../ps3recomp/libs/video")

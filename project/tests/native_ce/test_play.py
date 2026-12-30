@@ -297,6 +297,16 @@ class PlayTests(unittest.TestCase):
             env = play.environment()
         for key in ("RFOM_DISPLAY_SYNC", "PORT_DISPLAY_SYNC", "PORT_PACING_ADAPT", "PORT_PACING_REFRESH_TOL"):
             self.assertNotIn(key, env)
+    def test_shader_preload_env_passes_validated(self):
+        keys = ("PORT_SHADER_PRELOAD", "RSX_PSO_PRECOMPILE", "RSX_PSO_PRECOMPILE_THREADS",
+                "PORT_SHADER_PRELOAD_BUDGET", "RSX_PSO_PRECOMPILE_BUDGET")
+        with patch.dict(os.environ, dict(zip(keys, ("Off", "1", "12", "30", "0")))):
+            env = play.environment()
+        self.assertEqual([env[k] for k in keys], ["Off", "1", "12", "30", "0"])
+        with patch.dict(os.environ, dict(zip(keys, ("2", "1;x", "-1", "1e3", "")))):
+            env = play.environment()
+        for key in keys:
+            self.assertNotIn(key, env)
     def test_texture_packs_use_game_root_not_private_save_stage(self):
         with patch.dict(os.environ, dict(RSX_HD_UI="on", RSX_TEXTURES_HD="1")):
             env = play.environment()
