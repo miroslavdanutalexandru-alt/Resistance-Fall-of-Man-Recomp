@@ -333,6 +333,18 @@ int main(int argc, char** argv)
         const size_t want = e.find("s_r1_fsr_want = rsx_dlss_vk_wanted();"), feat = e.find("if (s_r1_fsr_want) {   /* V1: what"),
                      dev = e.find("vkCreateDevice(s_phys, &dci");
         CHECK(want < feat && feat < dev && dev != std::string::npos);
+        /* phase 3: ready once the device is made with FSR's features; the run before the first draw that reads the
+         * finished scene, inside the record loop ahead of the draw's own encode */
+        const size_t rdy = e.find("if (s_r1_fsr_want && s_r1_fsr_dev) rsx_dlss_vk_ready(s_scale);");
+        CHECK(rdy != std::string::npos && rdy > dev && e.find("VK_DEVICE_FNS(VK_LOAD_D)", dev) > rdy);
+        const size_t loop = e.find("static void eng_encode_records(void)"), note = e.find("eng_snap_channels_note_write(r);", loop),
+                     hook = e.find("if (r->kind == ENG_REC_DRAW && rsx_dlss_active()) {   /* V1", loop),
+                     bd = e.find("rsx_dlss_before_draw(r1_rto ? (u32)(r1_rto - s_obj) + 1 : 0, r1_tex, RSX_BE_MAX_TEXTURES)", loop),
+                     run = e.find("r1_fsr_vk_run(rsx_dlss_scene_color(), rsx_dlss_scene_depth(), 0);", loop),
+                     sw = e.find("switch (r->kind) {", loop), draw = e.find("eng_encode_draw(r);", loop);
+        CHECK(loop != std::string::npos && note < hook && hook < bd && bd < run && run < sw && sw < draw && draw != std::string::npos);
+        CHECK(has("r1_tex[t] = o ? (u32)(o - s_obj) + 1 : 0;"));
+        CHECK(has("rsx_dlss.h\""));
     }
 #endif
     if (!fails) printf("r1_fsr_vk: ok\n");

@@ -497,7 +497,25 @@ r1_hook(vk_source "    eng_list_stop();   /* its workers build into s_pipe */
     if (s_dev) vkDeviceWaitIdle(s_dev);" "    eng_list_stop();   /* its workers build into s_pipe */
     if (s_dev) vkDeviceWaitIdle(s_dev);
     r1_fsr_vk_shutdown();   /* V1 */")
+# V1 phase 3: the CPU half ready once the device has FSR's features; FSR right before the first draw that reads
+# the finished scene target (rsx_d3d12_engine's eng_dlss_run placement, rsx_dlss_before_draw's rule).
+set(fsr_dev "    VKCHECK(vkCreateDevice(s_phys, &dci, NULL, &s_dev), \"vkCreateDevice\");")
+r1_hook(vk_source "${fsr_dev}" "${fsr_dev}
+    if (s_r1_fsr_want && s_r1_fsr_dev) rsx_dlss_vk_ready(s_scale);   /* V1 */")
+set(fsr_rec "        eng_snap_channels_note_write(r);")
+r1_hook(vk_source "${fsr_rec}" "${fsr_rec}
+        if (r->kind == ENG_REC_DRAW && rsx_dlss_active()) {   /* V1: FSR before the first draw reading the scene */
+            u32 r1_tex[RSX_BE_MAX_TEXTURES];
+            for (u32 t = 0; t < RSX_BE_MAX_TEXTURES; t++) {
+                EngObj* o = r->tex[t] ? eng_owner(r->tex[t]) : NULL;
+                r1_tex[t] = o ? (u32)(o - s_obj) + 1 : 0;
+            }
+            EngObj* r1_rto = r->rt[0] ? eng_owner(r->rt[0]) : NULL;
+            if (rsx_dlss_before_draw(r1_rto ? (u32)(r1_rto - s_obj) + 1 : 0, r1_tex, RSX_BE_MAX_TEXTURES))
+                r1_fsr_vk_run(rsx_dlss_scene_color(), rsx_dlss_scene_depth(), 0);
+        }")
 string(PREPEND vk_source "#include \"${fsr_h}\"
+#include \"${video}/rsx_dlss.h\"
 static int s_r1_fsr_want, s_r1_fsr_dev;   /* V1: FSR configured / the device has what FSR 3.1 needs */
 int r1_fsr_vk_run(u32 color, u32 depth, int objmv_drawn);
 static void r1_fsr_vk_shutdown(void);

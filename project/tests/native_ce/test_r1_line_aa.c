@@ -101,7 +101,7 @@ int main(int argc, char** argv)
     CHECK(decl && inc && decl < inc && decl < strstr(vk, "static VkPipeline eng_build_pso_ex("), "flag declared too late");
 
     const char* enc = slurp(argv[4]);
-    const char* dev = between(enc, "const char* dext[6]; u32 ndext = 0;", "VKCHECK(vkCreateDevice(", "device");
+    const char* dev = between(enc, "const char* dext[9]; u32 ndext = 0;", "VKCHECK(vkCreateDevice(", "device");
     if (dev) {
         const char* q = at(dev, "if (q.smoothLines) { dext[ndext++] = r1x; s_r1_smooth_lines = 1; }", "ext enable");
         const char* off = at(dev, "if (r1x && r1_line_aa_on()) {", "env gate");
