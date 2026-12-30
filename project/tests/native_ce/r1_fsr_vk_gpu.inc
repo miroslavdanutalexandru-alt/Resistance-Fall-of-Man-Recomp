@@ -297,6 +297,135 @@ static rsx_dlss_vk_image r1_fsr_vk_desc(const EngObj* o, VkImageUsageFlags usage
     return d;
 }
 
+/* The merge (OLD rsx_fsr.inc fsr_merge, rsx_dlss_vk_merge_hlsl): FSR's colour with the scene's own alpha, and
+ * PORT_MBLUR's blur, into mg (the scene's format and size), which step 4 copies over the scene. One pipeline per
+ * scene format; a failure leaves step 4 copying FSR's output as it is (the V1 build). */
+static struct {
+    int init;                                     /* 0 not tried, 1 ready, -1 failed */
+    VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkDescriptorPool pool; VkDescriptorSet set[ENG_SLOTS_MAX];
+    VkShaderModule mod[3]; VkPipeline pso[3]; unsigned char failed[3];
+    VkBuffer ubo; MemAlloc ubo_mem;
+    u32 mg;
+} s_r1m;
+#define R1M_MG_USE (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+
+static int r1_fsr_vk_merge_fi(VkFormat f)
+{
+    return f == VK_FORMAT_R8G8B8A8_UNORM ? 0 : f == VK_FORMAT_R16G16B16A16_SFLOAT ? 1 : f == VK_FORMAT_R32G32B32A32_SFLOAT ? 2 : -1;
+}
+
+static VkPipeline r1_fsr_vk_merge_pso(VkFormat fmt)
+{
+    const int fi = r1_fsr_vk_merge_fi(fmt);
+    if (fi < 0) {
+        static int said = 0;
+        if (!said++) fprintf(stderr, "[FSR] merge pass: scene format %d has no storage spelling, FSR's RGBA copied back\n", (int)fmt);
+        return VK_NULL_HANDLE;
+    }
+    if (s_r1m.init < 0 || s_r1m.failed[fi]) return VK_NULL_HANDLE;
+    if (s_r1m.pso[fi]) return s_r1m.pso[fi];
+    if (!s_r1m.init) {
+        s_r1m.init = -1;
+        VkDescriptorSetLayoutBinding b[5];
+        const u32 bind[5] = { R1_FSR_VK_BIND_T + 0, R1_FSR_VK_BIND_T + 1, R1_FSR_VK_BIND_T + 2, R1_FSR_VK_BIND_U + 0, R1_FSR_VK_BIND_B };
+        memset(b, 0, sizeof b);
+        for (u32 i = 0; i < 5; i++) {
+            b[i].binding = bind[i]; b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            b[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : i < 4 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                                                                                    : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        }
+        VkDescriptorSetLayoutCreateInfo li = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        li.bindingCount = 5; li.pBindings = b;
+        VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        VkDescriptorPoolSize ps[3] = { { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3u * ENG_SLOTS_MAX },
+                                       { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ENG_SLOTS_MAX },
+                                       { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ENG_SLOTS_MAX } };
+        VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        pi.maxSets = ENG_SLOTS_MAX; pi.poolSizeCount = 3; pi.pPoolSizes = ps;
+        if (vkCreateDescriptorSetLayout(s_dev, &li, NULL, &s_r1m.dsl) != VK_SUCCESS) goto fail;
+        pli.setLayoutCount = 1; pli.pSetLayouts = &s_r1m.dsl;
+        if (vkCreatePipelineLayout(s_dev, &pli, NULL, &s_r1m.pl) != VK_SUCCESS) goto fail;
+        if (vkCreateDescriptorPool(s_dev, &pi, NULL, &s_r1m.pool) != VK_SUCCESS) goto fail;
+        {
+            VkDescriptorSetLayout ls[ENG_SLOTS_MAX];
+            for (u32 i = 0; i < ENG_SLOTS_MAX; i++) ls[i] = s_r1m.dsl;
+            VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            ai.descriptorPool = s_r1m.pool; ai.descriptorSetCount = ENG_SLOTS_MAX; ai.pSetLayouts = ls;
+            if (vkAllocateDescriptorSets(s_dev, &ai, s_r1m.set) != VK_SUCCESS) goto fail;
+        }
+        s_r1m.ubo = make_buffer((VkDeviceSize)ENG_SLOTS_MAX * 256u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HOST_MEM, &s_r1m.ubo_mem);
+        if (!s_r1m.ubo || !mem_ptr(&s_r1m.ubo_mem)) goto fail;
+        s_r1m.init = 1;
+    }
+    s_r1m.failed[fi] = 1;
+    {
+        char log[1024];
+        uint32_t* words = NULL;
+        const uint32_t nw = rsx_dlss_vk_cs_spirv(rsx_dlss_vk_merge_hlsl(fmt), &words, log, sizeof log);
+        if (!nw) { fprintf(stderr, "[FSR] merge pass: %s; FSR's RGBA copied back\n", log); return VK_NULL_HANDLE; }
+        VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+        mi.codeSize = (size_t)nw * 4u; mi.pCode = words;
+        const VkResult mr = vkCreateShaderModule(s_dev, &mi, NULL, &s_r1m.mod[fi]);
+        free(words);
+        if (mr != VK_SUCCESS) { fprintf(stderr, "[FSR] merge pass module failed (%d); FSR's RGBA copied back\n", (int)mr); return VK_NULL_HANDLE; }
+        VkComputePipelineCreateInfo ci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = s_r1m.mod[fi]; ci.stage.pName = "main";
+        ci.layout = s_r1m.pl;
+        const VkResult pr = s_r1f.create_cp(s_dev, VK_NULL_HANDLE, 1, &ci, NULL, &s_r1m.pso[fi]);
+        if (pr != VK_SUCCESS) { s_r1m.pso[fi] = VK_NULL_HANDLE; fprintf(stderr, "[FSR] merge pipeline failed (%d); FSR's RGBA copied back\n", (int)pr); return VK_NULL_HANDLE; }
+        fprintf(stderr, "[FSR] Vulkan merge pass ready (scene alpha kept%s)\n", rsx_dlss_vk_mblur() ? ", motion blur" : "");
+    }
+    s_r1m.failed[fi] = 0;
+    return s_r1m.pso[fi];
+fail:
+    fprintf(stderr, "[FSR] merge pass setup failed; FSR's RGBA copied back\n");
+    return VK_NULL_HANDLE;
+}
+
+/* After FSR (out GENERAL, in / mv shader-readable): the merge into mg. NULL = not run (step 4 copies out as it is). */
+static EngObj* r1_fsr_vk_merge(EngObj* out, EngObj* in, EngObj* mv, const rsx_dlss_vk_plan* p)
+{
+    const int keep = rsx_dlss_vk_keep_alpha();
+    const int mbl = p->reset ? 0 : rsx_dlss_vk_mblur();   /* cuts / no history: last frame's motion is not valid */
+    if (!keep && !mbl) return NULL;
+    const VkPipeline pso = r1_fsr_vk_merge_pso(out->fmt);
+    if (!pso) return NULL;
+    EngObj* mg = s_r1m.mg ? eng_obj(s_r1m.mg) : NULL;
+    if (!mg || mg->fmt != out->fmt || mg->w != p->w || mg->h != p->h) {
+        if (!r1_fsr_vk_image(&s_r1m.mg, out->fmt, p->w, p->h, R1M_MG_USE)) { s_r1m.failed[r1_fsr_vk_merge_fi(out->fmt)] = 1; return NULL; }
+        mg = eng_obj(s_r1m.mg);
+    }
+    obj_layout(out, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); obj_layout(in, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    obj_layout(mv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); obj_layout(mg, VK_IMAGE_LAYOUT_GENERAL);
+    s_bar_global = 1; bar_flush();
+    const float k[8] = { (float)p->w, (float)p->h, p->w ? (float)p->rw / (float)p->w : 1.0f, (float)mbl * 0.01f,
+                         (float)p->rw, (float)p->rh, 0.0f, 0.0f };
+    memcpy(mem_ptr(&s_r1m.ubo_mem) + (size_t)s_slot * 256u, k, R1_FSR_VK_MERGE_K);
+    const VkDescriptorSet set = s_r1m.set[s_slot];
+    VkDescriptorImageInfo ii[4] = {
+        { VK_NULL_HANDLE, out->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { VK_NULL_HANDLE, in->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { VK_NULL_HANDLE, mv->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { VK_NULL_HANDLE, mg->view, VK_IMAGE_LAYOUT_GENERAL } };
+    const VkDescriptorBufferInfo bi = { s_r1m.ubo, (VkDeviceSize)s_slot * 256u, R1_FSR_VK_MERGE_K };
+    const u32 bind[5] = { R1_FSR_VK_BIND_T + 0, R1_FSR_VK_BIND_T + 1, R1_FSR_VK_BIND_T + 2, R1_FSR_VK_BIND_U + 0, R1_FSR_VK_BIND_B };
+    VkWriteDescriptorSet wr[5];
+    memset(wr, 0, sizeof wr);
+    for (u32 i = 0; i < 5; i++) {
+        wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstSet = set; wr[i].dstBinding = bind[i];
+        wr[i].descriptorCount = 1;
+        wr[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : i < 4 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                                                                                : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        if (i < 4) wr[i].pImageInfo = &ii[i]; else wr[i].pBufferInfo = &bi;
+    }
+    vkUpdateDescriptorSets(s_dev, 5, wr, 0, NULL);
+    vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso);
+    vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_r1m.pl, 0, 1, &set, 0, NULL);
+    s_r1f.dispatch(s_cmd, (p->w + 7u) / 8u, (p->h + 7u) / 8u, 1u);
+    return mg;
+}
+
 /* FSR over the scene target `color` (depth `depth`), recorded into the list being encoded. 1 = the target now holds
  * FSR's frame; 0 = left as drawn (nothing to do, or a failure: the next run starts a new history). */
 int r1_fsr_vk_run(u32 color, u32 depth, int objmv_drawn)
@@ -370,12 +499,15 @@ int r1_fsr_vk_run(u32 color, u32 depth, int objmv_drawn)
     const rsx_dlss_vk_image di_in = r1_fsr_vk_desc(in, R1F_IN_USE), di_z = r1_fsr_vk_desc(dz, R1F_DZ_USE),
                             di_mv = r1_fsr_vk_desc(mv, R1F_MV_USE), di_out = r1_fsr_vk_desc(out, R1F_OUT_USE);
     const int ok = rsx_dlss_vk_ffx_dispatch(s_cmd, &di_in, &di_z, &di_mv, &di_out, &p);
-    /* 4. the result over the scene target; this frame's depth for the next frame's pass */
+    /* 4. the result over the scene target (through the merge: the scene's alpha, PORT_MBLUR); this frame's depth
+     *    for the next frame's pass */
+    EngObj* back = ok ? r1_fsr_vk_merge(out, in, mv, &p) : NULL;
+    if (!back) back = out;
     obj_layout(dz, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); obj_layout(pdz, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    if (ok) { obj_layout(out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); obj_layout(c, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL); }
+    if (ok) { obj_layout(back, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); obj_layout(c, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL); }
     s_bar_global = 1; bar_flush();
     if (ok) {
-        r1_fsr_vk_copy(out, c, p.w, p.h);
+        r1_fsr_vk_copy(back, c, p.w, p.h);
         if (c->ms_img) c->ms_stale = 1;
     }
     r1_fsr_vk_copy(dz, pdz, p.rw, p.rh);
@@ -401,6 +533,16 @@ static void r1_fsr_vk_shutdown(void)
         if (s_r1f.dsl) vkDestroyDescriptorSetLayout(s_dev, s_r1f.dsl, NULL);
         if (s_r1f.ubo) vkDestroyBuffer(s_dev, s_r1f.ubo, NULL);
         mem_free(&s_r1f.ubo_mem);
+        for (u32 i = 0; i < 3; i++) {
+            if (s_r1m.pso[i]) vkDestroyPipeline(s_dev, s_r1m.pso[i], NULL);
+            if (s_r1m.mod[i]) vkDestroyShaderModule(s_dev, s_r1m.mod[i], NULL);
+        }
+        if (s_r1m.pl) vkDestroyPipelineLayout(s_dev, s_r1m.pl, NULL);
+        if (s_r1m.pool) vkDestroyDescriptorPool(s_dev, s_r1m.pool, NULL);
+        if (s_r1m.dsl) vkDestroyDescriptorSetLayout(s_dev, s_r1m.dsl, NULL);
+        if (s_r1m.ubo) vkDestroyBuffer(s_dev, s_r1m.ubo, NULL);
+        mem_free(&s_r1m.ubo_mem);
     }
     memset(&s_r1f, 0, sizeof s_r1f);
+    memset(&s_r1m, 0, sizeof s_r1m);
 }

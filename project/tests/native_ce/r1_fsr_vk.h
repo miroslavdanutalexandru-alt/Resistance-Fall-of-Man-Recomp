@@ -55,7 +55,19 @@ uint32_t rsx_dlss_vk_cs_spirv(const char* hlsl, uint32_t** words, char* log, uin
 #define R1_FSR_VK_MV_CB_BYTES 160u
 const char* rsx_dlss_vk_objmv_hlsl(void);
 uint32_t rsx_dlss_vk_ps_spirv(const char* hlsl, uint32_t** words, char* log, uint32_t log_size);
+/* The merge (OLD rsx_fsr.inc fsr_merge, v165d): FSR's colour back over the scene WITHOUT its alpha (the game keeps a
+ * mask in the scene's alpha that its composite uses), and PORT_MBLUR's motion blur in the same pass (V14).
+ *   rsx_dlss_vk_merge_hlsl  the compute pass for a scene target of this format (t0 FSR's output, t1 the scene as
+ *                           drawn, t2 the vectors, u0 the result, b0 R1_FSR_VK_MERGE_K); NULL = no storage spelling
+ *   rsx_dlss_vk_keep_alpha  RFOM_FSR_ALPHA (default 1; 0 = FSR's whole RGBA copied back, the V1 build, unless
+ *                           PORT_MBLUR runs the pass anyway: OLD's merge always kept the scene's alpha)
+ *   rsx_dlss_vk_mblur       PORT_MBLUR 0..100 (default 0 = off, the PS3 look); rsx_dlss_vk_mblur_of parses one value */
+#define R1_FSR_VK_MERGE_K 32u   /* k: W, H, render / output, blur strength; r: render W, H */
+int rsx_dlss_vk_keep_alpha(void);
+int rsx_dlss_vk_mblur(void);
+int rsx_dlss_vk_mblur_of(const char* v);
 #ifdef VK_VERSION_1_0
+const char* rsx_dlss_vk_merge_hlsl(VkFormat scene_fmt);
 typedef struct rsx_dlss_vk_image {
     VkImage img;
     VkFormat fmt;

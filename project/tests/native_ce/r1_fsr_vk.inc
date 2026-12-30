@@ -230,6 +230,81 @@ const char* rsx_dlss_vk_objmv_hlsl(void)
         "}\n";
 }
 
+/* OLD s_mg_hlsl's blur path as compute. OLD's vectors were UV (motionVectorScale = render size), CE's are render
+ * pixels (scale 1): one frame's motion in output pixels is mc / (render / output). The scene's alpha is read where
+ * the scene drew it: the top-left render part when upscaling (V1 phase 6a; OLD kept the output pixel's). OLD's weapon mask
+ * (PORT_MBLUR_WEAPON_MASK) is not here: as on OLD's frames without one, taps that move less are weighted down. */
+const char* rsx_dlss_vk_merge_hlsl(VkFormat scene_fmt)
+{
+    static const char* const body =
+        "Texture2D<float4> src : register(t0);\n"
+        "Texture2D<float4> scn : register(t1);\n"
+        "Texture2D<float2> mvt : register(t2);\n"
+        "@FMT@ RWTexture2D<float4> dst : register(u0);\n"
+        "cbuffer K : register(b0) { float4 k; float4 r; };\n"
+        "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+        "  if (id.x >= (uint)k.x || id.y >= (uint)k.y) return;\n"
+        "  float2 p = float2(id.xy) + 0.5;\n"
+        "  float4 c = src.Load(int3(id.xy, 0));\n"
+        "  int2 qm = int2(r.xy) - 1;\n"
+        "  float a = scn.Load(int3(min(int2(p * k.z), qm), 0)).a;\n"
+        "  if (k.w > 0.0) {\n"
+        "    float2 mc = mvt.Load(int3(min(int2(p * k.z), qm), 0));\n"
+        "    float2 d = mc * (k.w / k.z);\n"
+        "    float len = length(d), mx = k.x * 0.05;\n"
+        "    if (len > mx) { d *= mx / len; len = mx; }\n"
+        "    if (len >= 0.75) {\n"
+        "      float lc = length(mc);\n"
+        "      float3 acc = c.rgb; float ws = 1.0;\n"
+        "      [unroll] for (int i = 0; i < 8; i++) {\n"
+        "        float t = ((float)i + 0.5) / 8.0 - 0.5;\n"
+        "        float2 sp = clamp(p + d * t, float2(0, 0), k.xy - 1.0);\n"
+        "        float2 mt = mvt.Load(int3(min(int2(sp * k.z), qm), 0));\n"
+        "        float w = saturate(length(mt) / max(lc, 1e-6));\n"
+        "        acc += src.Load(int3(int2(sp), 0)).rgb * w; ws += w;\n"
+        "      }\n"
+        "      c.rgb = acc / ws;\n"
+        "    }\n"
+        "  }\n"
+        "  dst[id.xy] = float4(c.rgb, a);\n"
+        "}\n";
+    static std::string s[3];
+    int i;
+    const char* spell;
+    switch (scene_fmt) {
+    case VK_FORMAT_R8G8B8A8_UNORM:      i = 0; spell = "[[spv::format_rgba8]]"; break;
+    case VK_FORMAT_R16G16B16A16_SFLOAT: i = 1; spell = "[[spv::format_rgba16f]]"; break;
+    case VK_FORMAT_R32G32B32A32_SFLOAT: i = 2; spell = "[[spv::format_rgba32f]]"; break;
+    default: return nullptr;
+    }
+    if (s[i].empty()) {
+        s[i] = body;
+        s[i].replace(s[i].find("@FMT@"), 5, spell);
+    }
+    return s[i].c_str();
+}
+
+int rsx_dlss_vk_mblur_of(const char* v)
+{
+    const int n = v && *v ? atoi(v) : 0;
+    return n < 0 ? 0 : n > 100 ? 100 : n;
+}
+int rsx_dlss_vk_mblur(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = rsx_dlss_vk_mblur_of(getenv("PORT_MBLUR"));
+        if (v) fprintf(stderr, "[FSR] motion blur %d%% (PORT_MBLUR; no weapon mask on CE)%c", v, NL);
+    }
+    return v;
+}
+int rsx_dlss_vk_keep_alpha(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("RFOM_FSR_ALPHA"); v = !(e && *e == '0'); }
+    return v;
+}
+
 static uint32_t r1f_spirv(const char* hlsl, EShLanguage stage, int shift, uint32_t** words, char* log, uint32_t log_size)
 {
     static std::once_flag once;

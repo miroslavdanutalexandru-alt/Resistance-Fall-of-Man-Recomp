@@ -1042,6 +1042,10 @@ add_test(NAME r1_fsr_vk_dlaa COMMAND test_r1_fsr_vk dlaa)
 set_tests_properties(r1_fsr_vk_dlaa PROPERTIES ENVIRONMENT "UPSCALER=dlaa;FSR=;DLSS=")
 add_test(NAME r1_fsr_vk_off COMMAND test_r1_fsr_vk off)
 set_tests_properties(r1_fsr_vk_off PROPERTIES ENVIRONMENT "UPSCALER=;FSR=0;DLSS=;DLSS_PROBE=")
+add_test(NAME r1_fsr_vk_upscale COMMAND test_r1_fsr_vk upscale)
+set_tests_properties(r1_fsr_vk_upscale PROPERTIES ENVIRONMENT "FSR=1;FSR_MODE=performance;UPSCALER=;DLSS=;DLSS_JITTER=;DLSS_JSIGN=;DLSS_PROBE=;DLSS_MIPBIAS=")
+add_test(NAME r1_fsr_vk_mblur COMMAND test_r1_fsr_vk)
+set_tests_properties(r1_fsr_vk_mblur PROPERTIES ENVIRONMENT "FSR=1;UPSCALER=;DLSS=;FSR_MODE=;DLSS_JITTER=;DLSS_JSIGN=;FSR_SHARPNESS=0.25;PORT_MBLUR=250;RFOM_FSR_ALPHA=0")
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
     "${video}/rsx_shader_msl.cpp" "${video}/rsx_shader_spirv.cpp" "${generated}/rsx_dlss.cpp"

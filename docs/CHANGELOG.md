@@ -6,6 +6,15 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- CE build (Vulkan), FSR on: FSR's picture is now copied back over the game's
+  scene without FSR's own alpha channel. The game keeps a mask in that alpha, and
+  the old renderer showed only the HUD on black until it got the same fix. Turn
+  it off with `RFOM_FSR_ALPHA=0`.
+- CE build (Vulkan): motion blur `PORT_MBLUR=0..100` *(opt-in)*, the same blur as
+  the old renderer: along each pixel's motion, at most 5% of the screen width, off
+  on camera cuts. It needs FSR on. The old renderer kept the weapon and arms sharp
+  with a mask; CE has no mask yet, so taps that move less are only weighted down
+  (the old renderer did the same on frames without the mask).
 - The F3 overlay in the CE build (Vulkan) shows the RSX line again (frames/s,
   draws per frame and CPU time per draw), and the built-in benchmark report fills
   in draws/frame and us/draw. It only measures while F3 or the benchmark is on.
@@ -41,9 +50,11 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 - CE build renders at the same internal resolution as the old renderer when
   upscaling is set (`RSX_UPSCALE` below 1 with `RSX_FSR` on): with Render
   resolution 3840x2160 and DLSS Performance the 3D scene is now 1920x1080, as
-  before, instead of the full 3840x2160 (4x the GPU work). The CE upscaler is
-  native-only for now, so the picture is scaled to the window. `R1_CE_UPSCALE_FIT=0`
-  keeps the full output resolution.
+  before, instead of the full 3840x2160 (4x the GPU work), and FSR now upscales it
+  back to 3840x2160 like the old renderer (FSR Quality / Balanced / Performance
+  picked from the share; any rest is taken off the render resolution).
+  `R1_CE_FSR_UPSCALE=0` = no upscaling (the scene resolution becomes the output);
+  `R1_CE_UPSCALE_FIT=0` keeps the full output resolution.
 
 - CE build: RSX records dropped past the per-frame limit are now reported in
   run.log (rate-limited, plus a total at exit). `RSX_REC_DROPS=0` silences it.

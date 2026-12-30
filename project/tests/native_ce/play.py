@@ -270,7 +270,9 @@ def environment(soft_shadows=False, window=None, *, stage=None, menu=False, sett
                          ("PORT_SHADER_PRELOAD_BUDGET", r"[0-9]{1,6}"), ("RSX_PSO_PRECOMPILE_BUDGET", r"[0-9]{1,6}"),
                          # D2 frame-time readout (r1_frametime.h): title stats on, "[present]" lines and the csv opt-in
                          ("RSX_TITLE_STATS", r"[01]"), ("RSX_FRAMETIME_CSV", r"[01]"), ("RSX_STATS_SKIP_PAUSE", r"[01]"),
-                         ("PORT_STATS_LOG", r"[01]"), ("PORT_DIAG", r"[01]")):
+                         ("PORT_STATS_LOG", r"[01]"), ("PORT_DIAG", r"[01]"),
+                         # V14 motion blur (OLD fsr_mblur, 0..100, with FSR) and the V1 merge's alpha switch
+                         ("PORT_MBLUR", r"[0-9]{1,3}"), ("RFOM_FSR_ALPHA", r"[01]")):
         value = src.get(key, "")
         if re.fullmatch(pattern, value):
             env[key] = value
@@ -305,13 +307,25 @@ def environment(soft_shadows=False, window=None, *, stage=None, menu=False, sett
         value = value if value >= 1.0 else 1.0
         env["RSX_SHADOW_SCALE"] = f"{min(value, old):g}"
     # OLD RSX_UPSCALE (rsx_fsr.inc up_cfg: atof, not in (0, 1] -> 1, min 0.33; only with an upscaler) draws the scene
-    # at RSX_RES_SCALE x share and upscales it. CE's R1 upscaler is native-only, so the share is folded into
-    # RSX_SCALE: same scene resolution and GPU cost as OLD, instead of the full output size (4x the pixels at
-    # settings.bat 3 / 0.5). R1_CE_UPSCALE_FIT=0 keeps the output scale.
+    # at RSX_RES_SCALE x share and upscales it to RSX_RES_SCALE. V1 phase 6a: CE upscales in fixed steps (FSR_MODE
+    # quality 1/1.5, balanced 1/1.7, performance 1/2), so the share takes the smallest step at or above it and the rest
+    # (share / step) is folded into RSX_SCALE: OLD's scene resolution and GPU cost, at OLD's output size when the share
+    # is a step (settings.bat 3 / 0.5 = performance at 3x). R1_CE_FSR_UPSCALE=0: no CE upscaling, the whole share
+    # folded into RSX_SCALE (native AA, 1080p-sharp at 3 / 0.5); R1_CE_UPSCALE_FIT=0 keeps the output scale, native.
     share = src.get("RSX_UPSCALE")
     share = _c_number(share) if share else None
     if share is not None and 0.0 < share < 1.0 and env["FSR"] == "1" and src.get("R1_CE_UPSCALE_FIT") != "0":
-        env["RSX_SCALE"] = f"{max(1.0, float(env['RSX_SCALE']) * max(0.33, share)):g}"
+        share = max(0.33, share)
+        step, mode = 1.0, None
+        if src.get("R1_CE_FSR_UPSCALE") != "0":
+            for ratio, name in ((1.0 / 1.5, "quality"), (1.0 / 1.7, "balanced"), (0.5, "performance")):
+                if ratio + 0.005 >= share:
+                    step, mode = ratio, name
+            if mode is None and share < 0.5:
+                step, mode = 0.5, "performance"
+        if mode:
+            env["FSR_MODE"] = mode
+        env["RSX_SCALE"] = f"{max(1.0, float(env['RSX_SCALE']) * min(1.0, share / step)):g}"
     # OLD audio buffer (cellAudio.c audio_buffer_ms: atoi, clamped 20..500); CE reads it as AUDIO_BUF_MS.
     # Unset keeps CE's own default, which belongs to CE's WASAPI path rather than OLD's SoundTouch stage.
     buf = src.get("PORT_AUDIO_BUFFER_MS")

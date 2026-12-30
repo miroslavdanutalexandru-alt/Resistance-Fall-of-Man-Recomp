@@ -7,6 +7,7 @@
 #include <cstring>
 #include <initializer_list>
 #include "rsx_dlss.h"
+#include <vulkan/vulkan.h>
 #include "r1_fsr_vk.h"
 #include <string>
 #include <vector>
@@ -22,6 +23,8 @@ static int near_(float a, float b, float e = 1e-5f) { return fabsf(a - b) <= e; 
 
 static const float kH2[9] = { 0, 0.5f, 0.25f, 0.75f, 0.125f, 0.625f, 0.375f, 0.875f, 0.0625f };
 static const float kH3[9] = { 0, 1 / 3.f, 2 / 3.f, 1 / 9.f, 4 / 9.f, 7 / 9.f, 2 / 9.f, 5 / 9.f, 8 / 9.f };
+
+static float halton_(int i, int b) { float f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i /= b; } return r; }
 
 static uint32_t s_frame = 0, s_flips = 0;
 static float s_consts[512 * 4];
@@ -79,6 +82,38 @@ int main(int argc, char** argv)
         CHECK(rsx_dlss_vk_ready(1.0f) == 1);
         CHECK(rsx_dlss_active() == 1);
         CHECK(near_(rsx_dlss_ratio(), 1.0f));
+        return fails ? 1 : 0;
+    }
+    if (!strcmp(mode, "upscale")) {   /* V1 phase 6a: FSR_MODE=performance, the scene in the top-left half */
+        CHECK(near_(rsx_dlss_ratio(), 0.5f));
+        CHECK(rsx_dlss_vk_ready(1.0f) == 1);
+        CHECK(near_(rsx_dlss_mip_bias(), -2.0f));
+        set_cam(0, 0, 0, 0);
+        float xf[8]; rsx_dlss_vk_plan p;
+        scene_draws(25); flip();
+        CHECK(rsx_dlss_scene_color() == 5);
+        scene_draws(25);   /* not steady yet: drawn as is, the run only marks the frame */
+        CHECK(draw(5, 6, 1280, xf) == 1 && xf[0] == 1 && xf[4] == 0);
+        CHECK(rsx_dlss_vk_begin(1280, 720, 0, &p) == 0);
+        flip();
+        for (int f = 0; f < 3; f++) {
+            const int i = (int)(s_flips % 32) + 1;   /* 32 phases at half size */
+            const float jx = halton_(i, 2) - 0.5f, jy = halton_(i, 3) - 0.5f;
+            scene_draws(24);
+            /* the scene draws go into the top-left 640x360, jittered in render pixels; other targets are untouched */
+            CHECK(draw(5, 6, 1280, xf) == 3);
+            CHECK(near_(xf[0], 0.5f) && near_(xf[1], 0.5f));
+            CHECK(near_(xf[4], (2.0f * jx / 640.0f) * 0.5f - 0.5f) && near_(xf[5], (-2.0f * jy / 360.0f) * 0.5f + 0.5f));
+            CHECK(draw(7, 8, 1280, xf) == 0 && xf[0] == 1 && xf[4] == 0);
+            CHECK(rsx_dlss_vk_begin(1280, 720, 0, &p) == 1);
+            CHECK(p.w == 1280 && p.h == 720 && p.rw == 640 && p.rh == 360 && p.mode == 3);
+            CHECK(p.k[32] == 640 && p.k[33] == 360 && p.k[40] == 1280 && p.k[41] == 720);
+            ffxDispatchDescUpscale d; memset(&d, 0, sizeof d);
+            r1_fsr_vk_fill_dispatch(&p, &d);
+            CHECK(d.renderSize.width == 640 && d.renderSize.height == 360 && d.upscaleSize.width == 1280 && d.upscaleSize.height == 720);
+            rsx_dlss_vk_end(&p, 1);
+            flip();
+        }
         return fails ? 1 : 0;
     }
 
@@ -295,6 +330,55 @@ int main(int argc, char** argv)
         uint32_t* w2 = nullptr;
         CHECK(rsx_dlss_vk_cs_spirv("this is not HLSL", &w2, log, sizeof log) == 0 && log[0] != 0);
     }
+    /* V1 merge (OLD v165d) + V14 PORT_MBLUR: one compute pass per scene format, its storage image in that format,
+     * the bindings its own set layout declares; the scene's alpha and OLD's blur math in the text */
+    {
+        const struct { VkFormat f; uint32_t spv; } fm[3] = { { VK_FORMAT_R8G8B8A8_UNORM, 4 },
+                                                             { VK_FORMAT_R16G16B16A16_SFLOAT, 2 },
+                                                             { VK_FORMAT_R32G32B32A32_SFLOAT, 1 } };
+        for (const auto& x : fm) {
+            const char* hl = rsx_dlss_vk_merge_hlsl(x.f);
+            CHECK(hl != nullptr && rsx_dlss_vk_merge_hlsl(x.f) == hl);
+            if (!hl) continue;
+            const std::string t = hl;
+            CHECK(t.find("dst[id.xy] = float4(c.rgb, a);") != std::string::npos);
+            CHECK(t.find("float a = scn.Load(int3(min(int2(p * k.z), qm), 0)).a;") != std::string::npos);
+            CHECK(t.find("int2 qm = int2(r.xy) - 1;") < t.find("float a = scn.Load("));
+            CHECK(t.find("float2 d = mc * (k.w / k.z);") != std::string::npos);
+            CHECK(t.find("mx = k.x * 0.05;") != std::string::npos && t.find("if (len >= 0.75) {") != std::string::npos);
+            CHECK(t.find("float w = saturate(length(mt) / max(lc, 1e-6));") != std::string::npos);
+            CHECK(t.find("@FMT@") == std::string::npos);
+            uint32_t* w = nullptr; char log[2048];
+            const uint32_t n = rsx_dlss_vk_cs_spirv(hl, &w, log, sizeof log);
+            if (!n) fprintf(stderr, "%s\n", log);
+            CHECK(n > 5 && w && w[0] == 0x07230203u);
+            std::vector<uint32_t> binds; int storage = 0, fmt_ok = 0, set_nonzero = 0;
+            for (uint32_t i = 5; n && i < n;) {
+                const uint32_t op = w[i] & 0xFFFFu, len = w[i] >> 16;
+                if (!len) break;
+                if (op == 71 && len >= 4 && w[i + 2] == 33) binds.push_back(w[i + 3]);
+                if (op == 71 && len >= 4 && w[i + 2] == 34 && w[i + 3] != 0) set_nonzero++;
+                if (op == 25 && len >= 9 && w[i + 7] == 2) { storage++; fmt_ok += w[i + 8] == x.spv; }
+                i += len;
+            }
+            std::vector<uint32_t> want = { R1_FSR_VK_BIND_T + 0, R1_FSR_VK_BIND_T + 1, R1_FSR_VK_BIND_T + 2,
+                                           R1_FSR_VK_BIND_U + 0, R1_FSR_VK_BIND_B };
+            for (uint32_t b : want) { int c = 0; for (uint32_t y : binds) c += y == b; CHECK(c == 1); }
+            CHECK(binds.size() == want.size() && set_nonzero == 0);
+            CHECK(storage == 1 && fmt_ok == 1);
+            free(w);
+        }
+        CHECK(rsx_dlss_vk_merge_hlsl(VK_FORMAT_B8G8R8A8_UNORM) == nullptr);
+        CHECK(rsx_dlss_vk_merge_hlsl(VK_FORMAT_R16G16_SFLOAT) == nullptr);
+        /* OLD fsr_mblur: atoi, clamped 0..100, unset/empty = 0 */
+        CHECK(rsx_dlss_vk_mblur_of(nullptr) == 0 && rsx_dlss_vk_mblur_of("") == 0);
+        CHECK(rsx_dlss_vk_mblur_of("35") == 35 && rsx_dlss_vk_mblur_of("250") == 100 && rsx_dlss_vk_mblur_of("-5") == 0);
+        CHECK(rsx_dlss_vk_mblur_of("40abc") == 40 && rsx_dlss_vk_mblur_of("abc") == 0);
+        const char* ea = getenv("RFOM_FSR_ALPHA");
+        CHECK(rsx_dlss_vk_keep_alpha() == !(ea && *ea == '0'));
+        const char* em = getenv("PORT_MBLUR");
+        CHECK(rsx_dlss_vk_mblur() == rsx_dlss_vk_mblur_of(em));
+    }
     /* V1 phase 4: the objects' motion pass, the D3D12 engine's kMvPS as a Vulkan fragment shader; its block at the
      * engine's fragment-constant binding (set 0), the rest of the text unchanged */
     {
@@ -419,6 +503,15 @@ int main(int argc, char** argv)
         CHECK(has("if (!m || m->w != c->w || m->h != c->h) objmv_drawn = 0;"));
         CHECK(has("const int d = s_r1f.mv_live;") && has("s_r1f.mv_live = 0;\r\n    return d;") + has("s_r1f.mv_live = 0;\n    return d;") == 1);
         CHECK(has("vkCmdSetDepthBias(s_cmd, 0.0f, 0.0f, 0.0f);"));
+        /* the merge: after FSR, before the copy back; the copy takes the merge's image, FSR's when it did not run */
+        const size_t fx = e.find("const int ok = rsx_dlss_vk_ffx_dispatch("),
+                     mg = e.find("EngObj* back = ok ? r1_fsr_vk_merge(out, in, mv, &p) : NULL;"),
+                     cp = e.find("r1_fsr_vk_copy(back, c, p.w, p.h);");
+        CHECK(fx != std::string::npos && mg != std::string::npos && cp != std::string::npos && fx < mg && mg < cp);
+        CHECK(has("if (!back) back = out;") && !has("r1_fsr_vk_copy(out, c, p.w, p.h);"));
+        CHECK(has("const int mbl = p->reset ? 0 : rsx_dlss_vk_mblur();") && has("if (!keep && !mbl) return NULL;"));
+        CHECK(has("{ VK_NULL_HANDLE, in->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },"));
+        CHECK(has("memset(&s_r1m, 0, sizeof s_r1m);"));
     }
 #endif
 #ifdef R1_GEN_ENGINE

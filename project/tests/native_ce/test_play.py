@@ -241,24 +241,29 @@ class PlayTests(unittest.TestCase):
             self.assertEqual(play.environment()["RSX_SHADOW_SCALE"], "3")
 
     def test_upscale_share_folds_into_scale(self):
-        cases = [(dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2"), "1.5"),
-                 (dict(RSX_RES_SCALE="2", RSX_UPSCALE="0.667", RSX_FSR="1"), "1.334"),
-                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.1", RSX_FSR="1"), "1"),
-                 (dict(RSX_RES_SCALE="4", RSX_UPSCALE="0.25", RSX_FSR="1"), "1.32"),
-                 (dict(RSX_RES_SCALE="1.5", RSX_UPSCALE="0.5", RSX_FSR="1"), "1"),
-                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="0"), "3"),
-                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="1", RSX_FSR="2"), "3"),
-                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="abc", RSX_FSR="2"), "3"),
-                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2", R1_CE_UPSCALE_FIT="0"), "3")]
+        # V1 phase 6a: the share picks the smallest CE FSR step at or above it; the rest is folded into RSX_SCALE
+        cases = [(dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2"), ("3", "performance")),
+                 (dict(RSX_RES_SCALE="2", RSX_UPSCALE="0.667", RSX_FSR="1"), ("2", "quality")),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.55", RSX_FSR="1"), ("2.805", "balanced")),
+                 (dict(RSX_RES_SCALE="2", RSX_UPSCALE="0.9", RSX_FSR="1"), ("1.8", None)),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.1", RSX_FSR="1"), ("1.98", "performance")),
+                 (dict(RSX_RES_SCALE="4", RSX_UPSCALE="0.25", RSX_FSR="1"), ("2.64", "performance")),
+                 (dict(RSX_RES_SCALE="1.5", RSX_UPSCALE="0.5", RSX_FSR="1"), ("1.5", "performance")),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="0"), ("3", None)),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="1", RSX_FSR="2"), ("3", None)),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="abc", RSX_FSR="2"), ("3", None)),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2", R1_CE_UPSCALE_FIT="0"), ("3", None)),
+                 (dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2", R1_CE_FSR_UPSCALE="0"), ("1.5", None))]
         for given, want in cases:
             with self.subTest(given=given), patch.dict(os.environ, given):
+                os.environ.pop("FSR_MODE", None)
                 env = play.environment()
-                self.assertEqual(env["RSX_SCALE"], want)
+                self.assertEqual((env["RSX_SCALE"], env.get("FSR_MODE")), want)
                 self.assertNotIn("RSX_UPSCALE", env)
         with patch.dict(os.environ, dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2", RFOM_SHADOW_SCALE="8")):
             self.assertEqual(play.environment()["RSX_SHADOW_SCALE"], "3")
         # V11: no RFOM_SHADOW_SCALE = OLD's min(RSX_RES_SCALE, 2) from the pre-fit scale
-        for given, want in ((dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2"), ("2", "1.5")),
+        for given, want in ((dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2"), ("2", "3")),
                             (dict(RSX_RES_SCALE="1.5"), ("1.5", "1.5")),
                             (dict(RSX_RES_SCALE="3", RFOM_SHADOW_SCALE="0.5"), ("1", "3"))):
             with self.subTest(given=given), patch.dict(os.environ, given):
@@ -361,6 +366,16 @@ class PlayTests(unittest.TestCase):
             env = play.environment()
         for key in keys:
             self.assertNotIn(key, env)
+    def test_motion_blur_and_fsr_alpha_pass_validated(self):
+        with patch.dict(os.environ, dict(PORT_MBLUR="35", RFOM_FSR_ALPHA="0")):
+            env = play.environment()
+        self.assertEqual((env["PORT_MBLUR"], env["RFOM_FSR_ALPHA"]), ("35", "0"))
+        env = play.environment(settings=dict(PORT_MBLUR="60"))
+        self.assertEqual(env.get("PORT_MBLUR"), "60")
+        with patch.dict(os.environ, dict(PORT_MBLUR="-5", RFOM_FSR_ALPHA="2")):
+            env = play.environment()
+        self.assertNotIn("PORT_MBLUR", env)
+        self.assertNotIn("RFOM_FSR_ALPHA", env)
     def test_texture_packs_use_game_root_not_private_save_stage(self):
         with patch.dict(os.environ, dict(RSX_HD_UI="on", RSX_TEXTURES_HD="1")):
             env = play.environment()
