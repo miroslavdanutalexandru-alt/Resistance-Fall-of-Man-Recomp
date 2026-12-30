@@ -30,6 +30,11 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   the display's VRR range instead of flickering below it. `RFOM_MOVIE_LFC=N`
   forces N presents per frame, `RFOM_MOVIE_LFC=0` turns off the repeats and the
   wait, `RFOM_MOVIE_LFC_REPEATS=0` only the repeats.
+- GPU frame timing in the CE build (Vulkan), as in the old renderer:
+  `RFOM_GPU_TIMING=1` logs a `[gputime]` line every 5 seconds
+  (`RFOM_GPU_TIMING_SEC` changes it) with the average GPU time per frame, the
+  scene and upscaler parts, the slowest frame and how busy the GPU was. It is off
+  by default and costs nothing then.
 
 - Sharper shadows in the CE build (Vulkan): shadow maps are drawn at their own
   scale again, as in the old renderer (`RFOM_SHADOW_SCALE`, default the Render

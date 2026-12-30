@@ -696,6 +696,29 @@ r1_hook(vk_source "${lfc_blit}" "${lfc_blit}
                 if (r1_lfc_vrr()) r1_lfc_keep(src, &bl, part);   /* C5(b) */")
 r1_hook(vk_source "${rprof_pres}" "${rprof_pres}
         r1_lfc_presented(pr);   /* C5(b) */")
+# V2 part A: OLD RFOM_GPU_TIMING=1 "[gputime]" lines: 4 timestamps per command slot (frame start, FSR
+# GPU half start / end, frame end) read after the slot's timeline wait (r1_gputime.h). Off by default
+# (OLD): no query pool, no stamps.
+set(gpt_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_gputime.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${gpt_h}")
+set(gpt_decl "int r1_fsr_vk_run(u32 color, u32 depth, int objmv_drawn);")
+r1_hook(vk_source "${gpt_decl}" "#define R1_GPUTIME_ENGINE
+#include \"${gpt_h}\"
+${gpt_decl}")
+set(gpt_wait "    fence_wait(s_slot_fence[s_slot]);")
+r1_hook(vk_source "${gpt_wait}" "${gpt_wait}
+    r1_gpt_harvest();   /* V2 A */")
+set(gpt_begin "    vkCmdResetQueryPool(s_cmd, s_qpool[s_slot], 0, ENG_QUERIES_PER_SLOT);")
+r1_hook(vk_source "${gpt_begin}" "${gpt_begin}
+    r1_gpt_begin();   /* V2 A */")
+set(gpt_fsr "r1_fsr_vk_run(rsx_dlss_scene_color(), rsx_dlss_scene_depth(), r1_fsr_vk_mv_take());")
+r1_hook(vk_source "${gpt_fsr}" "{ r1_gpt_fsr_stamp(1); ${gpt_fsr} r1_gpt_fsr_stamp(2); }   /* V2 A */")
+set(gpt_end "    vkEndCommandBuffer(s_cmd);")
+r1_hook(vk_source "${gpt_end}" "    r1_gpt_end();   /* V2 A */
+${gpt_end}")
+set(gpt_dev "        vkDestroyDevice(s_dev, NULL);")
+r1_hook(vk_source "${gpt_dev}" "        r1_gpt_destroy();   /* V2 A */
+${gpt_dev}")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_movie_pace test_r1_movie_pace.c)
 target_compile_definitions(test_r1_movie_pace PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -708,6 +731,11 @@ add_test(NAME r1_movie_lfc COMMAND test_r1_movie_lfc 1 "${generated}/rsx_vulkan_
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main.cpp")
 add_test(NAME r1_movie_lfc_off COMMAND test_r1_movie_lfc 0 "${generated}/rsx_vulkan_encode.inc")
 set_tests_properties(r1_movie_lfc_off PROPERTIES ENVIRONMENT RFOM_MOVIE_LFC_REPEATS=0)
+add_executable(test_r1_gputime test_r1_gputime.c)
+target_compile_definitions(test_r1_gputime PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_gputime COMMAND test_r1_gputime 1 "${generated}/rsx_vulkan_encode.inc")
+set_tests_properties(r1_gputime PROPERTIES ENVIRONMENT RFOM_GPU_TIMING=1)
+add_test(NAME r1_gputime_off COMMAND test_r1_gputime 0 "${generated}/rsx_vulkan_encode.inc")
 add_executable(test_r1_rsx_prof test_r1_rsx_prof.c)
 target_compile_definitions(test_r1_rsx_prof PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_rsx_prof COMMAND test_r1_rsx_prof "${generated}/rsx_vulkan_encode.inc"
