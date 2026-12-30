@@ -176,6 +176,11 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
         if value.lower() not in ("", "0", "off"):
             path = Path(folder) if value.lower() in ("1", "on") else Path(value)
             env[key] = str(capture.VFS.parent / path)
+    res = os.environ.get("RSX_RES_SCALE")   # V5: OLD internal resolution (atof, not >= 1 -> 1, max 4)
+    if res is not None:
+        number = _c_number(res)
+        number = number if number is not None and number >= 1.0 else 1.0
+        env["RSX_SCALE"] = f"{min(4.0, number):g}"
     scale = os.environ.get("RFOM_SHADOW_SCALE")
     if scale:
         try:
@@ -199,9 +204,17 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
 
 
 def _c_number(value):
-    """C strtod/atof of the leading number; None when there is none."""
-    match = re.match(r"\s*[+-]?(?:inf(?:inity)?|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)", value, re.IGNORECASE)
-    return float(match.group(0)) if match else None
+    """C strtod/atof (UCRT) of the leading number; None when there is none."""
+    match = re.match(r"\s*([+-]?)(?:(0[xX](?:[0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)(?:[pP][+-]?[0-9]+)?)"
+                     r"|(inf(?:inity)?|nan(?:\([0-9A-Za-z_]*\))?|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?))",
+                     value, re.IGNORECASE)
+    if not match:
+        return None
+    sign = -1.0 if match.group(1) == "-" else 1.0
+    if match.group(2):
+        text = match.group(2)
+        return sign * float.fromhex(text if re.search(r"[pP]", text) else text + "p0")
+    return sign * float(re.sub(r"\(.*", "", match.group(3)))
 
 
 def _old_hdr_number(value):

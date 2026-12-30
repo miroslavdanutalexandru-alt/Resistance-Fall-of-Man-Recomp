@@ -222,6 +222,18 @@ class PlayTests(unittest.TestCase):
                 for key in ("RSX_HDR", "RSX_HDR_WHITE", "RSX_HDR_PEAK", "RFOM_HDR_SAT"):
                     self.assertEqual(env.get(key), want.get(key), key)
 
+    def test_res_scale_follows_old_clamp(self):
+        cases = [("2", "2"), ("1.25x", "1.25"), ("9", "4"), ("4.0001", "4"), ("0.5", "1"), ("-3", "1"),
+                 ("abc", "1"), ("", "1"), ("nan", "1"), ("inf", "4"), ("0x2", "2"), ("1e0", "1"), ("3,5", "3")]
+        for given, want in cases:
+            with self.subTest(given=given), patch.dict(os.environ, dict(RSX_RES_SCALE=given)):
+                self.assertEqual(play.environment()["RSX_SCALE"], want)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RSX_RES_SCALE", None)
+            self.assertEqual(play.environment()["RSX_SCALE"], "1.5")
+        with patch.dict(os.environ, dict(RSX_RES_SCALE="3", RFOM_SHADOW_SCALE="8")):
+            self.assertEqual(play.environment()["RSX_SHADOW_SCALE"], "3")
+
     def test_timing_overrides_keep_private_cap(self):
         with patch.dict(os.environ, dict(RFOM_LIMITER_DEADLINE="0", RFOM_WAITFLIP_FREE="1",
                                         RFOM_AI_RATE30="0", RFOM_FPS="120")):
