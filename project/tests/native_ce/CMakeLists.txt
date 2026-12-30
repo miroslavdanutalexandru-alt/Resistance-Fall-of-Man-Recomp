@@ -648,7 +648,24 @@ set(mv_pm "    if (!s_vsync) {")
 r1_hook(vk_source "${mv_pm}" "    s_r1_imm_ok = 0;
     for (u32 r1_i = 0; r1_i < npm; r1_i++) if (pms[r1_i] == VK_PRESENT_MODE_IMMEDIATE_KHR) s_r1_imm_ok = 1;
     if (!s_vsync && !s_r1_movie_fifo) {")
+# C5(c): OLD RFOM_MOVIE_PACE: on the VRR movie path an early movie frame waits for its slot (last movie
+# present + average period, at most 40% of it) before the present (r1_movie_pace.h); RFOM_MOVIE_PACE=0
+# turns it off. Skipped while CE's own pacer (RSX_PRESENT_PACE) is on. OLD's LFC repeats are not ported.
+set(mpace_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_movie_pace.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mpace_h}")
+r1_hook(vk_source "${mv_sub}" "#include \"${mpace_h}\"
+static r1_movie_pace_state s_r1_mpace;
+${mv_sub}")
+set(mpace_at "        rsx_present_pace();")
+r1_hook(vk_source "${mpace_at}" "        r1_movie_pace_frame(&s_r1_mpace, !s_vsync && !s_r1_movie_fifo && s_r1_imm_ok && !s_r1_mvs.notear && !rsx_present_pace_on() && r1_movie_on_screen(),
+                            s_r1_mvs.per_us);   /* C5(c) */
+${mpace_at}")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
+add_executable(test_r1_movie_pace test_r1_movie_pace.c)
+target_compile_definitions(test_r1_movie_pace PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_movie_pace COMMAND test_r1_movie_pace 1 "${generated}/rsx_vulkan_encode.inc")
+add_test(NAME r1_movie_pace_off COMMAND test_r1_movie_pace 0 "${generated}/rsx_vulkan_encode.inc")
+set_tests_properties(r1_movie_pace_off PROPERTIES ENVIRONMENT RFOM_MOVIE_PACE=0)
 add_executable(test_r1_movie_vsync test_r1_movie_vsync.c)
 target_compile_definitions(test_r1_movie_vsync PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_movie_vsync COMMAND test_r1_movie_vsync 1 "${generated}/rsx_vulkan_encode.inc")

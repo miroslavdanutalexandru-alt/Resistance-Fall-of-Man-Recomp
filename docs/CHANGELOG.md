@@ -6,6 +6,13 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- Smoother movies on VRR screens in the CE build (Vulkan): with v-sync off on a
+  refresh rate such as 144 or 165 Hz, a movie frame that arrives early now waits
+  for its slot (at most 40% of a frame), as in the old renderer, so the uneven
+  hand-over from the game no longer shows as judder. `RFOM_MOVIE_PACE=0` turns it
+  off. The old renderer's repeated movie frames (`RFOM_MOVIE_LFC`) are not in the
+  CE build yet.
+
 - Sharper shadows in the CE build (Vulkan): shadow maps are drawn at their own
   scale again, as in the old renderer (`RFOM_SHADOW_SCALE`, default the Render
   Scale up to 2x). Before, they followed the scene scale, which upscaling lowers
