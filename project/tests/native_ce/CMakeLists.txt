@@ -428,6 +428,80 @@ add_test(NAME r1_line_aa COMMAND test_r1_line_aa 1
 add_test(NAME r1_line_aa_off COMMAND test_r1_line_aa 0
     "${generated}/rsx_draw_engine.c" "${generated}/rsx_vulkan_engine.c" "${generated}/rsx_vulkan_encode.inc")
 set_tests_properties(r1_line_aa_off PROPERTIES ENVIRONMENT RSX_LINE_AA=0)
+# C3: on a stretched (Hor+) present the HUD stays in a centred 16:9 area, full-screen overlays keep
+# reaching the edges (OLD RSX_HUD_FIX / RFOM_HUD_169, RFOM_HUD_EDGES; r1_hud169.h). RSX_HUD_FIX=0
+# stretches the HUD with the picture; RFOM_HUD_EDGES=0 squeezes every HUD draw.
+set(hud_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_hud169.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${hud_h}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/r1_vp_cpu.h")
+file(READ "${generated}/rsx_draw_engine.c" engine)
+set(hud_st "static float s_stretch = 1.0f;")
+r1_hook(engine "${hud_st}" "${hud_st}
+#include \"${hud_h}\"
+static int s_r1_hud_scene;   /* C3: this frame drew a depth-writing display-buffer draw */
+static int r1_hud_display(u32 slot)
+{
+    for (u32 i = 0; i < 8; i++)
+        if (g.display_buffers[i].valid && g.display_buffers[i].location == g.surfaces[slot].location &&
+            g.display_buffers[i].offset == g.surfaces[slot].offset) return 1;
+    return 0;
+}
+static int r1_hud_samples_target(u32 mask)
+{
+    for (; mask; mask &= mask - 1u) {
+        rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, (u32)__builtin_ctz(mask), &t);
+        const u32 base = t.format & RSX_TEX_FMT_BASE_MASK & ~(u32)RSX_TEX_FMT_UNNORM;
+        if (base == 0x86u || base == 0x87u || base == 0x88u) continue;   /* DXT: never a target's output */
+        for (u32 i = 0; i < g.n_surfaces; i++)
+            if (g.surfaces[i].handle && g.surfaces[i].location == t.location && g.surfaces[i].offset == t.offset) return 1;
+        for (u32 i = 0; i < 8; i++)
+            if (g.display_buffers[i].valid && g.display_buffers[i].location == t.location &&
+                g.display_buffers[i].offset == t.offset) return 1;
+    }
+    return 0;
+}")
+set(hud_epi "    rsx_vp_set_epilogue_branch_bits(xf, rsx_dsp_reg(&g.rsx, 0x1FF8u));")
+r1_hook(engine "${hud_epi}" "    float r1_ha = 0.0f, r1_hb = 0.0f;   /* C3 RSX_HUD_FIX: this draw's pixel map X' = a X + b, a = 0 none */
+    if (s_stretch > 1.01f && r1_hud169_on() && n_targets == 1 && r1_hud_display(target)) {
+        if (rs->depth_write) s_r1_hud_scene = 1;
+        else if (s_r1_hud_scene && xf[0] > 0.0f) {
+            r1_hud_draw hd;
+            hd.fixed = pipeline_is_fixed; hd.n_targets = n_targets;
+            hd.depth_write = rs->depth_write; hd.depth_test = rs->depth_test; hd.depth_func = rs->depth_func;
+            hd.stencil = rs->stencil_enable; hd.color_mask = rs->color_mask;
+            hd.blend = rs->blend_enable; hd.sf_rgb = rs->sf_rgb; hd.df_rgb = rs->df_rgb; hd.eq_rgb = rs->eq_rgb;
+            hd.samples_target = 0;
+            if (!r1_hud_why(&hd) && !(hd.samples_target = r1_hud_samples_target(tex_mask))) {
+                float r1_x0 = 0.0f, r1_x1 = 0.0f;
+                int r1_ext = 0;
+                if (r1_hud_edges_on() && !dc.n_idx && dc.n_source_refs && dc.n_source_refs <= 12u &&
+                    dc.out_verts && dc.layout.stride) {
+                    const u8* r1_uc = NULL;
+                    u32 r1_n = 0;
+                    if (eng_guest_programs(&r1_uc, &r1_n, NULL, NULL) && r1_uc)
+                        r1_ext = r1_hud_extent(r1_uc, r1_n, (const float*)g.rsx.constants, dc.out_verts, dc.n_verts,
+                                               dc.layout.stride, dc.layout.slot_by_attr, xf, &r1_x0, &r1_x1);
+                }
+                r1_hud_map(s_stretch, W, r1_ext, r1_x0, r1_x1, &r1_ha, &r1_hb);
+                r1_hud_apply_xf(xf, r1_ha, r1_hb, W);
+            }
+        }
+    }
+${hud_epi}")
+set(hud_sc "        g.be->set_scissor(g.be->user, sx, sy, sw, sh);")
+r1_hook(engine "${hud_sc}" "        if (r1_ha != 0.0f && r1_hud_edges_on()) r1_hud_scissor(r1_ha, r1_hb, W, &sx, &sw);
+${hud_sc}")
+r1_hook(engine "s_depth_draws = 0;" "s_depth_draws = 0;\n    s_r1_hud_scene = 0;")
+file(CONFIGURE OUTPUT "${generated}/rsx_draw_engine.c" CONTENT "@engine@" @ONLY)
+add_executable(test_r1_hud169 test_r1_hud169.c)
+target_compile_definitions(test_r1_hud169 PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_hud169 COMMAND test_r1_hud169 1 "${generated}/rsx_draw_engine.c")
+add_test(NAME r1_hud169_off COMMAND test_r1_hud169 0 "${generated}/rsx_draw_engine.c")
+set_tests_properties(r1_hud169_off PROPERTIES ENVIRONMENT RSX_HUD_FIX=0)
+add_test(NAME r1_hud169_old_name_off COMMAND test_r1_hud169 0 "${generated}/rsx_draw_engine.c")
+set_tests_properties(r1_hud169_old_name_off PROPERTIES ENVIRONMENT RFOM_HUD_169=0)
+add_test(NAME r1_hud169_noedges COMMAND test_r1_hud169 2 "${generated}/rsx_draw_engine.c")
+set_tests_properties(r1_hud169_noedges PROPERTIES ENVIRONMENT RFOM_HUD_EDGES=0)
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
