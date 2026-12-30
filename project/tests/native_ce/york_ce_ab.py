@@ -99,6 +99,11 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
     "pinprof": {m: ("pinspin", {"R1_NATIVE_JOBS": "707", "RFOM_PROFILE": "1", "RFOM_WAITSTAT": "1",
                                 "SPU_FLOAT_RZ": "1", "PS3_PINNED_SPIN": p})
                 for m, p in (("0", "0"), ("1", "1"))},
+    # trace-free speed A/B, --pattern 011001: RSX frame-clock idle busy spin (1, ~11.6 ms/f on CPU4) vs the
+    # existing park (4: spin 150 us, then kick event / 100 us high-res timer; SPU put stores kick it too)
+    "rsxpark": {m: ("pinspin", dict({"R1_NATIVE_JOBS": "707", "RFOM_WAITSTAT": "0", "R1_NJ_STATS": "0",
+                                     "SPU_FLOAT_RZ": "1", "PS3_PINNED_SPIN": "0", "RSX_SPINWAIT": s}, **k))
+                for m, s, k in (("0", "1", {}), ("1", "4", {"PS3RECOMP_GCM_SPU_PUT_KICK": "1"}))},
 }
 
 
