@@ -231,6 +231,17 @@ class PlayTests(unittest.TestCase):
         for key in ("PS3_DISPLAY_GAMMA", "RFOM_LUT", "RFOM_LUT_MIX", "RFOM_GAMMA_PASS", "RSX_SHARPEN"):
             self.assertNotIn(key, env)
 
+    def test_texture_mips_and_lod_bias_env_passes_validated(self):
+        with patch.dict(os.environ, dict(RSX_TEX_MIPS="0", RSX_LOD_BIAS="-0.5", PORT_UPSCALE_LOD_BIAS="nv")):
+            env = play.environment()
+        self.assertEqual((env["RSX_TEX_MIPS"], env["RSX_LOD_BIAS"], env["PORT_UPSCALE_LOD_BIAS"]), ("0", "-0.5", "nv"))
+        with patch.dict(os.environ, dict(RSX_LOD_BIAS="auto", PORT_UPSCALE_LOD_BIAS="-1.25")):
+            env = play.environment()
+        self.assertEqual((env["RSX_LOD_BIAS"], env["PORT_UPSCALE_LOD_BIAS"]), ("auto", "-1.25"))
+        with patch.dict(os.environ, dict(RSX_TEX_MIPS="x", RSX_LOD_BIAS="-0.5;x", PORT_UPSCALE_LOD_BIAS="on")):
+            env = play.environment()
+        for key in ("RSX_TEX_MIPS", "RSX_LOD_BIAS", "PORT_UPSCALE_LOD_BIAS"):
+            self.assertNotIn(key, env)
     def test_texture_packs_use_game_root_not_private_save_stage(self):
         with patch.dict(os.environ, dict(RSX_HD_UI="on", RSX_TEXTURES_HD="1")):
             env = play.environment()

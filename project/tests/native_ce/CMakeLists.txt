@@ -396,6 +396,16 @@ r1_hook(vk_engine "${la_rz}" "${la_rz}
         r1_ls.lineRasterizationMode = VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_EXT;
         rz.pNext = &r1_ls;
     }")
+# V12: OLD RSX_LOD_BIAS / PORT_UPSCALE_LOD_BIAS on every guest sampler (default 0 = OLD without an upscaler)
+set(lb_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_lod_bias.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${lb_h}")
+set(lb_slot "static int eng_sampler_slot(const rsx_be_sampler_desc* d, int aniso_ok)")
+r1_hook(vk_engine "${lb_slot}" "#include \"${lb_h}\"\n${lb_slot}")
+r1_hook(vk_engine "    for (u32 i = 0; i < s_samp_count; i++) if (s_samp[i].key == key) return (int)i;"
+    "    const float r1lb = r1_lod_bias_total(d->lod_bias, r1_lod_bias_global(), s_props.limits.maxSamplerLodBias);\n    const u64 key_lb = key | r1_lod_bias_keybits(r1lb);   /* V12 */\n    for (u32 i = 0; i < s_samp_count; i++) if (s_samp[i].key == key_lb) return (int)i;")
+r1_hook(vk_engine "    si.minLod = d->min_lod;" "    si.minLod = d->min_lod;\n    si.mipLodBias = r1lb;")
+r1_hook(vk_engine "    s_samp[s_samp_count].key = key; s_samp[s_samp_count].smp = s;"
+    "    s_samp[s_samp_count].key = key_lb; s_samp[s_samp_count].smp = s;")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_engine.c" CONTENT "@vk_engine@" @ONLY)
 if(R1_CE_D24_ROUND OR R1_CE_PASS_TRACE)
     file(READ "${generated}/rsx_vulkan_encode.inc" vk_source)
@@ -655,6 +665,12 @@ target_compile_definitions(test_r1_tex_mips PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_tex_mips COMMAND test_r1_tex_mips 1 "${generated}/rsx_draw_engine.c")
 add_test(NAME r1_tex_mips_off COMMAND test_r1_tex_mips 0 "${generated}/rsx_draw_engine.c")
 set_tests_properties(r1_tex_mips_off PROPERTIES ENVIRONMENT RSX_TEX_MIPS=0)
+# V12 test: exact OLD parse (port_dlss_quality.h verbatim), key/clamp, hook pins; default and RSX_LOD_BIAS=-0.5
+add_executable(test_r1_lod_bias test_r1_lod_bias.c)
+target_include_directories(test_r1_lod_bias PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../ps3recomp/libs/video")
+add_test(NAME r1_lod_bias COMMAND test_r1_lod_bias 0 "${generated}/rsx_vulkan_engine.c")
+add_test(NAME r1_lod_bias_set COMMAND test_r1_lod_bias -0.5 "${generated}/rsx_vulkan_engine.c")
+set_tests_properties(r1_lod_bias_set PROPERTIES ENVIRONMENT RSX_LOD_BIAS=-0.5)
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
