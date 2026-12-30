@@ -76,6 +76,9 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
     # trace-free speed A/B of the same exe, --pattern 011001: waitstat and R1_NJ_STATS off
     "njclean": {m: ("njstats", {"R1_NATIVE_JOBS": j, "RFOM_WAITSTAT": "0", "R1_NJ_STATS": "0"})
                 for m, j in (("0", "107"), ("1", "707"))},
+    # trace-free speed A/B, --pattern 011001: SPU float ops at MXCSR round-to-zero + FTZ/DAZ (off / on)
+    "rzab": {m: ("njstats", {"R1_NATIVE_JOBS": "107", "RFOM_WAITSTAT": "0", "R1_NJ_STATS": "0", "SPU_FLOAT_RZ": rz})
+             for m, rz in (("0", "0"), ("1", "1"))},
     # diagnostic, --pattern 1: R1_GCC_CAP slots of igGeomCullClip into stage\logs\gcc_cap.bin (gcc_split fixture input)
     "gcccap": {"1": ("gcccap", {"R1_GCC_CAP": "400"})},
 }
