@@ -217,6 +217,18 @@ class PlayTests(unittest.TestCase):
         with patch.dict(os.environ, dict(RFOM_WAITFLIP_FREE="0junk")):
             self.assertNotIn("RFOM_WAITFLIP_FREE", play.environment())
 
+    def test_present_grade_env_passes_validated(self):
+        with patch.dict(os.environ, dict(PS3_DISPLAY_GAMMA="0.8", RFOM_LUT="custom", RFOM_LUT_MIX="50",
+                                        RFOM_GAMMA_PASS="0", RFOM_CVD_PASS="0")):
+            env = play.environment()
+        self.assertEqual((env["PS3_DISPLAY_GAMMA"], env["RFOM_LUT"], env["RFOM_LUT_MIX"]), ("0.8", "custom", "50"))
+        self.assertEqual((env["RFOM_GAMMA_PASS"], env["RFOM_CVD_PASS"]), ("0", "0"))
+        with patch.dict(os.environ, dict(PS3_DISPLAY_GAMMA="1e9", RFOM_LUT=r"..\x", RFOM_LUT_MIX="-5",
+                                        RFOM_GAMMA_PASS="2")):
+            env = play.environment()
+        for key in ("PS3_DISPLAY_GAMMA", "RFOM_LUT", "RFOM_LUT_MIX", "RFOM_GAMMA_PASS"):
+            self.assertNotIn(key, env)
+
     def test_texture_packs_use_game_root_not_private_save_stage(self):
         with patch.dict(os.environ, dict(RSX_HD_UI="on", RSX_TEXTURES_HD="1")):
             env = play.environment()
