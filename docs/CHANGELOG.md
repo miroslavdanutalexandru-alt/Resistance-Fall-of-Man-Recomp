@@ -27,6 +27,12 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   30 Hz fix). The cathedral assist stays as a safety net.
 - Benchmark: the scripted benchmark could end the CE York test host before its
   frame-time CSV and history row were written. The report is now finished first.
+- Benchmark summary (.txt) now lists how long the game waited on each SPU job list
+  (caller, total and per-frame ms, longest wait), to find what holds the frame back.
+  `RFOM_WAITSTAT=0` = off.
+- CE build: the sound-mixer job clears its newly allocated memory blocks natively
+  instead of one 16-byte store at a time (same result, checked loop by loop).
+  `RFOM_LS_FILL=0` = the original loop.
 - CE build (Vulkan), FSR on: FSR's picture is now copied back over the game's
   scene without FSR's own alpha channel. The game keeps a mask in that alpha, and
   the old renderer showed only the HUD on black until it got the same fix. Turn

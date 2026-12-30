@@ -87,3 +87,28 @@ foreach(v IN ITEMS "" _fast)
     add_test(NAME r1_native_goto${v} COMMAND test_r1_native_goto${v})
     set_tests_properties(r1_native_goto${v} PROPERTIES TIMEOUT 300)
 endforeach()
+
+# RFOM_LS_FILL (tools/r1_ls_fill.py, r1_ls_fill.h): every patched eC400 16-byte fill loop, lifted vs
+# patched text, registers + whole LS compared; normal and R1_CE_SPU_FAST flags, fast path on and off.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lsfill_extract.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/r1_ls_fill.py")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lsf")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/lsfill_extract.py"
+    "${R1_CE_SPU_RELIFT}" "${CMAKE_CURRENT_BINARY_DIR}/lsf/lsfill.inc" 32 COMMAND_ERROR_IS_FATAL ANY)
+foreach(v IN ITEMS "" _fast)
+    add_executable(test_r1_ls_fill${v} test_lsfill.c)
+    target_compile_features(test_r1_ls_fill${v} PRIVATE c_std_17)
+    target_compile_options(test_r1_ls_fill${v} PRIVATE -fno-strict-aliasing -fwrapv /arch:AVX2
+        /clang:-ffp-contract=off /O2 "/FI${R1_CE_SPU_ABI}")
+    target_compile_definitions(test_r1_ls_fill${v} PRIVATE SPU_INLINE_CH SPU_LS_NO_DBG SPU_USE_DISPATCH_MT
+        SPU_XF_NO_EXACT SPU_XF_RZ_TRUST PORT_REQUIRE_X86_64_V3=1 _CRT_SECURE_NO_WARNINGS)
+    if(v)
+        target_compile_options(test_r1_ls_fill${v} PRIVATE /GS-)
+        target_compile_definitions(test_r1_ls_fill${v} PRIVATE SPU_LS_PROBES=0)
+    endif()
+    target_include_directories(test_r1_ls_fill${v} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/lsf" "${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "${spu}" "${R1_CE_ROOT}/runtime" "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
+    add_test(NAME r1_ls_fill${v} COMMAND test_r1_ls_fill${v})
+    add_test(NAME r1_ls_fill${v}_off COMMAND test_r1_ls_fill${v} off)
+    set_tests_properties(r1_ls_fill${v} r1_ls_fill${v}_off PROPERTIES TIMEOUT 120)
+endforeach()

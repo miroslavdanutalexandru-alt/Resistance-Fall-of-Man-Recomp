@@ -151,7 +151,7 @@ if(R1_CE_SPU)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
         set(selfloop_tool "${port}/tools/spu_selfloop_ce.py")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${selfloop_tool}" "${port}/tools/r1_native_jobs.py"
-            "${port}/tools/r1_grass_fix.py")
+            "${port}/tools/r1_grass_fix.py" "${port}/tools/r1_ls_fill.py" "${CMAKE_CURRENT_LIST_DIR}/r1_ls_fill.h")
         set(looped "")
         foreach(image IN LISTS spu_images)
             if(image MATCHES "^${module_dir}/([^/]+)/spu_recomp\\.c$")
@@ -179,6 +179,11 @@ if(R1_CE_SPU)
                 if(CMAKE_MATCH_1 STREQUAL "jobmod_a841873f6a73_e2B20")
                     # Grass hang: free the block the effects job allocated (RFOM_GRASS_FIX=0 = original).
                     execute_process(COMMAND "${Python3_EXECUTABLE}" "${port}/tools/r1_grass_fix.py" "${dir}/spu_recomp.c"
+                        COMMAND_ERROR_IS_FATAL ANY)
+                endif()
+                if(CMAKE_MATCH_1 STREQUAL "jobmod_d9df1fae6681_eC400")
+                    # Mixer allocators' 16-byte LS fill loops: native fill (r1_ls_fill.h, RFOM_LS_FILL=0 = lifted).
+                    execute_process(COMMAND "${Python3_EXECUTABLE}" "${port}/tools/r1_ls_fill.py" "${dir}/spu_recomp.c" 32
                         COMMAND_ERROR_IS_FATAL ANY)
                 endif()
                 set(image "${dir}/spu_recomp.c")

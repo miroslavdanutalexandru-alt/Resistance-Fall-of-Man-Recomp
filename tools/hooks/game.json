@@ -1405,6 +1405,26 @@
 "        rfom_hf_leap_rec(R_31);   /* RFOM leap: layer start time (RFOM_HIFPS_LEAP) */"
 ]
 }
+],
+"func_005290DC": [
+{
+"at": 31,
+"ctx": "        ctx->gpr[3] = R_3 = ppc_rlw64(R_3, 31, 31, 31, 0, 0);",
+"rm": [],
+"add": [
+"        rfom_waitstat(0, (uint32_t)R_10, (uint32_t)ctx->lr, (int)R_3);"
+]
+}
+],
+"func_005296E4": [
+{
+"at": 49,
+"ctx": "        ctx->gpr[3] = R_3 = ppc_rlw64(R_3, 31, 31, 31, 0, 0);",
+"rm": [],
+"add": [
+"        rfom_waitstat(1, (uint32_t)R_8, (uint32_t)ctx->lr, (int)R_3);"
+]
+}
 ]
 },
 "preamble": [
@@ -1471,7 +1491,8 @@
 "extern \"C\" void rfom_freecam_hook(ppu_context* ctx);   /* RFOM_FREECAM (project/rfom_freecam.inc) */",
 "extern \"C\" int rfom_native_bucketer(ppu_context* ctx, uint32_t toc);   /* RFOM_NATIVE_BUCKETER (project/stubs.cpp) */",
 "extern \"C\" float rfom_hf_leap_left(uint64_t obj, float left);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */",
-"extern \"C\" void rfom_hf_leap_rec(uint64_t obj);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */"
+"extern \"C\" void rfom_hf_leap_rec(uint64_t obj);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */",
+"extern \"C\" void rfom_waitstat(int kind, uint32_t list, uint32_t lr, int done);"
 ],
 "header": [
 {

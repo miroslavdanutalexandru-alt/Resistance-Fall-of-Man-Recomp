@@ -49,6 +49,7 @@
 #include "ps3emu/port_pc_extras.h"   /* pcx_ui_px (PORT_UI_SCALE) */
 #include "ps3emu/port_pc_extras2.h"  /* benchmark stats, crosshair colour / size */
 #include "port_ini_migrate.h"         /* settings.ini key renames */
+#include "rfom_waitstat.h"            /* job-list wait table in the benchmark summary */
 #pragma comment(lib, "xinput.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
@@ -540,6 +541,7 @@ static std::string bench_report(const float* ft, unsigned n, double secs, int ki
             fprintf(f, "draws/frame      %.1f\n", dpf);
             fprintf(f, "us/draw          %.3f\n", us_draw);
         }
+        if (kind == 1) rfom_waitstat_dump(f, st.frames);
         fprintf(f, "frame cap        %s\n", getenv(PCX_PREFIX "_FPS") ? getenv(PCX_PREFIX "_FPS") : "default");
         fprintf(f, "frame times      %s\n", csv.c_str());
         fclose(f);
@@ -621,7 +623,7 @@ static void bench_tick_locked(HWND game)
               return; }
           if (said == 1) { said = 2; LOG("benchmark: scripted sequence %s", rfom_zoom_hold_blocked() ? "still running, measuring anyway" : "ended"); } }
         if (s_cap_on) cap_stop_report();     /* a hotkey capture still running is saved first */
-        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin();
+        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin(); rfom_waitstat_reset();
         s_bench_dpf_sum = s_bench_upd_sum = 0; s_bench_prof_n = 0;
         rsx_prof_enable(1);
         LOG("benchmark: measuring for %.0f s", s_bench_secs);

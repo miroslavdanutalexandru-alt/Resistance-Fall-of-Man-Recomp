@@ -329,6 +329,8 @@ The scene is drawn at 1920x1080, DLSS (Performance) rebuilds it at 3840x2160, an
 | `RFOM_GRASS_FIX` | `1` | Effects SPU job frees the buffer block it used (fixes the rare level-1 grass hang). `0` = original code. |
 | `RFOM_HIFPS30` | `1` | Master switch for the 30 Hz gameplay fixes above 30 fps (`project/rfom_hifps30.cpp`). `0` = all off. |
 | `RFOM_HIFPS_LEAP` | `1` | Swarmer leap above 30 fps: carries the 30 fps animation leftover into the next clip, so leapers don't start inside the floor. `0` = original value. |
+| `RFOM_WAITSTAT` | `1` | Scripted benchmark summary lists the game's SPU job-list waits (polls 0x5290DC / 0x5296E4 by caller: count, total ms, ms/frame, max ms; `project/rfom_waitstat.cpp`). `0` = off. |
+| `RFOM_LS_FILL` | `1` | CE build: the sound-mixer job's memory allocators clear new blocks with one native fill instead of a lifted 16-byte store loop (same bytes and registers; `tools/r1_ls_fill.py`). `0` = lifted loop. |
 | `RFOM_GORE` | `1` | Full gore (as the US release); `0` = the console setting, `-1` = reduced. |
 | `PS3_MUTE`, `PS3_NO_AUDIO` | off | Mute / disable audio. |
 

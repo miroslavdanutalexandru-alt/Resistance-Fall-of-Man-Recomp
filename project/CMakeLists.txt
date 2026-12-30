@@ -219,6 +219,7 @@ add_executable(${PROJECT_NAME}
     rfom_pctext.cpp   # RFOM_PC_TEXT: console wording -> PC wording
     rfom_reflex.cpp   # RFOM_REFLEX: NVIDIA Reflex via NVAPI (tools/nvapi)
     rfom_hifps30.cpp  # RFOM_HIFPS30: 30 Hz gameplay fixes above 30 fps (swarmer leap)
+    rfom_waitstat.cpp # RFOM_WAITSTAT: job-list wait times in the benchmark summary
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}
