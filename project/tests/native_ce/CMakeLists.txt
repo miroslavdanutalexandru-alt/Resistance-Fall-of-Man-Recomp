@@ -798,12 +798,85 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${rd_h}")
 r1_hook(vk_source "#include \"${ft_h}\"" "#define R1_RD_ENGINE\n#include \"${rd_h}\"\n#include \"${ft_h}\"")
 set(rd_sub "    if (!s_walker_tid) s_walker_tid = GetCurrentThreadId();")
 r1_hook(vk_source "${rd_sub}" "    r1_rd_submit(s_dropped, s_rec_count);   /* D10 */\n${rd_sub}")
+# V11: OLD's RFOM_SHADOW_SCALE (aux_scale): non-16:9 targets (the light-space maps) at their own scale, default
+# min(OLD RSX_RES_SCALE, 2) via play.py's RSX_SHADOW_SCALE; R1_CE_SHADOW_SCALE=0 = one scale (r1_shadow_scale.h).
+option(R1_CE_SHADOW_SCALE "Vulkan light-space targets take OLD's RFOM_SHADOW_SCALE" ON)
+if(R1_CE_SHADOW_SCALE)
+    set(ss_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_shadow_scale.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ss_h}")
+    file(READ "${generated}/rsx_vulkan_engine.c" vk_engine)
+    set(ss_scales "static int eng_scales(u32 w, u32 h) { return s_scale != 1.0f && w >= s_scale_min && h >= s_scale_min; }")
+    r1_hook(vk_engine "${ss_scales}" "${ss_scales}\n#include \"${ss_h}\"")
+    r1_hook(vk_engine "static void eng_read_scale(void)\n{" "static void eng_read_scale_ce(void)\n{")
+    set(ss_types "/* ---- types ---")
+    r1_hook(vk_engine "${ss_types}"
+        "static void eng_read_scale(void) { eng_read_scale_ce(); r1_ss_read(s_scale); }   /* V11 */\n\n${ss_types}")
+    r1_hook(vk_engine "#define ENG_Q_SCALED 0x80000000u"
+        "#define ENG_Q_SCALED 0x80000000u\n#define ENG_Q_AUX 0x40000000u     /* V11: counted at the aux scale */")
+    r1_hook(vk_engine "    if ((qv & ENG_Q_SCALED) && s_scale != 1.0f) c = (u64)((double)c / ((double)s_scale * (double)s_scale) + 0.5);"
+        "    if ((qv & ENG_Q_SCALED) && s_scale != 1.0f) {
+        const double r1q = (qv & ENG_Q_AUX) ? (double)s_r1_aux : (double)s_scale;   /* V11 */
+        c = (u64)((double)c / (r1q * r1q) + 0.5);
+    }")
+    set(ss_owner "static int eng_obj_scaled(u32 handle)\n{\n    const EngObj* o = eng_owner(handle);\n    return o && o->gw && o->gh && (o->w != o->gw || o->h != o->gh);\n}")
+    r1_hook(vk_engine "${ss_owner}" "${ss_owner}
+/* V11: the scale a new target of this guest size is made at (1 = the guest size), and an object's own. */
+static float r1_target_fx(u32 w, u32 h)
+{
+    if (!eng_scales(w, h)) return 1.0f;
+    return r1_ss_fx(w, h, s_scale, s_r1_aux, s_r1_aux_killed, s_width, s_height);
+}
+static float eng_obj_fx(u32 handle)
+{
+    const EngObj* o = eng_owner(handle);
+    if (!o || !o->gw || !o->gh || (o->w == o->gw && o->h == o->gh)) return 1.0f;
+    if (s_r1_aux != s_scale && o->w == r1_sc_dimf(o->gw, s_r1_aux) && o->h == r1_sc_dimf(o->gh, s_r1_aux)) return s_r1_aux;
+    return s_scale;
+}")
+    r1_hook(vk_engine "    const int scaled = eng_scales(w, h);\n    const u32 sw = scaled ? sc_dim(w) : w, sh = scaled ? sc_dim(h) : h;"
+        "    const float r1fx = r1_target_fx(w, h);   /* V11 */\n    const u32 sw = r1_sc_dimf(w, r1fx), sh = r1_sc_dimf(h, r1fx);")
+    r1_hook(vk_engine "    if (!eng_scales(w, h)) return eng_depth_target_create_host(w, h, w, h);\n    return eng_depth_target_create_host(sc_dim(w), sc_dim(h), w, h);"
+        "    const float r1fx = r1_target_fx(w, h);   /* V11 */\n    return eng_depth_target_create_host(r1_sc_dimf(w, r1fx), r1_sc_dimf(h, r1fx), w, h);")
+    r1_hook(vk_engine "    const int scaled = eng_obj_scaled(surface);
+    const u32 w = gw == t->gw ? t->w : (scaled ? sc_dim(gw) : gw);
+    const u32 h = gh == t->gh ? t->h : (scaled ? sc_dim(gh) : gh);"
+        "    const float r1fx = eng_obj_fx(surface);   /* V11 */
+    const u32 w = gw == t->gw ? t->w : r1_sc_dimf(gw, r1fx);
+    const u32 h = gh == t->gh ? t->h : r1_sc_dimf(gh, r1fx);")
+    r1_hook(vk_engine "    if (eng_obj_scaled(depth)) { w = sc_dim(w); h = sc_dim(h); }"
+        "    { const float r1fx = eng_obj_fx(depth); w = r1_sc_dimf(w, r1fx); h = r1_sc_dimf(h, r1fx); }   /* V11 */")
+    r1_hook(vk_engine "    if (eng_obj_scaled(depth)) sc_rect(&x, &y, &w, &h);"
+        "    { const float r1fx = eng_obj_fx(depth); if (r1fx != 1.0f) r1_sc_rectf(&x, &y, &w, &h, r1fx); }   /* V11 */")
+    file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_engine.c" CONTENT "@vk_engine@" @ONLY)
+    r1_hook(vk_source "    const float f = scaled ? s_scale : 1.0f;" "    const float f = scaled ? s_r1_pass_fx : 1.0f;   /* V11 */")
+    r1_hook(vk_source "    if (sw && sh && scaled) sc_rect(&sx, &sy, &sw, &sh);" "    if (sw && sh && scaled) r1_sc_rectf(&sx, &sy, &sw, &sh, f);")
+    set(ss_pass "    const int scaled = eng_obj_scaled(nrt ? r->rt[0] : depth);")
+    r1_hook(vk_source "${ss_pass}" "${ss_pass}
+    const float r1fx = eng_obj_fx(nrt ? r->rt[0] : depth); s_r1_pass_fx = r1fx;   /* V11 */
+    if (r1_ss_check(s_scale, r1fx, r->pipeline && r->pipeline <= s_pipe_count && s_pipe[r->pipeline - 1].ps_plain,
+                    nrt && real_depth ? eng_obj_fx(depth) : r1fx)) g_rsx_display_reload = 1;")
+    r1_hook(vk_source "(scaled ? ENG_Q_SCALED : 0u)"
+        "(scaled ? ENG_Q_SCALED | (r1fx == s_r1_aux && s_r1_aux != s_scale ? ENG_Q_AUX : 0u) : 0u)")
+    r1_hook(vk_source "        const int now = eng_scales(o->gw, o->gh);"
+        "        const float r1fx = r1_target_fx(o->gw, o->gh);   /* V11 */\n        const int now = r1fx != 1.0f;")
+    r1_hook(vk_source "        const u32 nw = now ? sc_dim(o->gw) : o->gw, nh = now ? sc_dim(o->gh) : o->gh;"
+        "        const u32 nw = r1_sc_dimf(o->gw, r1fx), nh = r1_sc_dimf(o->gh, r1fx);")
+    r1_hook(vk_source "    if (s_scale != os) eng_rescale();" "    if (s_scale != os || r1_ss_take_rescale()) eng_rescale();   /* V11 */")
+endif()
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_rec_drops test_r1_rec_drops.c)
 target_compile_definitions(test_r1_rec_drops PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_rec_drops COMMAND test_r1_rec_drops "${generated}/rsx_vulkan_encode.inc")
 add_test(NAME r1_rec_drops_off COMMAND test_r1_rec_drops "${generated}/rsx_vulkan_encode.inc" off)
 set_tests_properties(r1_rec_drops_off PROPERTIES ENVIRONMENT RSX_REC_DROPS=0)
+add_executable(test_r1_shadow_scale test_r1_shadow_scale.c)
+target_compile_definitions(test_r1_shadow_scale PRIVATE _CRT_SECURE_NO_WARNINGS)
+if(R1_CE_SHADOW_SCALE)
+    add_test(NAME r1_shadow_scale COMMAND test_r1_shadow_scale
+        "${generated}/rsx_vulkan_engine.c" "${generated}/rsx_vulkan_encode.inc")
+endif()
+add_test(NAME r1_shadow_scale_off COMMAND test_r1_shadow_scale - - off)
+set_tests_properties(r1_shadow_scale_off PROPERTIES ENVIRONMENT R1_CE_SHADOW_SCALE=0)
 add_executable(test_r1_shot test_r1_shot.c)
 target_include_directories(test_r1_shot PRIVATE "${vk}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(test_r1_shot PRIVATE _CRT_SECURE_NO_WARNINGS)

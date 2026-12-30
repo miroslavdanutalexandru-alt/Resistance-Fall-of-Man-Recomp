@@ -257,6 +257,15 @@ class PlayTests(unittest.TestCase):
                 self.assertNotIn("RSX_UPSCALE", env)
         with patch.dict(os.environ, dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2", RFOM_SHADOW_SCALE="8")):
             self.assertEqual(play.environment()["RSX_SHADOW_SCALE"], "3")
+        # V11: no RFOM_SHADOW_SCALE = OLD's min(RSX_RES_SCALE, 2) from the pre-fit scale
+        for given, want in ((dict(RSX_RES_SCALE="3", RSX_UPSCALE="0.5", RSX_FSR="2"), ("2", "1.5")),
+                            (dict(RSX_RES_SCALE="1.5"), ("1.5", "1.5")),
+                            (dict(RSX_RES_SCALE="3", RFOM_SHADOW_SCALE="0.5"), ("1", "3"))):
+            with self.subTest(given=given), patch.dict(os.environ, given):
+                if "RFOM_SHADOW_SCALE" not in given:
+                    os.environ.pop("RFOM_SHADOW_SCALE", None)
+                env = play.environment()
+                self.assertEqual((env["RSX_SHADOW_SCALE"], env["RSX_SCALE"]), want)
 
     def test_audio_buffer_follows_old_name(self):
         cases = [("80", "80"), ("150", "150"), (" 200ms", "200"), ("5", "20"), ("900", "500"), ("abc", "20")]

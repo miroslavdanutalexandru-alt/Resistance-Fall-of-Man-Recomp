@@ -296,13 +296,14 @@ def environment(soft_shadows=False, window=None, *, stage=None, menu=False, sett
         number = _c_number(res)
         number = number if number is not None and number >= 1.0 else 1.0
         env["RSX_SCALE"] = f"{min(4.0, number):g}"
+    # V11: OLD aux_scale (rsx_d3d12_backend.c): RFOM_SHADOW_SCALE (atof) or min(RSX_RES_SCALE, 2), not >= 1 -> 1,
+    # at most the OLD scale; taken before the upscale fit (OLD draws the light-space maps at it whatever the share).
     scale = src.get("RFOM_SHADOW_SCALE")
-    if scale:
-        try:
-            value = min(float(env["RSX_SCALE"]), max(1.0, float(scale)))
-        except ValueError:
-            value = 1.0
-        env["RSX_SHADOW_SCALE"] = f"{value:g}"
+    if scale or res is not None:
+        old = float(env["RSX_SCALE"])
+        value = (_c_number(scale) or 0.0) if scale else min(old, 2.0)
+        value = value if value >= 1.0 else 1.0
+        env["RSX_SHADOW_SCALE"] = f"{min(value, old):g}"
     # OLD RSX_UPSCALE (rsx_fsr.inc up_cfg: atof, not in (0, 1] -> 1, min 0.33; only with an upscaler) draws the scene
     # at RSX_RES_SCALE x share and upscales it. CE's R1 upscaler is native-only, so the share is folded into
     # RSX_SCALE: same scene resolution and GPU cost as OLD, instead of the full output size (4x the pixels at

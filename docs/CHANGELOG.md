@@ -6,6 +6,13 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- Sharper shadows in the CE build (Vulkan): shadow maps are drawn at their own
+  scale again, as in the old renderer (`RFOM_SHADOW_SCALE`, default the Render
+  Scale up to 2x). Before, they followed the scene scale, which upscaling lowers
+  (Render Scale 3 with Upscale 0.5 drew them at 1.5x instead of 2x). If a frame
+  can't use two scales, the game logs `[SHADOWSCALE] off` and goes back to one.
+  `R1_CE_SHADOW_SCALE=0` (or CMake `-DR1_CE_SHADOW_SCALE=OFF`) restores one scale.
+
 - Faster SPU job pickup: when the game kicks a job list, an SPU lane that is
   napping while it polls that list now wakes at once instead of waiting for its
   nap timer to run out. York chains 7+ kick-and-wait steps per frame (draw sort,
