@@ -639,6 +639,22 @@ target_compile_definitions(test_r1_pc_grade PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_pc_grade COMMAND test_r1_pc_grade 1 "${generated}/rsx_vulkan_encode.inc")
 add_test(NAME r1_pc_grade_off COMMAND test_r1_pc_grade 0 "${generated}/rsx_vulkan_encode.inc")
 set_tests_properties(r1_pc_grade_off PROPERTIES ENVIRONMENT "RFOM_GAMMA_PASS=0;RFOM_CVD_PASS=0;RFOM_SHARPEN_PASS=0")
+# V17: OLD RSX_TEX_MIPS (default 1): CE uploads the guest mip chain on every texture; RSX_TEX_MIPS=0
+# uploads and hashes level 0 only on 2D textures, as OLD (r1_tex_mips.h).
+set(tm_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_tex_mips.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${tm_h}")
+file(READ "${generated}/rsx_draw_engine.c" engine)
+set(tm_slot "static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,")
+r1_hook(engine "${tm_slot}" "#include \"${tm_h}\"\n${tm_slot}")
+set(tm_span "    const u32 gfmt = fmt & ~ENG_TEX_SIGNED;   /* fmt itself is the key and the upload's */")
+r1_hook(engine "${tm_span}" "    levels = r1_tex_levels(levels, cube, depth);   /* V17: RSX_TEX_MIPS=0 = level 0 only (2D) */\n${tm_span}")
+file(CONFIGURE OUTPUT "${generated}/rsx_draw_engine.c" CONTENT "@engine@" @ONLY)
+add_executable(test_r1_tex_mips test_r1_tex_mips.c "${video}/rsx_texture_layout.c")
+target_include_directories(test_r1_tex_mips PRIVATE "${video}" "${R1_CE_ROOT}/include")
+target_compile_definitions(test_r1_tex_mips PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_tex_mips COMMAND test_r1_tex_mips 1 "${generated}/rsx_draw_engine.c")
+add_test(NAME r1_tex_mips_off COMMAND test_r1_tex_mips 0 "${generated}/rsx_draw_engine.c")
+set_tests_properties(r1_tex_mips_off PROPERTIES ENVIRONMENT RSX_TEX_MIPS=0)
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
