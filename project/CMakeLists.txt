@@ -220,6 +220,8 @@ add_executable(${PROJECT_NAME}
     rfom_reflex.cpp   # RFOM_REFLEX: NVIDIA Reflex via NVAPI (tools/nvapi)
     rfom_hifps30.cpp  # RFOM_HIFPS30: 30 Hz gameplay fixes above 30 fps (swarmer leap)
     rfom_waitstat.cpp # RFOM_WAITSTAT: job-list wait times in the benchmark summary
+    rfom_profile.cpp  # RFOM_PROFILE=1: all-thread sampler + thread states over the benchmark (off by default)
+    rfom_native_draw.cpp  # RFOM_DRAWCENSUS / RFOM_NATIVE_SHADOW: draw-bucket census + tie FIFO shadow (off by default)
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}

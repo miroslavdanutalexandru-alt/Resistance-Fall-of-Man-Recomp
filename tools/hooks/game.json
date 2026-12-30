@@ -1454,6 +1454,32 @@
 "        rfom_rsxwait(0xD7570u, (uint32_t)vm_read64_fast(R_1 + 0x90), !(((R_cr >> 1) & 1) || ((R_cr >> 7) & 1)));   /* RFOM_WAITSTAT */"
 ]
 }
+],
+"func_0006FEB0": [
+{
+"at": 72,
+"ctx": "        ctx->gpr[2] = R_2 = vm_read32(R_9 + 0x4);",
+"rm": [
+"        ctx->lr = R_lr = 0x0006FF5C; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx); _RCX_RL;"
+],
+"add": [
+"        { const uint32_t _r1ns = r1_native_span_begin((uint32_t)((R_27 - vm_read32(R_30 + -0x7FEC)) >> 4), vm_read32(R_9 + 0x0), (uint32_t)R_3, (uint32_t)R_4, vm_read32(vm_read32(R_25 + 0x0) + 0x8));   /* R1 native draw census/shadow */",
+"        ctx->lr = R_lr = 0x0006FF5C; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx); _RCX_RL;",
+"        r1_native_span_end(_r1ns, vm_read32(vm_read32(R_25 + 0x0) + 0x8)); }"
+]
+},
+{
+"at": 132,
+"ctx": "        ctx->gpr[4] = R_4 = ppc_rldicl(R_4, 0, 32);",
+"rm": [
+"        ctx->lr = R_lr = 0x00070038; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx); _RCX_RL;"
+],
+"add": [
+"        { const uint32_t _r1ns = r1_native_span_begin((uint32_t)((R_27 - vm_read32(R_30 + -0x7FEC)) >> 4), vm_read32(R_8 + 0x0), (uint32_t)R_3, (uint32_t)R_4, vm_read32(vm_read32(R_25 + 0x0) + 0x8));   /* R1 native draw census/shadow */",
+"        ctx->lr = R_lr = 0x00070038; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx); _RCX_RL;",
+"        r1_native_span_end(_r1ns, vm_read32(vm_read32(R_25 + 0x0) + 0x8)); }"
+]
+}
 ]
 },
 "preamble": [
@@ -1523,7 +1549,9 @@
 "extern \"C\" void rfom_hf_leap_rec(uint64_t obj);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */",
 "extern \"C\" void rfom_waitstat(int kind, uint32_t list, uint32_t lr, int done);",
 "extern \"C\" void rfom_rsxwait(uint32_t site, uint32_t lr, int done);",
-"extern \"C\" int rfom_report_nowait(uint32_t value);   /* RFOM_REPORT_NOWAIT (project/rfom_waitstat.cpp) */"
+"extern \"C\" int rfom_report_nowait(uint32_t value);   /* RFOM_REPORT_NOWAIT (project/rfom_waitstat.cpp) */",
+"extern \"C\" uint32_t r1_native_span_begin(uint32_t bucket, uint32_t callback, uint32_t records, uint32_t count, uint32_t gcm_current);   /* RFOM_DRAWCENSUS / RFOM_NATIVE_SHADOW (project/rfom_native_draw.cpp) */",
+"extern \"C\" void r1_native_span_end(uint32_t token, uint32_t gcm_current);"
 ],
 "header": [
 {

@@ -50,6 +50,10 @@
 #include "ps3emu/port_pc_extras2.h"  /* benchmark stats, crosshair colour / size */
 #include "port_ini_migrate.h"         /* settings.ini key renames */
 #include "rfom_waitstat.h"            /* job-list wait table in the benchmark summary */
+#include "rfom_profile.h"             /* RFOM_PROFILE: in-process all-thread profiler over the measurement */
+extern "C" void rfom_native_reset(void);   /* RFOM_DRAWCENSUS / RFOM_NATIVE_SHADOW (rfom_native_draw.cpp) */
+extern "C" void rfom_native_dump(FILE* f, unsigned frames, const char* dir);
+extern "C" void r1_native_frame_end(uint32_t frame);
 #pragma comment(lib, "xinput.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
@@ -542,6 +546,7 @@ static std::string bench_report(const float* ft, unsigned n, double secs, int ki
             fprintf(f, "us/draw          %.3f\n", us_draw);
         }
         if (kind == 1) rfom_waitstat_dump(f, st.frames);
+        if (kind == 1) rfom_native_dump(f, st.frames, s_bench_dir.c_str());
         fprintf(f, "frame cap        %s\n", getenv(PCX_PREFIX "_FPS") ? getenv(PCX_PREFIX "_FPS") : "default");
         fprintf(f, "frame times      %s\n", csv.c_str());
         fclose(f);
@@ -623,7 +628,8 @@ static void bench_tick_locked(HWND game)
               return; }
           if (said == 1) { said = 2; LOG("benchmark: scripted sequence %s", rfom_zoom_hold_blocked() ? "still running, measuring anyway" : "ended"); } }
         if (s_cap_on) cap_stop_report();     /* a hotkey capture still running is saved first */
-        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin(); rfom_waitstat_reset();
+        s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin(); rfom_waitstat_reset(); rfom_native_reset();
+        rfom_profile_begin(s_bench_dir.empty() ? "logs\\bench" : s_bench_dir.c_str());
         s_bench_dpf_sum = s_bench_upd_sum = 0; s_bench_prof_n = 0;
         rsx_prof_enable(1);
         LOG("benchmark: measuring for %.0f s", s_bench_secs);
@@ -634,6 +640,7 @@ static void bench_tick_locked(HWND game)
                        if (n - s_bench_m0 > 1.0 && rsx_prof_sample(&fps, &dpf, &upd)) { s_bench_dpf_sum += dpf; s_bench_upd_sum += upd; s_bench_prof_n++; } } }
     if (now_s() - s_bench_m0 >= s_bench_secs) {
         s_bench_m1 = now_s();
+        rfom_profile_end();
         cap_stop_report();
         if (!rfpf_overlay_get()) rsx_prof_enable(0);
         /* published only after the report is on disk: the CE York shim exits as soon as it sees 2 */
@@ -667,6 +674,8 @@ extern "C" void rfx_frame_tick(void)
         const LONG i = s_cap_n;
         if ((unsigned)i < BENCH_CAP_MAX) { s_cap_buf[i] = (float)((t - s_last_frame) * 1000.0); InterlockedExchange(&s_cap_n, i + 1); }
     }
+    rfom_profile_frame();
+    r1_native_frame_end(0);
     s_last_frame = t;
 }
 

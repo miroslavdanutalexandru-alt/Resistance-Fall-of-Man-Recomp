@@ -40,6 +40,12 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 - CE build: the game no longer waits for the FIFO walker to reach its occlusion
   reports (0x91CA0) when the report's value is already final (the CE walker always
   writes 0xFFFF there). `RFOM_REPORT_NOWAIT=0` = always wait.
+- Diagnostics (off by default): `RFOM_PROFILE=1` samples every game thread about 1000 times a
+  second during a scripted benchmark and records thread states, so each millisecond of a frame
+  can be traced to a thread and a function (files in the run folder; summarise with
+  `project/tests/native_ce/r1_profile_sum.py`). `RFOM_DRAWCENSUS=1` lists every draw bucket
+  (calls, CPU time, FIFO bytes, draws per frame). `RFOM_NATIVE_SHADOW=1` checks a native rebuild
+  of the tie draw pass word by word against the game's own commands, without drawing anything.
 - CE build: the sound-mixer job clears its newly allocated memory blocks natively
   instead of one 16-byte store at a time (same result, checked loop by loop).
   `RFOM_LS_FILL=0` = the original loop.
