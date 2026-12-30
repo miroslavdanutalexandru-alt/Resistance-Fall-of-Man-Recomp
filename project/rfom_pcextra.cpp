@@ -773,7 +773,7 @@ static void opts_init(void)
     }
     /* values match launcher_extra.inc exactly ("" = default: no settings.bat line), or the launcher drops them */
     const std::vector<XChoice> onoff = { {L"On", ""}, {L"Off", "0"} };
-#ifndef R1_NATIVE_CE_HOST
+#if !defined(R1_NATIVE_CE_HOST) || defined(R1_CE_USER_PLAY)
     opt_add(L"Colour-blind filter", L"Daltonization filter on the final image.", "colorblind", ENVN("COLORBLIND"), 0,
             { {L"Off", ""}, {L"Protanopia (red)", "1"}, {L"Deuteranopia (green)", "2"}, {L"Tritanopia (blue)", "3"} }, "", live_cvd);
 #endif

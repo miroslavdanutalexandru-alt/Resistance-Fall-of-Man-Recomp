@@ -539,39 +539,60 @@ add_test(NAME r1_movie_vsync_off COMMAND test_r1_movie_vsync 0 "${generated}/rsx
 set_tests_properties(r1_movie_vsync_off PROPERTIES ENVIRONMENT RFOM_MOVIE_VSYNC=0)
 # V7: OLD PS3_DISPLAY_GAMMA / F9 Brightness (pc_set_gamma): out = in^g in an SDR present pass after
 # FXAA and the area pass (r1_pc_grade.h); RFOM_GAMMA_PASS=0 turns the pass off.
+# V8: OLD colour-blind filter (g_pc_cvd_mode, F9 Colour-blind filter) in the same pass, one pipeline
+# per mode; in HDR before the HDR pass (OLD: on the SDR source). RFOM_CVD_PASS=0 turns it off.
 set(grade_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_pc_grade.h")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${grade_h}")
 file(READ "${generated}/rsx_vulkan_encode.inc" vk_source)
 r1_hook(vk_source "#include \"${mv_h}\"" "#include \"${grade_h}\"
-static VkPipeline s_r1_grade_pso;
-static u32 s_r1_grade_obj;
+static VkPipeline s_r1_grade_pso[4];
+static u32 s_r1_grade_obj, s_r1_cvd_obj;
 #include \"${mv_h}\"")
 set(grade_init "    /* RSX_HDR's present pass (kPresentHdrHLSL)")
-r1_hook(vk_source "${grade_init}" "    r1_gamma_init();
-    if (r1_gamma_pass_on())
-        s_r1_grade_pso = eng_helper_pso(eng_module(kR1GradeHLSL, RSX_SPV_STAGE_FRAGMENT, \"present r1 grade\"), VK_FORMAT_R8G8B8A8_UNORM);
-${grade_init}")
+set(r1_rep [=[    r1_gamma_init();
+    for (int r1_m = 0; r1_m < 4; r1_m++) {
+        char r1_t[sizeof kR1GradeHLSL + 32];
+        if ((r1_m ? r1_cvd_pass_on() : r1_gamma_pass_on()) && r1_grade_hlsl(r1_m, r1_t, sizeof r1_t))
+            s_r1_grade_pso[r1_m] = eng_helper_pso(eng_module(r1_t, RSX_SPV_STAGE_FRAGMENT, "present r1 grade"), VK_FORMAT_R8G8B8A8_UNORM);
+    }
+]=])
+string(APPEND r1_rep "${grade_init}")
+r1_hook(vk_source "${grade_init}" "${r1_rep}")
+set(grade_hdr "                if (s_hdr_on && s_present_hdr_pso && vw <= 16384 && vh <= 16384) {")
+set(r1_rep [=[                /* V7/V8: PS3_DISPLAY_GAMMA and the colour-blind filter (r1_pc_grade.h) */
+                float r1_g; int r1_cv;
+                const int r1_plan = r1_grade_plan(s_hdr_on && s_present_hdr_pso, &r1_g, &r1_cv);
+                if (r1_plan == 1 && s_r1_grade_pso[r1_cv]) {   /* HDR: on the SDR source, no constants */
+                    const u32 r1_co = eng_present_target(&s_r1_cvd_obj, src->w, src->h);
+                    if (r1_co) { eng_present_pass(s_r1_grade_pso[r1_cv], shown, r1_co); shown = r1_co; }
+                }
+]=])
+string(APPEND r1_rep "${grade_hdr}")
+r1_hook(vk_source "${grade_hdr}" "${r1_rep}")
 set(grade_pass "                if (shown != present_surface) src = eng_obj(shown);")
-r1_hook(vk_source "${grade_pass}" "                {   /* V7: PS3_DISPLAY_GAMMA (r1_pc_grade.h), SDR only, at the size shown */
-                    const float r1_g = r1_gamma_for_present(s_hdr_on && s_present_hdr_pso);
+set(r1_rep [=[                {   /* SDR: at the size shown, after FXAA and the area pass */
                     const EngObj* r1_gs = shown == present_surface ? src : eng_obj(shown);
-                    if (r1_g > 0.0f && s_r1_grade_pso && r1_gs) {
+                    if (r1_plan == 2 && s_r1_grade_pso[r1_cv] && r1_gs) {
                         const u32 r1_go = eng_present_target(&s_r1_grade_obj, r1_gs->w, r1_gs->h);
                         const float r1_k[8] = { r1_g, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-                        if (r1_go) { eng_helper_constants(r1_k, 8); eng_present_pass(s_r1_grade_pso, shown, r1_go); shown = r1_go; }
+                        if (r1_go) { eng_helper_constants(r1_k, 8); eng_present_pass(s_r1_grade_pso[r1_cv], shown, r1_go); shown = r1_go; }
                     }
                 }
-${grade_pass}")
+]=])
+string(APPEND r1_rep "${grade_pass}")
+r1_hook(vk_source "${grade_pass}" "${r1_rep}")
 set(grade_free "        if (s_area_pso) vkDestroyPipeline(s_dev, s_area_pso, NULL);")
 r1_hook(vk_source "${grade_free}" "${grade_free}
-        if (s_r1_grade_pso) vkDestroyPipeline(s_dev, s_r1_grade_pso, NULL);
-        s_r1_grade_pso = VK_NULL_HANDLE;")
+        for (int r1_m = 0; r1_m < 4; r1_m++) {
+            if (s_r1_grade_pso[r1_m]) vkDestroyPipeline(s_dev, s_r1_grade_pso[r1_m], NULL);
+            s_r1_grade_pso[r1_m] = VK_NULL_HANDLE;
+        }")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_pc_grade test_r1_pc_grade.c)
 target_compile_definitions(test_r1_pc_grade PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_pc_grade COMMAND test_r1_pc_grade 1 "${generated}/rsx_vulkan_encode.inc")
 add_test(NAME r1_pc_grade_off COMMAND test_r1_pc_grade 0 "${generated}/rsx_vulkan_encode.inc")
-set_tests_properties(r1_pc_grade_off PROPERTIES ENVIRONMENT RFOM_GAMMA_PASS=0)
+set_tests_properties(r1_pc_grade_off PROPERTIES ENVIRONMENT "RFOM_GAMMA_PASS=0;RFOM_CVD_PASS=0")
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
