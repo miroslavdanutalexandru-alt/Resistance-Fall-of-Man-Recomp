@@ -537,6 +537,41 @@ target_compile_definitions(test_r1_movie_vsync PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_movie_vsync COMMAND test_r1_movie_vsync 1 "${generated}/rsx_vulkan_encode.inc")
 add_test(NAME r1_movie_vsync_off COMMAND test_r1_movie_vsync 0 "${generated}/rsx_vulkan_encode.inc")
 set_tests_properties(r1_movie_vsync_off PROPERTIES ENVIRONMENT RFOM_MOVIE_VSYNC=0)
+# V7: OLD PS3_DISPLAY_GAMMA / F9 Brightness (pc_set_gamma): out = in^g in an SDR present pass after
+# FXAA and the area pass (r1_pc_grade.h); RFOM_GAMMA_PASS=0 turns the pass off.
+set(grade_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_pc_grade.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${grade_h}")
+file(READ "${generated}/rsx_vulkan_encode.inc" vk_source)
+r1_hook(vk_source "#include \"${mv_h}\"" "#include \"${grade_h}\"
+static VkPipeline s_r1_grade_pso;
+static u32 s_r1_grade_obj;
+#include \"${mv_h}\"")
+set(grade_init "    /* RSX_HDR's present pass (kPresentHdrHLSL)")
+r1_hook(vk_source "${grade_init}" "    r1_gamma_init();
+    if (r1_gamma_pass_on())
+        s_r1_grade_pso = eng_helper_pso(eng_module(kR1GradeHLSL, RSX_SPV_STAGE_FRAGMENT, \"present r1 grade\"), VK_FORMAT_R8G8B8A8_UNORM);
+${grade_init}")
+set(grade_pass "                if (shown != present_surface) src = eng_obj(shown);")
+r1_hook(vk_source "${grade_pass}" "                {   /* V7: PS3_DISPLAY_GAMMA (r1_pc_grade.h), SDR only, at the size shown */
+                    const float r1_g = r1_gamma_for_present(s_hdr_on && s_present_hdr_pso);
+                    const EngObj* r1_gs = shown == present_surface ? src : eng_obj(shown);
+                    if (r1_g > 0.0f && s_r1_grade_pso && r1_gs) {
+                        const u32 r1_go = eng_present_target(&s_r1_grade_obj, r1_gs->w, r1_gs->h);
+                        const float r1_k[8] = { r1_g, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+                        if (r1_go) { eng_helper_constants(r1_k, 8); eng_present_pass(s_r1_grade_pso, shown, r1_go); shown = r1_go; }
+                    }
+                }
+${grade_pass}")
+set(grade_free "        if (s_area_pso) vkDestroyPipeline(s_dev, s_area_pso, NULL);")
+r1_hook(vk_source "${grade_free}" "${grade_free}
+        if (s_r1_grade_pso) vkDestroyPipeline(s_dev, s_r1_grade_pso, NULL);
+        s_r1_grade_pso = VK_NULL_HANDLE;")
+file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
+add_executable(test_r1_pc_grade test_r1_pc_grade.c)
+target_compile_definitions(test_r1_pc_grade PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_pc_grade COMMAND test_r1_pc_grade 1 "${generated}/rsx_vulkan_encode.inc")
+add_test(NAME r1_pc_grade_off COMMAND test_r1_pc_grade 0 "${generated}/rsx_vulkan_encode.inc")
+set_tests_properties(r1_pc_grade_off PROPERTIES ENVIRONMENT RFOM_GAMMA_PASS=0)
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"

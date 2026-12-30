@@ -793,7 +793,7 @@ static void opts_init(void)
             "sixaxis", "PAD_SIXAXIS", 0, { {L"Off", ""}, {L"On", "1"} }, "", live_sixaxis);
     opt_add(L"DualSense adaptive triggers", L"Remaster: R2 resistance wall, L2 light resistance during play (DualSense, SDL3 controller support).",
             "adtrig", "PAD_ADAPTIVE_TRIGGERS", 0, { {L"Off", ""}, {L"On", "1"} }, "", live_adtrig);
-#ifndef R1_NATIVE_CE_HOST
+#if !defined(R1_NATIVE_CE_HOST) || defined(R1_CE_USER_PLAY)
     opt_add(L"Brightness", L"Picture gamma: lower is brighter, higher darker (SDR; in HDR use HDR paper white).",
             "gamma", "PS3_DISPLAY_GAMMA", 0,
             { {L"1.0 (as the game)", ""}, {L"0.8 (brighter)", "0.8"}, {L"0.9 (brighter)", "0.9"}, {L"1.1 (darker)", "1.1"},
