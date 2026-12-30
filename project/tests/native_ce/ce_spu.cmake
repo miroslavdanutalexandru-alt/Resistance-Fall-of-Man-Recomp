@@ -211,7 +211,30 @@ unsigned long spurs_lane_host_tid(unsigned lane)
     file(READ "${event_src}" events)
     r1_hook(events "ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */" "")
     file(CONFIGURE OUTPUT "${out}/sys_event.c" CONTENT "@events@" @ONLY)
-    set(${output} "${src};${out}/spu_raw.c;${out}/cellSpurs.c;${out}/sys_event.c;${tracked}" PARENT_SCOPE)
+    r1_ce_interp(interp)
+    set(${output} "${src};${out}/spu_raw.c;${out}/cellSpurs.c;${out}/sys_event.c;${interp};${tracked}" PARENT_SCOPE)
+endfunction()
+
+# S5: R1_SPU_INTERP_CENSUS=1 (ce_spu_census.h) on CE's interpreter entry and step, beside SPU_INTERP_STATS.
+function(r1_ce_interp output)
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/source_hook.cmake")
+    set(spu "${R1_CE_ROOT}/runtime/spu")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${spu}/spu_interp.c"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ce_spu_census.h")
+    file(READ "${spu}/spu_interp.c" interp)
+    r1_hook(interp "#include \"../platform/mingw_timespec_get.h\"" "#include \"${spu}/../platform/mingw_timespec_get.h\"")
+    r1_hook(interp "#include \"spu_interp_tables.inc\""
+        "#include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ce_spu_census.h\"\n#include \"${spu}/spu_interp_tables.inc\"")
+    r1_hook(interp "    if (interp_stats_on()) {" "    if (interp_stats_on() | r1_census_on()) {")
+    r1_hook(interp "        interp_stats_bump(s_ie_img, s_ie_pc, s_ie_cnt, owner, key);"
+        "        if (s_is > 0) interp_stats_bump(s_ie_img, s_ie_pc, s_ie_cnt, owner, key);
+        if (s_r1_census_on > 0) r1_census_enter(owner, key);")
+    r1_hook(interp "        if (interp_stats_on()) interp_stats_step(ctx);"
+        "        if (interp_stats_on()) interp_stats_step(ctx);
+        if (s_r1_census_on > 0) r1_census_step();")
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/ce_spu/spu_interp.c")
+    file(CONFIGURE OUTPUT "${out}" CONTENT "@interp@" @ONLY)
+    set(${output} "${out}" PARENT_SCOPE)
 endfunction()
 
 function(r1_hook_spu_stop)

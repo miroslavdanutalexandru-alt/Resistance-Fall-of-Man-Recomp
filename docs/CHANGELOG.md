@@ -56,6 +56,11 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   `R1_CE_FSR_UPSCALE=0` = no upscaling (the scene resolution becomes the output);
   `R1_CE_UPSCALE_FIT=0` keeps the full output resolution.
 
+- CE build diagnostic (off by default): `R1_SPU_INTERP_CENSUS=1` lists at exit
+  every place where SPU code fell back to the slow interpreter (job image, local
+  store address, calls and interpreted instructions), so missing lifted entry
+  points can be added.
+
 - CE build: RSX records dropped past the per-frame limit are now reported in
   run.log (rate-limited, plus a total at exit). `RSX_REC_DROPS=0` silences it.
 
