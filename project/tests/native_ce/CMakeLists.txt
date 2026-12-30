@@ -660,12 +660,39 @@ set(mpace_at "        rsx_present_pace();")
 r1_hook(vk_source "${mpace_at}" "        r1_movie_pace_frame(&s_r1_mpace, !s_vsync && !s_r1_movie_fifo && s_r1_imm_ok && !s_r1_mvs.notear && !rsx_present_pace_on() && r1_movie_on_screen(),
                             s_r1_mvs.per_us);   /* C5(c) */
 ${mpace_at}")
+# D1: OLD F3 overlay RSX line: rsx_prof_enable / rsx_prof_sample from the Vulkan engine (r1_rsx_prof.h),
+# 0.5 s windows of frames/s, draws/frame and encode CPU us/draw; counts only while F3 or the benchmark asks.
+set(rprof_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_rsx_prof.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${rprof_h}")
+r1_hook(vk_source "${mv_sub}" "#include \"${rprof_h}\"
+static r1_rsx_prof s_r1_prof;
+void rsx_prof_enable(int on) { r1_rsx_prof_set(&s_r1_prof, on); }
+int rsx_prof_sample(double* fps, double* draws_per_frame, double* us_per_draw)
+{
+    return r1_rsx_prof_get(&s_r1_prof, fps, draws_per_frame, us_per_draw);
+}
+${mv_sub}")
+set(rprof_enc "    eng_encode_records();")
+r1_hook(vk_source "${rprof_enc}" "    const double r1_prof_t = s_r1_prof.on ? r1_rsx_prof_now_us() : 0.0;   /* D1 */
+${rprof_enc}
+    if (s_r1_prof.on) {
+        u32 r1_nd = 0;
+        for (u32 r1_i = 0; r1_i < s_rec_count; r1_i++) r1_nd += s_rec[r1_i].kind == ENG_REC_DRAW;
+        r1_rsx_prof_encoded(&s_r1_prof, r1_nd, r1_rsx_prof_now_us() - r1_prof_t);
+    }")
+set(rprof_pres "        const VkResult pr = vkQueuePresentKHR(s_queue, &pi);")
+r1_hook(vk_source "${rprof_pres}" "        if (s_r1_prof.on) r1_rsx_prof_frame(&s_r1_prof, r1_rsx_prof_now_us());   /* D1 */
+${rprof_pres}")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_movie_pace test_r1_movie_pace.c)
 target_compile_definitions(test_r1_movie_pace PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_movie_pace COMMAND test_r1_movie_pace 1 "${generated}/rsx_vulkan_encode.inc")
 add_test(NAME r1_movie_pace_off COMMAND test_r1_movie_pace 0 "${generated}/rsx_vulkan_encode.inc")
 set_tests_properties(r1_movie_pace_off PROPERTIES ENVIRONMENT RFOM_MOVIE_PACE=0)
+add_executable(test_r1_rsx_prof test_r1_rsx_prof.c)
+target_compile_definitions(test_r1_rsx_prof PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_rsx_prof COMMAND test_r1_rsx_prof "${generated}/rsx_vulkan_encode.inc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../rfom_pcfeat.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../../rfom_pcextra.cpp")
 add_executable(test_r1_movie_vsync test_r1_movie_vsync.c)
 target_compile_definitions(test_r1_movie_vsync PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_movie_vsync COMMAND test_r1_movie_vsync 1 "${generated}/rsx_vulkan_encode.inc")

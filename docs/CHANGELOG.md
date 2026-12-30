@@ -6,6 +6,12 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- The F3 overlay in the CE build (Vulkan) shows the RSX line again (frames/s,
+  draws per frame and CPU time per draw), and the built-in benchmark report fills
+  in draws/frame and us/draw. It only measures while F3 or the benchmark is on.
+  In CE, "us/draw" times the Vulkan encode of the draws, not the old renderer's
+  record + replay, so the numbers are not directly comparable. The Reflex line
+  stays off in CE until Reflex is ported.
 - Smoother movies on VRR screens in the CE build (Vulkan): with v-sync off on a
   refresh rate such as 144 or 165 Hz, a movie frame that arrives early now waits
   for its slot (at most 40% of a frame), as in the old renderer, so the uneven

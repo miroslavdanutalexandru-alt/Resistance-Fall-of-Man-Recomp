@@ -614,24 +614,18 @@ static void bench_tick(HWND game)
         if (s_cap_on) cap_stop_report();     /* a hotkey capture still running is saved first */
         s_bench_state = 1; s_bench_m0 = now_s(); cap_start(1); bench_run_begin();
         s_bench_dpf_sum = s_bench_upd_sum = 0; s_bench_prof_n = 0;
-#ifndef R1_NATIVE_CE_HOST
         rsx_prof_enable(1);
-#endif
         LOG("benchmark: measuring for %.0f s", s_bench_secs);
         return;
     }
-#ifndef R1_NATIVE_CE_HOST
     { static double next = 0; const double n = now_s();   /* the profiler publishes a 0.5 s window */
       if (n >= next) { next = n + 0.5; double fps = 0, dpf = 0, upd = 0;
                        if (n - s_bench_m0 > 1.0 && rsx_prof_sample(&fps, &dpf, &upd)) { s_bench_dpf_sum += dpf; s_bench_upd_sum += upd; s_bench_prof_n++; } } }
-#endif
     if (now_s() - s_bench_m0 >= s_bench_secs) {
         s_bench_state = s_bench_dir.empty() || s_bench_shots.empty() ? 2 : 3;
         s_bench_m1 = now_s();
         cap_stop_report();
-#ifndef R1_NATIVE_CE_HOST
         if (!rfpf_overlay_get()) rsx_prof_enable(0);
-#endif
         if (s_bench_state == 2 && envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
     }
 }

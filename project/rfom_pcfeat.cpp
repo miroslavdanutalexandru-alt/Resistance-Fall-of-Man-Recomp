@@ -382,13 +382,13 @@ void update_overlay_text(bool fresh)
         swprintf(b, 160, L"Game  %5.1f fps   %5.2f ms (max %5.2f)", avg > 0 ? 1000.0 / avg : 0.0, avg, mx);
     } else swprintf(b, 160, L"Game  --");
     t += b;
-#ifndef R1_NATIVE_CE_HOST
     double fr = 0, dpf = 0, upd = 0;
     (void)dt;
-    if (rsx_prof_sample(&fr, &dpf, &upd)) {
+    if (rsx_prof_sample(&fr, &dpf, &upd)) {   // CE: the Vulkan engine's window (r1_rsx_prof.h, D1)
         swprintf(b, 160, L"\nRSX   %5.1f fps   %4.0f draws/frame   %5.2f us/draw", fr, dpf, upd);
         t += b;
     }
+#ifndef R1_NATIVE_CE_HOST
     {   // NVIDIA Reflex (rfom_reflex.cpp): PC latency from the driver's latency reports
         double lt = 0, lr = 0, lg = 0;
         if (rfom_reflex_stats(&lt, &lr, &lg)) {
@@ -439,9 +439,7 @@ void ui_thread()
         was_f3 = f3;
         if (s_overlay != prof_on) {
             prof_on = s_overlay;
-#ifndef R1_NATIVE_CE_HOST
             rsx_prof_enable(prof_on);
-#endif
             if (prof_on) update_overlay_text(true);
         }
         if (vis && s_overlay && s_ov) {
