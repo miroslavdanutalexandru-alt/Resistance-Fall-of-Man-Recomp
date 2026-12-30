@@ -179,6 +179,57 @@ static void test_pads(void)
     CHECK(s_polls == 1);
 }
 
+static int s_ui_calls, s_ui_fg = -1, s_ui_prompt = -1, s_ui_want, s_ui_open;
+static void* s_ui_hwnd;
+static void fake_ui_tick(void* hwnd, int focused, int other_prompt)
+{
+    ++s_ui_calls; s_ui_hwnd = hwnd; s_ui_fg = focused; s_ui_prompt = other_prompt;
+    if (s_ui_open) s_ui_want = 1;   /* the UI opens its overlay (F9 menu) inside the tick */
+}
+static int fake_want(void) { return s_ui_want; }
+
+/* C6/C7: the PC UI runs every quit-thread step with the focus and prompt state, and the pause it asks
+ * for (controller lost, F9 menu, photo mode) takes hold in that same step, game muted too */
+static void test_tick(void)
+{
+    ULONGLONG e = 0, s = 0;
+    env("RSX_FOCUS_PAUSE="); env("RSX_FOCUS_MUTE="); env("RFOM_QUIT_PROMPT="); r1w_config_load();
+    reset_state();
+    s_hwnd = (HWND)(uintptr_t)0x2000;
+    g_pc_ui_tick = fake_ui_tick;
+    g_pc_want_pause = fake_want;
+    r1w_tick(100, 1, 0, 0, &e, &s);
+    CHECK(s_ui_calls == 1 && s_ui_hwnd == (void*)(uintptr_t)0x2000 && s_ui_fg == 1 && s_ui_prompt == 0);
+    CHECK(rsx_focus_paused == 0 && g_ps3_audio_mute_rt == 0);
+    s_ui_open = 1;
+    r1w_tick(130, 1, 0, 0, &e, &s);   /* the pause follows the overlay opened in this same tick */
+    CHECK(s_ui_calls == 2 && rsx_focus_paused == 1 && g_ps3_host_paused == 1 && g_ps3_audio_mute_rt == 1);
+    s_ui_want = s_ui_open = 0;
+    s_app_active = 0;
+    r1w_tick(160, 0, 0, 0, &e, &s);   /* in the background now: still paused, by the focus rule */
+    CHECK(s_ui_fg == 0 && rsx_focus_paused == 1);
+    s_app_active = 1;
+    r1w_tick(190, 1, 0, 0, &e, &s);
+    CHECK(rsx_focus_paused == 0 && g_ps3_audio_mute_rt == 0);
+    /* Start held on the pad in front asks to quit; not from the background */
+    r1w_tick(200, 0, R1W_XSTART, 0, &e, &s);
+    r1w_tick(1800, 0, R1W_XSTART, 0, &e, &s);
+    CHECK(s_quit_req == 0);
+    r1w_tick(2000, 1, R1W_XSTART, 0, &e, &s);
+    r1w_tick(3500, 1, R1W_XSTART, 0, &e, &s);
+    CHECK(s_quit_req == 1);
+    s_quit_req = 0; e = s = 0;
+    env("RFOM_QUIT_PROMPT=0"); r1w_config_load();
+    r1w_tick(4000, 1, 0, 1, &e, &s);
+    r1w_tick(6000, 1, 0, 1, &e, &s);
+    CHECK(s_quit_req == 0);
+    env("RFOM_QUIT_PROMPT="); r1w_config_load();
+    g_pc_ui_tick = NULL;   /* RFOM_CE_PC_UI=0 */
+    r1w_tick(7000, 1, 0, 0, &e, &s);
+    CHECK(s_ui_calls == 10);
+    g_pc_want_pause = NULL;
+}
+
 static char* slurp(const char* path)
 {
     FILE* f = fopen(path, "rb");
@@ -214,6 +265,7 @@ int main(int argc, char** argv)
     test_focus();
     test_quit_timing();
     test_pads();
+    test_tick();
     if (argc > 1) test_engine(argv[1]);
     else { fprintf(stderr, "FAIL no engine path\n"); ++fails; }
     if (fails) return 1;

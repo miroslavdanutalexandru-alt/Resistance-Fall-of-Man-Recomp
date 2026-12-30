@@ -334,6 +334,16 @@ static int r1w_hold_due(ULONGLONG now, int esc, int start, ULONGLONG* esc_t, ULO
     return (*esc_t && now - *esc_t >= 1000) || (*start_t && now - *start_t >= 1500);
 }
 
+/* One quit-thread step without the prompt: hold detection, the PC UI (rfom_pcextra ui_tick:
+ * movie skip, controller-lost pause, F9 / photo mode), then pause and mute from all of it. */
+static void r1w_tick(ULONGLONG now, int fg, unsigned xb, int esc, ULONGLONG* esc_t, ULONGLONG* start_t)
+{
+    if (s_cfg.quit_prompt && r1w_hold_due(now, fg && esc, fg && (xb & R1W_XSTART), esc_t, start_t))
+        InterlockedCompareExchange(&s_quit_req, 1, 0);
+    { void (*tick)(void*, int, int) = g_pc_ui_tick; if (tick) tick(s_hwnd, fg, (int)s_quit_prompt); }
+    r1w_focus_update();
+}
+
 static DWORD WINAPI r1w_quit_thread(LPVOID unused)
 {
     (void)unused;
@@ -341,13 +351,8 @@ static DWORD WINAPI r1w_quit_thread(LPVOID unused)
     for (;;) {
         Sleep(30);
         if (s_quit_req == 2) r1w_quit_clean("window closed");
-        const ULONGLONG now = GetTickCount64();
         const int fg = s_hwnd && GetForegroundWindow() == s_hwnd;
-        const unsigned xb = cellpad_menu_buttons(NULL);
-        if (s_cfg.quit_prompt && r1w_hold_due(now, fg && R1W_KD(VK_ESCAPE), fg && (xb & R1W_XSTART), &esc_t, &start_t))
-            InterlockedCompareExchange(&s_quit_req, 1, 0);
-        { void (*tick)(void*, int, int) = g_pc_ui_tick; if (tick) tick(s_hwnd, fg, (int)s_quit_prompt); }
-        r1w_focus_update();
+        r1w_tick(GetTickCount64(), fg, cellpad_menu_buttons(NULL), R1W_KD(VK_ESCAPE), &esc_t, &start_t);
         if (s_quit_req != 1) continue;
         if (!s_cfg.quit_prompt) { InterlockedCompareExchange(&s_quit_req, 0, 1); continue; }
         esc_t = start_t = 0;

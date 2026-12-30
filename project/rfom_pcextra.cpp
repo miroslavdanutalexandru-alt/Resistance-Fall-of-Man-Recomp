@@ -1338,6 +1338,8 @@ static volatile int s_more_req = 0;
 static void more_menu_req(void) { s_more_req = 1; }   /* the PC menu's "More PC Options" row */
 static void init_once(void)
 {
+    static std::mutex mu;   /* CE: the frame clock (r1_ce_play_tick) and the quit thread (ui_tick) both get here */
+    std::lock_guard<std::mutex> g(mu);
     if (s_init) return;
     s_init = 1;
     opts_init();
@@ -1451,8 +1453,10 @@ static void ui_tick(void* hwnd_, int focused, int other_prompt)
     { MSG m; while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } }   /* our overlay windows */
     if (other_prompt) { if (s_open) menu_close(); return; }   /* the PC menu / quit prompt owns input */
     const ULONGLONG now = GetTickCount64();
+#ifndef R1_NATIVE_CE_HOST
     movie_tick();
     bench_tick(hwnd);
+#endif   /* CE: r1_ce_play_tick runs both on the frame clock */
     bench_key_tick(focused, other_prompt);
 
     if (s_more_req) { s_more_req = 0; if (!s_open && !s_photo_on) rfx_open_menu(); }
@@ -1610,6 +1614,10 @@ static struct PcExtraInit {
         g_pc_ui_tick = ui_tick;
         g_pc_want_pause = want_pause;
         g_pc_more_menu = more_menu_req;
+#elif defined(R1_CE_USER_PLAY)
+        /* CE play: r1_ce_window.c's quit thread runs the PC UI (movie skip, controller-lost pause,
+         * F9 extras, photo mode, crosshair). RFOM_CE_PC_UI=0: off. */
+        if (envi("CE_PC_UI", 1)) { g_pc_ui_tick = ui_tick; g_pc_want_pause = want_pause; }
 #endif
     }
 } s_pcextra_init;
