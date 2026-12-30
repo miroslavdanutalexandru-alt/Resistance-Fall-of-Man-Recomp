@@ -671,6 +671,11 @@ target_include_directories(test_r1_lod_bias PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 add_test(NAME r1_lod_bias COMMAND test_r1_lod_bias 0 "${generated}/rsx_vulkan_engine.c")
 add_test(NAME r1_lod_bias_set COMMAND test_r1_lod_bias -0.5 "${generated}/rsx_vulkan_engine.c")
 set_tests_properties(r1_lod_bias_set PROPERTIES ENVIRONMENT RSX_LOD_BIAS=-0.5)
+# V23 test: RSX_START_BACKGROUND first-character rule (hook from handoff_fixture/video.cmake)
+if(R1_CE_HANDOVER AND (R1_CE_D24_ROUND OR R1_CE_PASS_TRACE))
+    add_executable(test_r1_start_bg test_r1_start_bg.c)
+    add_test(NAME r1_start_bg COMMAND test_r1_start_bg "${generated}/rsx_vulkan_engine.c")
+endif()
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
