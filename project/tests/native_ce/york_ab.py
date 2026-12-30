@@ -92,7 +92,7 @@ def sample(ce, stage, out, profile=False):
     env.update(RSX_BACKEND="vulkan" if ce else "d3d12", RSX_START_BACKGROUND="1",
                RSX_CLAIM_FOREGROUND="0", RSX_FOCUS_PAUSE="0", PS3_VERBOSE="0",
                R2_BACKGROUND="mute", PS3_MUTE="1", PORT_VOLUME="0", RFOM_BENCH="1",
-               RSX_RES_SCALE="1.5", RSX_SCALE="1.5", RSX_VSYNC="1",
+               RSX_RES_SCALE="1.5", RSX_SCALE="1.5", RSX_VSYNC="1", FSR="0", RSX_FSR="0",
                RFOM_BENCH_SETTLE="12", RFOM_BENCH_SECONDS="30", RFOM_SKIP_INTRO="0")
     if not ce:
         env["PS3_ARGV"] = "-nomovies"
