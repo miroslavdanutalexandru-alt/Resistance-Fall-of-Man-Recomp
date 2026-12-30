@@ -729,6 +729,25 @@ target_compile_definitions(test_r1_tex_mips PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_tex_mips COMMAND test_r1_tex_mips 1 "${generated}/rsx_draw_engine.c")
 add_test(NAME r1_tex_mips_off COMMAND test_r1_tex_mips 0 "${generated}/rsx_draw_engine.c")
 set_tests_properties(r1_tex_mips_off PROPERTIES ENVIRONMENT RSX_TEX_MIPS=0)
+# C11: OLD RSX_TEX_WRITEWATCH (default 1): the texture cache's change stamp from the guest VM's
+# MEM_WRITE_WATCH (OLD tw_poll) instead of hashing every cached texture every frame; 0 = hash only.
+set(tw_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_texwatch.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${tw_h}")
+file(READ "${generated}/rsx_draw_engine.c" engine)
+r1_hook(engine "int g_eng_tex_watch = -1;" "#include \"${tw_h}\"\nint g_eng_tex_watch = -1;")
+r1_hook(engine "(s_guest_watch ? 1 : 0) : (vm_watch_available() ? 1 : 0);"
+    "(s_guest_watch ? 1 : 0) : (r1_tw_available() ? 1 : 0);   /* C11 */")
+r1_hook(engine "    *stamp = vm_watch_arm(ea, span, &unwatched);"
+    "    *stamp = r1_tw_arm(ea, span, &unwatched);   /* C11: GetWriteWatch generations */")
+r1_hook(engine "    return g_rsx_tex_pages && !s_guest_reader;"
+    "    return g_rsx_tex_pages && !s_guest_reader && !r1_tw_mode();   /* C11: no open pages */")
+file(CONFIGURE OUTPUT "${generated}/rsx_draw_engine.c" CONTENT "@engine@" @ONLY)
+add_executable(test_r1_texwatch test_r1_texwatch.c r1_texwatch.c)
+target_include_directories(test_r1_texwatch PRIVATE "${R1_CE_ROOT}/include")
+target_compile_definitions(test_r1_texwatch PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_texwatch COMMAND test_r1_texwatch 1 "${generated}/rsx_draw_engine.c")
+add_test(NAME r1_texwatch_off COMMAND test_r1_texwatch 0 "${generated}/rsx_draw_engine.c")
+set_tests_properties(r1_texwatch_off PROPERTIES ENVIRONMENT RSX_TEX_WRITEWATCH=0)
 # V12 test: exact OLD parse (port_dlss_quality.h verbatim), key/clamp, hook pins; default and RSX_LOD_BIAS=-0.5
 add_executable(test_r1_lod_bias test_r1_lod_bias.c)
 target_include_directories(test_r1_lod_bias PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../ps3recomp/libs/video")
@@ -749,7 +768,8 @@ file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWL
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
     "${video}/rsx_shader_msl.cpp" "${video}/rsx_shader_spirv.cpp" "${video}/rsx_dlss.cpp"
-    "${R1_CE_ROOT}/runtime/platform/env_cache.c" "${R1_CE_ROOT}/runtime/platform/vm_watch.c")
+    "${R1_CE_ROOT}/runtime/platform/env_cache.c" "${R1_CE_ROOT}/runtime/platform/vm_watch.c"
+    r1_texwatch.c)
 target_compile_features(r1_native_ce_video PRIVATE c_std_17 cxx_std_20)
 # CE has a writer thread in ps3_ft_state; the title has a trigger-only recorder.
 # Do not let selectany merge these incompatible layouts into the title PPU state.
