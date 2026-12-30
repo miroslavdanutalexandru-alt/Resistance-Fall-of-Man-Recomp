@@ -10,6 +10,7 @@ import stat
 import subprocess
 
 import capture
+from settings_keys import KEYS as SETTINGS_KEYS
 
 
 BUILD = capture.ROOT / "play-host-11"
@@ -130,8 +131,78 @@ def window_size(value):
     raise argparse.ArgumentTypeError("Expected WIDTHxHEIGHT between 320x240 and 16384x16384")
 
 
-def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=False):
+# S1: OLD run.bat calls settings.bat (Launcher.exe) after its own defaults. Keys the stage owns or CE does not
+# have yet stay out (game files, saves, online, V1 upscaler); R1_* is the CE switch namespace.
+SETTINGS_EXCLUDE = frozenset({"PORT_GAMEFILES", "RFOM_SAVE_DIR", "PSNR_SERVER", "PS3_NP_ONLINE_ID", "PS3_NET_ONLINE",
+                              "PS3_NET_TRACE", "RSX_FSR", "RSX_UPSCALE"})
+SETTINGS_OVER = frozenset({"RFOM_FPS"})   # base keys settings.bat overrides (OLD CHILD_RFOM_FPS)
+# CE reads RSX_VSYNC as on/off (OLD: swap interval 1-3) and RSX_ANISO 0 as unset (OLD 0 = trilinear = CE 1)
+SETTINGS_MAP = {"RSX_VSYNC": {"2": "1", "3": "1"}, "RSX_ANISO": {"0": "1"}}
+
+
+class _Reads(dict):
+    """The settings source; remembers which keys the special handlers below read."""
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.read = set()
+
+    def get(self, key, default=None):
+        self.read.add(key)
+        return super().get(key, default)
+
+
+def _setting_kind(key):
+    return SETTINGS_KEYS.get(key) or SETTINGS_KEYS.get("CHILD_" + key)
+
+
+def _setting_ok(key, value):
+    kind = _setting_kind(key)
+    if key in SETTINGS_EXCLUDE or key.startswith("R1_") or kind is None:
+        return False
+    if kind == "int":
+        return re.fullmatch(r"-?[0-9]{1,4}", value) is not None
+    return not isinstance(kind, str) and value in kind
+
+
+def old_settings(root=None):
+    """settings.bat as OLD run.bat applies it: set "KEY=value" lines in order ("KEY=" unsets), CHILD_KEY -> KEY in the
+    game (stubs.cpp), the Saved Games copy when the folder has none (run.bat robocopy, not with portable.txt).
+    Only keys Launcher.exe writes; values with % or ! (batch expansion) are dropped. R1_CE_SETTINGS_BAT=0: none."""
+    if os.environ.get("R1_CE_SETTINGS_BAT") == "0":
+        return {}
+    root = Path(root) if root else capture.VFS.parent
+    path = root / "settings.bat"
+    if not path.is_file() and not (root / "portable.txt").exists():
+        path = Path(os.environ.get("USERPROFILE", "")) / r"Saved Games\Resistance Fall of Man\config\settings.bat"
+    if not path.is_file():
+        return {}
+    values, ignored = {}, []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        match = re.fullmatch(r'\s*set\s+"([A-Za-z0-9_]+)=([^"]*)"\s*', line, re.IGNORECASE)
+        if not match:
+            continue
+        key, value = match.group(1).upper(), match.group(2)
+        if key not in SETTINGS_KEYS or re.search(r"[%!]", value):
+            ignored.append(key)
+            continue
+        key = key[6:] if key.startswith("CHILD_") else key
+        if value:
+            values[key] = value
+        else:
+            values.pop(key, None)
+    print(f"[settings] {len(values)} keys from {path}" + (f" (ignored: {' '.join(ignored)})" if ignored else ""))
+    return values
+
+
+def environment(soft_shadows=False, window=None, *, stage=None, menu=False, settings=None):
+    """settings: OLD settings.bat values (old_settings(); S1), under the ambient environment like OLD user.bat."""
     stage = stage or STAGE
+    src = _Reads({**(settings or {}), **os.environ})
+    if window is None:
+        try:
+            window = window_size((settings or {}).get("RSX_WINDOW") or "1920x1080")
+        except argparse.ArgumentTypeError:
+            window = "1920x1080"
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ("PS3", "RFOM_", "RSX_", "PORT_", "CHILD_", "PAD_", "YDKJ_", "R1_", "FREEZE_",
          "SPU_", "SPURS_", "GCM_", "PPU_"))}
@@ -147,27 +218,27 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
                SPURS_PM_YIELD="0", SPU_JOB_INTERP="0", RSX_MIDFLUSH="1")
     if menu:
         env.update(RSX_CLAIM_FOREGROUND="0", RSX_FOCUS_PAUSE="0",
-                   RFOM_SKIP_INTRO="1" if os.environ.get("RFOM_SKIP_INTRO") == "1" else "0")
+                   RFOM_SKIP_INTRO="1" if src.get("RFOM_SKIP_INTRO") == "1" else "0")
     else:
         env.update(PS3_BOOT_PATH="/dev_bdvd/PS3_GAME/USRDIR/game.self",
                    PS3_EXITSPAWN_DATA=str(stage / r"logs\play.bin"))
     for key in ("R1_CHIMERA_QUICK_RUNS", "R1_CHIMERA_INDEX_PACKETS", "PS3RECOMP_PSO_WAIT",
                 "RFOM_LIMITER_DEADLINE", "RFOM_WAITFLIP_FREE", "RFOM_AI_RATE30"):
-        value = os.environ.get(key)
+        value = src.get(key)
         if value in ("0", "1"):
             env[key] = value
     for key in ("RFOM_ASPECT", "RFOM_MENU_ASPECT", "RFOM_PAUSE_PRESS_ASPECT",
                 "RSX_AUGER_FX", "RSX_RT_COLOUR", "RSX_HD_UI_CACHE_MB"):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+        if src.get(key):
+            env[key] = src[key]
     # V20 window (OLD v133/v200): borderless|fullscreen|1 start borderless (test runs stay windowed),
     # monitor, resize frame, Alt+Enter and window_pos.txt switches
-    display = os.environ.get("RSX_DISPLAY", "")
+    display = src.get("RSX_DISPLAY", "")
     if not menu and (display.lower() in ("borderless", "fullscreen") or display == "1"):
         env["RSX_DISPLAY"] = "borderless"
     for key, pattern in (("RSX_MONITOR", r"[0-9]{1,2}"), ("RSX_RESIZABLE", r"[01]"),
                          ("RSX_ALT_ENTER", r"[01]"), ("RSX_WINDOW_REMEMBER", r"[01]")):
-        value = os.environ.get(key, "")
+        value = src.get(key, "")
         if re.fullmatch(pattern, value):
             env[key] = value
     # present grade (r1_pc_grade.h): start-up sharpen / gamma / LUT (no settings.bat here) and the pass off switches
@@ -189,21 +260,21 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
                          # D2 frame-time readout (r1_frametime.h): title stats on, "[present]" lines and the csv opt-in
                          ("RSX_TITLE_STATS", r"[01]"), ("RSX_FRAMETIME_CSV", r"[01]"), ("RSX_STATS_SKIP_PAUSE", r"[01]"),
                          ("PORT_STATS_LOG", r"[01]"), ("PORT_DIAG", r"[01]")):
-        value = os.environ.get(key, "")
+        value = src.get(key, "")
         if re.fullmatch(pattern, value):
             env[key] = value
     for key, folder in (("RSX_HD_UI", r"mods\hd_ui"), ("RSX_TEXTURES_HD", r"textures_hd\world"),
                         ("RSX_TEXPACK", r"mods\textures"), ("RSX_TEXDUMP", "texdump")):   # V15 (OLD rsx_texpack.inc)
-        value = os.environ.get(key, "")
+        value = src.get(key, "")
         if value.lower() not in ("", "0", "off"):
             path = Path(folder) if value.lower() in ("1", "on") else Path(value)
             env[key] = str(capture.VFS.parent / path)
-    res = os.environ.get("RSX_RES_SCALE")   # V5: OLD internal resolution (atof, not >= 1 -> 1, max 4)
+    res = src.get("RSX_RES_SCALE")   # V5: OLD internal resolution (atof, not >= 1 -> 1, max 4)
     if res is not None:
         number = _c_number(res)
         number = number if number is not None and number >= 1.0 else 1.0
         env["RSX_SCALE"] = f"{min(4.0, number):g}"
-    scale = os.environ.get("RFOM_SHADOW_SCALE")
+    scale = src.get("RFOM_SHADOW_SCALE")
     if scale:
         try:
             value = min(float(env["RSX_SCALE"]), max(1.0, float(scale)))
@@ -211,7 +282,7 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
             value = 1.0
         env["RSX_SHADOW_SCALE"] = f"{value:g}"
     # OLD HDR rules (rsx_d3d12_backend.c hdr_env / hdr_envf): RFOM_x, else PORT_x; numbers may use a decimal comma
-    hdr = {suffix: os.environ.get("RFOM_" + suffix) or os.environ.get("PORT_" + suffix)
+    hdr = {suffix: src.get("RFOM_" + suffix) or src.get("PORT_" + suffix)
            for suffix in ("HDR", "HDR_PAPER", "HDR_PEAK", "HDR_SAT")}
     if hdr["HDR"] and hdr["HDR"].lower() in ("1", "2", "on", "auto", "hdr10", "scrgb"):
         env["RSX_HDR"] = "1"
@@ -222,6 +293,10 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
         env["RSX_HDR_PEAK"] = f"{peak:g}"
     if hdr["HDR_SAT"]:
         env["RFOM_HDR_SAT"] = f"{min(2.0, sat):g}" if sat is not None else "1"
+    for key in settings or ():   # S1: the rest of settings.bat, where CE reads the key as OLD did
+        value = SETTINGS_MAP.get(key, {}).get(src[key], src[key])
+        if key not in src.read and (key not in env or key in SETTINGS_OVER) and _setting_ok(key, src[key]):
+            env[key] = value
     return env
 
 
@@ -257,7 +332,7 @@ def main(argv=None):
     boot.add_argument("--york", action="store_true", help="Direct York on the movie-enabled CE host")
     parser.add_argument("--sound", action="store_true", help="Enable audio for interactive --menu or --york only")
     parser.add_argument("--soft-shadows", action="store_true")
-    parser.add_argument("--window", type=window_size, default="1920x1080")
+    parser.add_argument("--window", type=window_size, help="Default: settings.bat RSX_WINDOW, else 1920x1080")
     args = parser.parse_args(argv)
     dual = args.menu or args.york
     if args.sound and not (args.play and dual):
@@ -274,9 +349,12 @@ def main(argv=None):
             if args.prepare:
                 print(f"{'Menu' if args.menu else 'York'} staged at {stage}. No launch.")
                 return
-            env = environment(args.soft_shadows, args.window, stage=stage, menu=dual)
+            settings = old_settings()
+            env = environment(args.soft_shadows, args.window, stage=stage, menu=dual, settings=settings)
             if args.sound:
                 del env["PS3_MUTE"], env["PORT_VOLUME"]
+                if settings.get("PORT_VOLUME") and _setting_ok("PORT_VOLUME", settings["PORT_VOLUME"]):
+                    env["PORT_VOLUME"] = settings["PORT_VOLUME"]
                 env["R1_CE_INTERACTIVE_AUDIO"] = "1"
             target = "--menu" if args.menu else "--york" if args.york else stage / ELF
             with (stage / r"logs\play.log").open("wb") as log:

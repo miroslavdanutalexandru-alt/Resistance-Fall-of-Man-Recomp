@@ -27,6 +27,9 @@ class PlayTests(unittest.TestCase):
         mock = patch.object(play.subprocess, "run")
         self.run_game = mock.start()
         self.addCleanup(mock.stop)
+        home = patch.dict(os.environ, USERPROFILE=str(self.root))   # no real Saved Games settings.bat
+        home.start()
+        self.addCleanup(home.stop)
 
     def test_offline_default_and_changed_build(self):
         play.main([])
@@ -333,6 +336,68 @@ class PlayTests(unittest.TestCase):
             env = play.environment()
         self.assertEqual(env["RSX_TEXPACK"], r"D:\Mods")
         self.assertNotIn("RSX_TEXDUMP", env)
+
+    def test_settings_bat_follows_old_run_bat(self):
+        game = self.root / "game root"
+        game.mkdir()
+        (game / "settings.bat").write_text("\n".join((
+            "@echo off", "rem Written by Launcher.exe", 'set "CHILD_RFOM_FPS=72"', 'set "RSX_VSYNC=2"',
+            'set "RSX_ANISO=0"', 'set "RFOM_FOV=90"', 'set "PAD_CURVE=2"', 'set "PAD_CURVE="',
+            'set "PAD_DEADZONE=0.1"', 'set "PAD_DEADZONE=0.25"', 'set "RFOM_GUN_FOV=999"', 'set "PORT_UI_SCALE=%X%"',
+            'set "NOT_A_LAUNCHER_KEY=1"', 'set "RSX_FSR=1"', r'set "PORT_GAMEFILES=E:\game"', 'set "RSX_TEXPACK=1"', 'set "RSX_TEXDUMP=0"',
+            'set "RSX_WINDOW=2560x1440"', 'set "RSX_FOCUS_PAUSE=1"', 'set "RSX_DISPLAY=borderless"',
+            'set "RFOM_SAVE_DIR=portable"', 'SET "rfom_menu_fps=30"', "")), encoding="utf-8")
+        with patch.dict(os.environ, {"USERPROFILE": str(self.root)}):
+            os.environ.pop("R1_CE_SETTINGS_BAT", None)
+            settings = play.old_settings(game)
+            os.environ.pop("RFOM_FOV", None)
+            env = play.environment(settings=settings)
+            menu = play.environment(settings=settings, menu=True)
+            with patch.dict(os.environ, RFOM_FOV="100", RSX_VSYNC="9"):
+                ambient = play.environment(settings=settings)
+            with patch.dict(os.environ, RFOM_FOV="90x"):
+                self.assertNotIn("RFOM_FOV", play.environment(settings=settings))
+            with patch.dict(os.environ, R1_CE_SETTINGS_BAT="0"):
+                self.assertEqual(play.old_settings(game), {})
+        self.assertNotIn("PAD_CURVE", settings)
+        self.assertNotIn("PORT_UI_SCALE", settings)
+        self.assertNotIn("NOT_A_LAUNCHER_KEY", settings)
+        self.assertEqual((env["RFOM_FPS"], env["RSX_VSYNC"], env["RSX_ANISO"], env["RFOM_FOV"]), ("72", "1", "1", "90"))
+        self.assertEqual((env["PAD_DEADZONE"], env["RFOM_MENU_FPS"], env["RSX_FOCUS_PAUSE"]), ("0.25", "30", "1"))
+        self.assertEqual((env["RSX_WINDOW"], env["RSX_DISPLAY"]), ("2560x1440", "borderless"))
+        self.assertEqual(env["RSX_TEXPACK"], str(play.capture.VFS.parent / r"mods\textures"))
+        for key in ("RFOM_GUN_FOV", "RSX_FSR", "PORT_GAMEFILES", "CHILD_RFOM_FPS", "RSX_TEXDUMP"):
+            self.assertNotIn(key, env)
+        self.assertEqual(env["RFOM_SAVE_DIR"], str(self.stage / "saves"))
+        self.assertEqual((menu["RSX_FOCUS_PAUSE"], menu["RSX_DISPLAY"]), ("0", "windowed"))
+        self.assertEqual(ambient["RFOM_FOV"], "100")
+        self.assertNotIn("RSX_VSYNC", ambient)
+        self.assertEqual(play.environment(settings=settings, window="1280x720")["RSX_WINDOW"], "1280x720")
+        self.assertEqual(play.environment()["RFOM_FPS"], "60")
+        saved = self.root / r"Saved Games\Resistance Fall of Man\config"
+        saved.mkdir(parents=True)
+        (saved / "settings.bat").write_text('set "RSX_ANISO=8"\n', encoding="utf-8")
+        (game / "settings.bat").unlink()
+        with patch.dict(os.environ, {"USERPROFILE": str(self.root)}):
+            self.assertEqual(play.old_settings(game), {"RSX_ANISO": "8"})
+            (game / "portable.txt").write_text("")
+            self.assertEqual(play.old_settings(game), {})
+
+    def test_play_applies_settings_bat(self):
+        with patch.object(play, "old_settings", return_value={"RFOM_FPS": "72", "RSX_ANISO": "4"}) as settings:
+            play.main(["--play"])
+        settings.assert_called_once_with()
+        env = self.run_game.call_args.kwargs["env"]
+        self.assertEqual((env["RFOM_FPS"], env["RSX_ANISO"], env["PORT_VOLUME"]), ("72", "4", "0"))
+
+    def test_settings_keys_match_launcher_sources(self):
+        import gen_settings_keys
+        self.assertEqual(gen_settings_keys.OUT.read_text(encoding="utf-8"),
+                         gen_settings_keys.render(gen_settings_keys.generate()))
+        self.assertEqual(play.SETTINGS_KEYS["PAD_MAP_A"], frozenset({"", "B", "X", "Y", "LB", "RB", "LT", "RT",
+                                                                    "LS", "RS", "BACK", "START"}))
+        self.assertEqual(play.SETTINGS_KEYS["RSX_TEXPACK"], frozenset({"0", "1"}))
+        self.assertEqual(play.SETTINGS_KEYS["PAD_CURVE"], frozenset({"", "0.75", "1.5", "2"}))
 
     def test_reject_invalid_window(self):
         for size in ("319x240", "1920x0", "16385x720", "1280x720junk"):
