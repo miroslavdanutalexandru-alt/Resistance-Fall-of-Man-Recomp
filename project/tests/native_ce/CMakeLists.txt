@@ -809,9 +809,25 @@ if(R1_CE_HANDOVER AND (R1_CE_D24_ROUND OR R1_CE_PASS_TRACE))
     add_test(NAME r1_start_bg COMMAND test_r1_start_bg "${generated}/rsx_vulkan_engine.c")
 endif()
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
+# V1: OLD's FSR 3.1 native AA on the Vulkan engine (r1_fsr_vk.h): the bridge shares rsx_dlss.cpp's record-side state.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${video}/rsx_dlss.cpp")
+file(READ "${video}/rsx_dlss.cpp" dlss_source)
+string(APPEND dlss_source "\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/r1_fsr_vk.inc\"\n")
+file(CONFIGURE OUTPUT "${generated}/rsx_dlss.cpp" CONTENT "@dlss_source@" @ONLY)
+add_executable(test_r1_fsr_vk test_r1_fsr_vk.cpp "${generated}/rsx_dlss.cpp")
+target_include_directories(test_r1_fsr_vk PRIVATE "${video}" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(test_r1_fsr_vk PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(test_r1_fsr_vk PRIVATE d3dcompiler d3d12)
+target_compile_features(test_r1_fsr_vk PRIVATE cxx_std_20)
+add_test(NAME r1_fsr_vk COMMAND test_r1_fsr_vk)
+set_tests_properties(r1_fsr_vk PROPERTIES ENVIRONMENT "FSR=1;UPSCALER=;DLSS=;FSR_MODE=;DLSS_JITTER=;DLSS_JSIGN=;FSR_SHARPNESS=0.25")
+add_test(NAME r1_fsr_vk_dlaa COMMAND test_r1_fsr_vk dlaa)
+set_tests_properties(r1_fsr_vk_dlaa PROPERTIES ENVIRONMENT "UPSCALER=dlaa;FSR=;DLSS=")
+add_test(NAME r1_fsr_vk_off COMMAND test_r1_fsr_vk off)
+set_tests_properties(r1_fsr_vk_off PROPERTIES ENVIRONMENT "UPSCALER=;FSR=0;DLSS=;DLSS_PROBE=")
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
-    "${video}/rsx_shader_msl.cpp" "${video}/rsx_shader_spirv.cpp" "${video}/rsx_dlss.cpp"
+    "${video}/rsx_shader_msl.cpp" "${video}/rsx_shader_spirv.cpp" "${generated}/rsx_dlss.cpp"
     "${R1_CE_ROOT}/runtime/platform/env_cache.c" "${R1_CE_ROOT}/runtime/platform/vm_watch.c"
     r1_texwatch.c)
 target_compile_features(r1_native_ce_video PRIVATE c_std_17 cxx_std_20)
