@@ -1,4 +1,4 @@
-/* V7 / V8 / V9: PS3_DISPLAY_GAMMA, the colour-blind filter and RFOM_LUT on the CE Vulkan present (r1_pc_grade.h)
+/* V6-V9: RSX_SHARPEN, PS3_DISPLAY_GAMMA, the colour-blind filter and RFOM_LUT on the CE Vulkan present (r1_pc_grade.h)
  * against OLD rsx_d3d12_backend.c. */
 #include "r1_pc_grade.h"
 #include <math.h>
@@ -113,6 +113,25 @@ static void write_cube(const char* path, int n, int kind, const char* size_line,
     }
     fclose(f);
 }
+/* OLD blit_init 2493-2494, verbatim */
+static float old_sharpen(void)
+{
+    float s_blit_sharpen;
+    { const char* e = getenv("RSX_SHARPEN"); s_blit_sharpen = e ? (float)atof(e) : 0.0f;
+      if (s_blit_sharpen < 0.0f) s_blit_sharpen = 0.0f; if (s_blit_sharpen > 2.0f) s_blit_sharpen = 2.0f; }
+    return s_blit_sharpen;
+}
+/* bilinear, clamp-to-edge, D3D/Vulkan texel centres: one channel of a w x h image at uv */
+static double bil(const double* im, int w, int h, double u, double v)
+{
+    const double x = u * w - 0.5, y = v * h - 0.5;
+    const int x0 = (int)floor(x), y0 = (int)floor(y); const double fx = x - x0, fy = y - y0;
+    #define T(X, Y) im[(((Y) < 0 ? 0 : (Y) >= h ? h - 1 : (Y)) * w) + ((X) < 0 ? 0 : (X) >= w ? w - 1 : (X))]
+    const double r = (T(x0, y0) * (1 - fx) + T(x0 + 1, y0) * fx) * (1 - fy) + (T(x0, y0 + 1) * (1 - fx) + T(x0 + 1, y0 + 1) * fx) * fy;
+    #undef T
+    return r;
+}
+static double sat(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 /* where CE's lutf reads texel (y*16 + x, z) of the 256-wide texture, as uploaded row-major */
 static const float* tex_lutf(const float* tab, int x, int y, int z) { return tab + 4 * (z * 256 + (y * 16 + x)); }
 int main(int argc, char** argv)
@@ -172,6 +191,58 @@ int main(int argc, char** argv)
         CHECK(r1_grade_plan(1, 1, &g, &cv) == 1 && g == 0.0f && cv == (expect_on ? 1 : 0));
         CHECK(r1_grade_plan(0, 1, &g, &cv) == 2 && g == (expect_on ? 0.8f : 0.0f));
         pc_set_gamma(1.0f); g_pc_cvd_mode = 0;
+    }
+    /* V6: RSX_SHARPEN parsed as OLD (or 0 with RFOM_SHARPEN_PASS=0); the define holds the exact float */
+    {
+        const char* vals[] = { NULL, "", "0", "0.25", "0.5", "0.8", "1", "2", "2.5", "-1", "abc", "1e-3", "0.3333333", "7" };
+        for (unsigned i = 0; i < sizeof vals / sizeof *vals; i++) {
+            char e[48]; snprintf(e, sizeof e, "RSX_SHARPEN=%s", vals[i] ? vals[i] : ""); _putenv(e);
+            const float a = r1_sharpen_amount(), o = old_sharpen();
+            CHECK(expect_on ? a == o : a == 0.0f); n++;
+            char b[sizeof kR1SharpenHLSL + 48];
+            const int ok = r1_sharpen_hlsl(a, b, sizeof b);
+            CHECK(ok == (a > 0.0f));
+            if (ok) {
+                CHECK(!strncmp(b, "#define R1_SHARP ", 17) && (float)strtod(b + 17, NULL) == a);
+                const char* nl = strchr(b, '\n');
+                CHECK(nl && !strcmp(nl + 1, kR1SharpenHLSL));
+                CHECK(!r1_sharpen_hlsl(a, b, 30));
+            }
+        }
+        _putenv("RSX_SHARPEN=");
+        { char z[sizeof kR1SharpenHLSL + 48]; CHECK(!r1_sharpen_hlsl(0.0f, z, sizeof z) && !r1_sharpen_hlsl(-1.0f, z, sizeof z) && !r1_sharpen_hlsl(NAN, z, sizeof z)); }
+        CHECK(file_has(kR1SharpenHLSL, "  float3 n = at(p + int2(0, -1), m) + at(p + int2(0, 1), m)\n"
+                                       "           + at(p + int2(-1, 0), m) + at(p + int2(1, 0), m);\n"
+                                       "  c = saturate(c + R1_SHARP * (c * 4 - n) * 0.5);\n"));
+        CHECK(file_has(kR1SharpenHLSL, "src.Load(int3(clamp(p, int2(0, 0), m), 0))"));
+        /* CE (mask at the source texels, clamped, then the bilinear scale) == OLD (mask of bilinear samples at
+         * +-1 source texel at each output pixel) wherever OLD's saturate doesn't clip, inside the edge half-texel */
+        enum { W = 23, H = 17 };
+        static double im[W * H], sh[W * H];
+        unsigned seed = 7u;
+        for (int i = 0; i < W * H; i++) { seed = seed * 1103515245u + 12345u; im[i] = 0.35 + 0.3 * ((seed >> 8) & 0xFFFF) / 65535.0; }
+        const double s = 0.5;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            #define P(X, Y) im[(((Y) < 0 ? 0 : (Y) >= H ? H - 1 : (Y)) * W) + ((X) < 0 ? 0 : (X) >= W ? W - 1 : (X))]
+            const double c = P(x, y), nn = P(x, y - 1) + P(x, y + 1) + P(x - 1, y) + P(x + 1, y);
+            #undef P
+            sh[y * W + x] = sat(c + s * (c * 4 - nn) * 0.5);
+        }
+        const int ow[2] = { 61, 16 }, oh[2] = { 44, 12 };   /* up and down */
+        double worst = 0; int pts = 0;
+        for (int k = 0; k < 2; k++)
+            for (int y = 0; y < oh[k]; y++) for (int x = 0; x < ow[k]; x++) {
+                const double u = (x + 0.5) / ow[k], v = (y + 0.5) / oh[k], tu = 1.0 / W, tv = 1.0 / H;
+                if (u * W < 1.5 || u * W > W - 1.5 || v * H < 1.5 || v * H > H - 1.5) continue;
+                const double c = bil(im, W, H, u, v);
+                const double nn = bil(im, W, H, u, v - tv) + bil(im, W, H, u, v + tv) + bil(im, W, H, u - tu, v) + bil(im, W, H, u + tu, v);
+                const double old = c + s * (c * 4 - nn) * 0.5;
+                if (old <= 0 || old >= 1) continue;
+                const double d = fabs(bil(sh, W, H, u, v) - old);
+                if (d > worst) worst = d;
+                pts++;
+            }
+        CHECK(pts > 500 && worst < 1e-12);
     }
     /* V9: the 16^3 table against OLD's, to the bit, for good and bad files and every RFOM_LUT / _MIX form */
     {
@@ -257,7 +328,21 @@ int main(int argc, char** argv)
             const char* sub = strstr(t, "static void eng_submit(u32 present_surface, int wait)");
             const char* enc = sub ? strstr(sub, "    eng_encode_records();") : NULL;
             CHECK(sub && up && enc && sub < up && up < enc);
-            CHECK(file_has(t, "s_obj_count = s_obj_free_count = s_retired_count = 0;\n    s_r1_grade_obj = s_r1_cvd_obj = s_r1_lut_tex = 0;"));
+            CHECK(file_has(t, "s_obj_count = s_obj_free_count = s_retired_count = 0;\n    s_r1_grade_obj = s_r1_cvd_obj = s_r1_lut_tex = s_r1_sharp_obj = 0;"));
+            /* V6: built from the baked amount, a source-size pass right after FXAA, before LUT / cvd / HDR / area */
+            CHECK(file_has(t, "static VkPipeline s_r1_sharp_pso;\nstatic u32 s_r1_sharp_obj;\n"));
+            CHECK(file_has(t, "if (r1_sharpen_hlsl(r1_sharpen_amount(), r1_s, sizeof r1_s))\n"
+                              "            s_r1_sharp_pso = eng_helper_pso(eng_module(r1_s, RSX_SPV_STAGE_FRAGMENT, \"present r1 sharpen\"), VK_FORMAT_R8G8B8A8_UNORM);"));
+            CHECK(file_has(t, "const u32 r1_so = eng_present_target(&s_r1_sharp_obj, src->w, src->h);\n"
+                              "                    if (r1_so) { eng_present_pass(s_r1_sharp_pso, shown, r1_so); shown = r1_so; }"));
+            CHECK(file_has(t, "if (s_r1_sharp_pso) vkDestroyPipeline(s_dev, s_r1_sharp_pso, NULL);\n        s_r1_sharp_pso = VK_NULL_HANDLE;"));
+            {
+                const char* f1 = strstr(t, "eng_present_pass(s_fxaa_pso, shown, aa)");
+                const char* sp = strstr(t, "eng_present_pass(s_r1_sharp_pso, shown, r1_so)");
+                const char* p1 = strstr(t, "eng_present_pass(r1_pso, shown, r1_co)");
+                const char* a1 = strstr(t, "eng_present_pass(s_area_pso, shown, ar2)");
+                CHECK(f1 && sp && p1 && a1 && f1 < sp && sp < p1 && sp < a1);
+            }
             /* HDR: LUT / colour-blind before the HDR pass reads `shown` */
             const char* pc = strstr(t, "eng_present_pass(r1_pso, shown, r1_co)");
             const char* hd = strstr(t, "eng_present_pass(s_present_hdr_pso, shown, ho)");
@@ -276,6 +361,6 @@ int main(int argc, char** argv)
         }
     }
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
-    printf("r1_pc_grade: %d OLD gamma / colour-blind / LUT cases match, expect_on=%d\n", n, expect_on);
+    printf("r1_pc_grade: %d OLD sharpen / gamma / colour-blind / LUT cases match, expect_on=%d\n", n, expect_on);
     return 0;
 }

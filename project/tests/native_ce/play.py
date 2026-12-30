@@ -159,9 +159,10 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
                 "RSX_AUGER_FX", "RSX_RT_COLOUR", "RSX_HD_UI_CACHE_MB"):
         if os.environ.get(key):
             env[key] = os.environ[key]
-    # present grade (r1_pc_grade.h): start-up gamma / LUT (no settings.bat here) and the pass off switches
+    # present grade (r1_pc_grade.h): start-up sharpen / gamma / LUT (no settings.bat here) and the pass off switches
     for key, pattern in (("PS3_DISPLAY_GAMMA", r"[0-9]{1,2}(\.[0-9]{1,4})?"), ("RFOM_LUT_MIX", r"[0-9]{1,3}"),
                          ("RFOM_LUT", r"[A-Za-z0-9_-]{1,64}(\.cube)?"),
+                         ("RSX_SHARPEN", r"[0-9](\.[0-9]{1,4})?"), ("RFOM_SHARPEN_PASS", r"[01]"),
                          ("RFOM_GAMMA_PASS", r"[01]"), ("RFOM_CVD_PASS", r"[01]")):
         value = os.environ.get(key, "")
         if re.fullmatch(pattern, value):

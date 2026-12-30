@@ -543,6 +543,8 @@ set_tests_properties(r1_movie_vsync_off PROPERTIES ENVIRONMENT RFOM_MOVIE_VSYNC=
 # per mode; in HDR before the HDR pass (OLD: on the SDR source). RFOM_CVD_PASS=0 turns it off.
 # V9: OLD RFOM_LUT / RFOM_LUT_MIX colour grading (remaster, off unless RFOM_LUT names a luts\*.cube),
 # first in the same pass; the 16^3 table in a 256x16 RGBA32F texture at t1, uploaded on the first present.
+# V6: OLD RSX_SHARPEN (0..2, engine default 0) as its own pass at the source size after FXAA, before the
+# area / HDR pass and the grade pass; the amount baked into the shader. RFOM_SHARPEN_PASS=0 turns it off.
 set(grade_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_pc_grade.h")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${grade_h}")
 file(READ "${generated}/rsx_vulkan_encode.inc" vk_source)
@@ -551,6 +553,8 @@ static VkPipeline s_r1_grade_pso[2][4];   /* [LUT][colour-blind mode] */
 static u32 s_r1_grade_obj, s_r1_cvd_obj, s_r1_lut_tex;
 static int s_r1_lut_on;
 static float s_r1_lut_tab[4096 * 4];
+static VkPipeline s_r1_sharp_pso;
+static u32 s_r1_sharp_obj;
 #include \"${mv_h}\"")
 set(grade_init "    /* RSX_HDR's present pass (kPresentHdrHLSL)")
 set(r1_rep [=[    r1_gamma_init();
@@ -562,11 +566,19 @@ set(r1_rep [=[    r1_gamma_init();
             if (r1_want && r1_grade_hlsl(r1_m, r1_l, r1_t, sizeof r1_t))
                 s_r1_grade_pso[r1_l][r1_m] = eng_helper_pso(eng_module(r1_t, RSX_SPV_STAGE_FRAGMENT, "present r1 grade"), VK_FORMAT_R8G8B8A8_UNORM);
         }
+    {   char r1_s[sizeof kR1SharpenHLSL + 48];
+        if (r1_sharpen_hlsl(r1_sharpen_amount(), r1_s, sizeof r1_s))
+            s_r1_sharp_pso = eng_helper_pso(eng_module(r1_s, RSX_SPV_STAGE_FRAGMENT, "present r1 sharpen"), VK_FORMAT_R8G8B8A8_UNORM);
+    }
 ]=])
 string(APPEND r1_rep "${grade_init}")
 r1_hook(vk_source "${grade_init}" "${r1_rep}")
 set(grade_hdr "                if (s_hdr_on && s_present_hdr_pso && vw <= 16384 && vh <= 16384) {")
-set(r1_rep [=[                /* V7/V8/V9: PS3_DISPLAY_GAMMA, the colour-blind filter and RFOM_LUT (r1_pc_grade.h) */
+set(r1_rep [=[                if (s_r1_sharp_pso) {   /* V6: RSX_SHARPEN at the source size, before everything else (OLD) */
+                    const u32 r1_so = eng_present_target(&s_r1_sharp_obj, src->w, src->h);
+                    if (r1_so) { eng_present_pass(s_r1_sharp_pso, shown, r1_so); shown = r1_so; }
+                }
+                /* V7/V8/V9: PS3_DISPLAY_GAMMA, the colour-blind filter and RFOM_LUT (r1_pc_grade.h) */
                 float r1_g; int r1_cv;
                 const int r1_lt = s_r1_lut_on && s_r1_lut_tex && eng_obj(s_r1_lut_tex) ? 1 : 0;
                 const int r1_plan = r1_grade_plan(s_hdr_on && s_present_hdr_pso, r1_lt, &r1_g, &r1_cv);
@@ -599,7 +611,9 @@ r1_hook(vk_source "${grade_free}" "${grade_free}
         for (int r1_m = 0; r1_m < 8; r1_m++) {
             if (s_r1_grade_pso[r1_m >> 2][r1_m & 3]) vkDestroyPipeline(s_dev, s_r1_grade_pso[r1_m >> 2][r1_m & 3], NULL);
             s_r1_grade_pso[r1_m >> 2][r1_m & 3] = VK_NULL_HANDLE;
-        }")
+        }
+        if (s_r1_sharp_pso) vkDestroyPipeline(s_dev, s_r1_sharp_pso, NULL);
+        s_r1_sharp_pso = VK_NULL_HANDLE;")
 # V9: the LUT texture made and its upload recorded on the first present, before this submit records.
 set(grade_lut "    if (!s_walker_tid) s_walker_tid = GetCurrentThreadId();")
 set(r1_rep [=[
@@ -618,13 +632,13 @@ set(r1_rep [=[
     }]=])
 r1_hook(vk_source "${grade_lut}" "${grade_lut}\n${r1_rep}")
 set(grade_reset "    s_obj_count = s_obj_free_count = s_retired_count = 0;")
-r1_hook(vk_source "${grade_reset}" "${grade_reset}\n    s_r1_grade_obj = s_r1_cvd_obj = s_r1_lut_tex = 0;   /* V7-V9: their objects are gone */")
+r1_hook(vk_source "${grade_reset}" "${grade_reset}\n    s_r1_grade_obj = s_r1_cvd_obj = s_r1_lut_tex = s_r1_sharp_obj = 0;   /* V6-V9: their objects are gone */")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_pc_grade test_r1_pc_grade.c)
 target_compile_definitions(test_r1_pc_grade PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_pc_grade COMMAND test_r1_pc_grade 1 "${generated}/rsx_vulkan_encode.inc")
 add_test(NAME r1_pc_grade_off COMMAND test_r1_pc_grade 0 "${generated}/rsx_vulkan_encode.inc")
-set_tests_properties(r1_pc_grade_off PROPERTIES ENVIRONMENT "RFOM_GAMMA_PASS=0;RFOM_CVD_PASS=0")
+set_tests_properties(r1_pc_grade_off PROPERTIES ENVIRONMENT "RFOM_GAMMA_PASS=0;RFOM_CVD_PASS=0;RFOM_SHARPEN_PASS=0")
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"

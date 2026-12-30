@@ -182,4 +182,42 @@ static int r1_grade_hlsl(int mode, int lut, char* out, size_t cap)
     const int n = snprintf(out, cap, "#define R1_CVD %d\n#define R1_LUT %d\n%s", mode, lut ? 1 : 0, kR1GradeHLSL);
     return n > 0 && (size_t)n < cap;
 }
+
+/* V6: OLD RSX_SHARPEN (rsx_d3d12_backend.c blit_init 2493-2494 clamp 0..2, read once; s_blit_hlsl 2336-2340
+ * `if (k.x > 0)` 4-neighbour unsharp mask at +-1 source texel, clamp sampler, first in the present pass).
+ * CE: its own pass at the source size after FXAA, before the area / HDR pass and the grade pass (OLD: sharpen,
+ * LUT, gamma, colour-blind, hdr). The mask is linear, so sharpening the source and then scaling it equals
+ * OLD's per-output-pixel mask up to the saturate. The amount is baked in (no constants: one block per frame).
+ * Engine default 0 as OLD (the launcher writes 0.25); RFOM_SHARPEN_PASS=0 turns the pass off. */
+static int r1_sharpen_pass_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RFOM_SHARPEN_PASS"); on = !(e && !strcmp(e, "0")); }
+    return on;
+}
+/* OLD's value; > 0 = the pass runs */
+static float r1_sharpen_amount(void)
+{
+    const char* e = getenv("RSX_SHARPEN"); float s = e ? (float)atof(e) : 0.0f;
+    if (s < 0.0f) s = 0.0f; if (s > 2.0f) s = 2.0f;
+    return r1_sharpen_pass_on() ? s : 0.0f;
+}
+static const char kR1SharpenHLSL[] =
+    "Texture2D<float4> src : register(t0);\n"
+    "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+    "float3 at(int2 p, int2 m) { return src.Load(int3(clamp(p, int2(0, 0), m), 0)).rgb; }\n"
+    "float4 main(VSOut i) : SV_Target {\n"
+    "  uint w, h; src.GetDimensions(w, h); const int2 m = int2(w, h) - 1; const int2 p = int2(i.pos.xy);\n"
+    "  float3 c = at(p, m);\n"
+    "  float3 n = at(p + int2(0, -1), m) + at(p + int2(0, 1), m)\n"
+    "           + at(p + int2(-1, 0), m) + at(p + int2(1, 0), m);\n"
+    "  c = saturate(c + R1_SHARP * (c * 4 - n) * 0.5);\n"
+    "  return float4(c, 1); }\n";
+/* The sharpen pass's text for amount s (exact float in the define), into out; 0 if it does not fit or s <= 0. */
+static int r1_sharpen_hlsl(float s, char* out, size_t cap)
+{
+    if (!(s > 0.0f)) return 0;
+    const int n = snprintf(out, cap, "#define R1_SHARP %.9g\n%s", (double)s, kR1SharpenHLSL);
+    return n > 0 && (size_t)n < cap;
+}
 #endif

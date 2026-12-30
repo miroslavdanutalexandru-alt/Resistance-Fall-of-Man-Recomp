@@ -219,14 +219,16 @@ class PlayTests(unittest.TestCase):
 
     def test_present_grade_env_passes_validated(self):
         with patch.dict(os.environ, dict(PS3_DISPLAY_GAMMA="0.8", RFOM_LUT="custom", RFOM_LUT_MIX="50",
-                                        RFOM_GAMMA_PASS="0", RFOM_CVD_PASS="0")):
+                                        RFOM_GAMMA_PASS="0", RFOM_CVD_PASS="0", RSX_SHARPEN="0.25",
+                                        RFOM_SHARPEN_PASS="0")):
             env = play.environment()
         self.assertEqual((env["PS3_DISPLAY_GAMMA"], env["RFOM_LUT"], env["RFOM_LUT_MIX"]), ("0.8", "custom", "50"))
         self.assertEqual((env["RFOM_GAMMA_PASS"], env["RFOM_CVD_PASS"]), ("0", "0"))
+        self.assertEqual((env["RSX_SHARPEN"], env["RFOM_SHARPEN_PASS"]), ("0.25", "0"))
         with patch.dict(os.environ, dict(PS3_DISPLAY_GAMMA="1e9", RFOM_LUT=r"..\x", RFOM_LUT_MIX="-5",
-                                        RFOM_GAMMA_PASS="2")):
+                                        RFOM_GAMMA_PASS="2", RSX_SHARPEN="0.25;x")):
             env = play.environment()
-        for key in ("PS3_DISPLAY_GAMMA", "RFOM_LUT", "RFOM_LUT_MIX", "RFOM_GAMMA_PASS"):
+        for key in ("PS3_DISPLAY_GAMMA", "RFOM_LUT", "RFOM_LUT_MIX", "RFOM_GAMMA_PASS", "RSX_SHARPEN"):
             self.assertNotIn(key, env)
 
     def test_texture_packs_use_game_root_not_private_save_stage(self):
