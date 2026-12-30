@@ -213,6 +213,10 @@ ${run}")
     add_executable(test_ce_packets test_ce_packets.c "${video}/rsx_dispatch.c")
     target_include_directories(test_ce_packets PRIVATE "${video}" "${R1_CE_ROOT}/include")
     add_test(NAME r1_ce_packets COMMAND test_ce_packets)
+# Y16: odd-sized BC (HUD/menu DXT) stays exact on the Vulkan engine; OLD's D3D12 RGBA8 path is not needed.
+add_executable(test_y16_bc_unaligned test_y16_bc_unaligned.c "${video}/rsx_texture_layout.c")
+target_include_directories(test_y16_bc_unaligned PRIVATE "${video}" "${R1_CE_ROOT}/include")
+add_test(NAME r1_y16_bc_unaligned COMMAND test_y16_bc_unaligned "${generated}/rsx_vulkan_engine.c" "${video}/rsx_vulkan_encode.inc")
 endif()
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
