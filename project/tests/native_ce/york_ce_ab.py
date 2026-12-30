@@ -68,6 +68,11 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
     "gcc": {"0": ("gcc", {"R1_NATIVE_JOBS": "107"}), "1": ("gcc", {})},
     # same, with R1_NJ_STATS (on under RFOM_BENCH): native vs lifted entries and igGeomCullClip job ms per arm
     "njstats": {"0": ("njstats", {"R1_NATIVE_JOBS": "107"}), "1": ("njstats", {"R1_NATIVE_JOBS": "707"})},
+    # diagnostic frame profile, --pattern 01 (no speed claim): ms/frame buckets per arm -- PPU waits (waitstat),
+    # thread CPU + samples (RFOM_PROFILE), GPU busy (gputime), RSX thread drain/draw/present/idle (fifo busy)
+    "frameprof": {m: ("njstats", {"R1_NATIVE_JOBS": j, "RFOM_PROFILE": "1", "RFOM_GPU_TIMING": "1",
+                                  "RFOM_WAITSTAT": "1", "PS3RECOMP_RSX_FIFO_BUSY": "1"})
+                  for m, j in (("0", "107"), ("1", "707"))},
     # diagnostic, --pattern 1: R1_GCC_CAP slots of igGeomCullClip into stage\logs\gcc_cap.bin (gcc_split fixture input)
     "gcccap": {"1": ("gcccap", {"R1_GCC_CAP": "400"})},
 }
