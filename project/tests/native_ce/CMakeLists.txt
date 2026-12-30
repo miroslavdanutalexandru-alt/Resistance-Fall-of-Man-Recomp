@@ -314,6 +314,57 @@ ${run}")
     target_include_directories(test_ce_packets PRIVATE "${video}" "${R1_CE_ROOT}/include")
     add_test(NAME r1_ce_packets COMMAND test_ce_packets)
 endif()
+# C21: SET_WINDOW_OFFSET moves the viewport, scissor and clear rectangle (OLD RSX_WINDOW_OFFSET,
+# r1_window_offset.h); RSX_WINDOW_OFFSET=0 ignores it.
+include(source_hook.cmake)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/r1_window_offset.h")
+file(READ "${generated}/rsx_draw_engine.c" engine)
+set(wo_fn "static int eng_scissor_written_empty(u32 hr, u32 vr)")
+r1_hook(engine "${wo_fn}" "#include \"${CMAKE_CURRENT_SOURCE_DIR}/r1_window_offset.h\"\n${wo_fn}")
+r1_hook(engine "    const u32 gx = hr & 0xFFFFu, gw = hr >> 16;"
+    "    const u32 r1wo = rsx_dsp_reg(&g.rsx, R1_M_WINDOW_OFFSET);
+    const u32 gx = (hr & 0xFFFFu) + r1_wo_x(r1wo), gw = hr >> 16;")
+r1_hook(engine "    const u32 gy = vr & 0xFFFFu, gh = vr >> 16;"
+    "    const u32 gy = (vr & 0xFFFFu) + r1_wo_y(r1wo), gh = vr >> 16;")
+r1_hook(engine "    const u32 gx = hr & 0xFFFFu, gw = hr >> 16, gy = vr & 0xFFFFu, gh = vr >> 16;"
+    "    const u32 r1wo = rsx_dsp_reg(&g.rsx, R1_M_WINDOW_OFFSET);
+    const u32 gx = (hr & 0xFFFFu) + r1_wo_x(r1wo), gw = hr >> 16, gy = (vr & 0xFFFFu) + r1_wo_y(r1wo), gh = vr >> 16;")
+r1_hook(engine "    rsx_dsp_get_viewport(&g.rsx, &vp);"
+    "    rsx_dsp_get_viewport(&g.rsx, &vp);
+    if (vp.scale[0] != 0.0f || vp.translate[0] != 0.0f)
+        r1_wo_viewport(rsx_dsp_reg(&g.rsx, R1_M_WINDOW_OFFSET), vp.x, vp.y, vp.w, vp.h,
+                       g.surfaces[target].w, g.surfaces[target].h, vp.translate);")
+file(CONFIGURE OUTPUT "${generated}/rsx_draw_engine.c" CONTENT "@engine@" @ONLY)
+# The test compiles CE's own (hooked) scissor and clear functions, cut from the generated engine.
+string(FIND "${engine}" "${wo_fn}" wo_a)
+string(FIND "${engine}" "static void eng_point_row(" wo_b)
+string(FIND "${engine}" "static int eng_clear_rect(" wo_c)
+string(FIND "${engine}" "static void sink_clear(" wo_d)
+if(wo_a LESS 0 OR wo_b LESS wo_a OR wo_c LESS 0 OR wo_d LESS wo_c)
+    message(FATAL_ERROR "C21: CE scissor/clear functions moved")
+endif()
+math(EXPR wo_n1 "${wo_b} - ${wo_a}")
+math(EXPR wo_n2 "${wo_d} - ${wo_c}")
+string(SUBSTRING "${engine}" ${wo_a} ${wo_n1} wo_part1)
+string(SUBSTRING "${engine}" ${wo_c} ${wo_n2} wo_part2)
+file(CONFIGURE OUTPUT "${generated}/r1_wo_cut.c" CONTENT "#include <stdlib.h>
+#include \"rsx_dispatch.h\"
+#include \"${CMAKE_CURRENT_SOURCE_DIR}/r1_window_offset.h\"
+#define M_SCISSOR_HORIZONTAL  0x08C0
+#define M_SCISSOR_VERTICAL    0x08C4
+static struct { rsx_dispatch rsx; } g;
+@wo_part1@
+@wo_part2@
+rsx_dispatch* r1_wo_rsx(void) { return &g.rsx; }
+void r1_wo_scissor(u32 w, u32 h, u32 out[4]) { eng_scissor_rect(w, h, out); }
+int r1_wo_clear(const rsx_dsp_surface* sf, u32 w, u32 h, u32 out[4]) { return eng_clear_rect(sf, w, h, out, 1); }
+" @ONLY)
+add_executable(test_r1_window_offset test_r1_window_offset.c "${generated}/r1_wo_cut.c")
+target_include_directories(test_r1_window_offset PRIVATE "${video}" "${R1_CE_ROOT}/include")
+target_compile_definitions(test_r1_window_offset PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_window_offset COMMAND test_r1_window_offset 1 "${generated}/rsx_draw_engine.c")
+add_test(NAME r1_window_offset_off COMMAND test_r1_window_offset 0 "${generated}/rsx_draw_engine.c")
+set_tests_properties(r1_window_offset_off PROPERTIES ENVIRONMENT RSX_WINDOW_OFFSET=0)
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
