@@ -3,7 +3,11 @@
   kick: SPU_POLL_KICK_WAKE=0 (0) vs default on (1), both on the R1_CE_SPU_FAST=ON executable.
   fast: R1_CE_SPU_FAST=OFF executable (0) vs ON (1), kick-wake on in both.
 Executables are pinned snapshots under BASE/york-ce-ab-exe/<arm>. Same York stage, settings and checks as
-york_ab.py (native 1080p, RFOM_BENCH 12 s settle + 30 s, saves verified before and after)."""
+york_ab.py (native 1080p, RFOM_BENCH 12 s settle + 30 s, saves verified before and after).
+Not measured here: 6b47a35 (play.py's RSX_UPSCALE fit). It only acts with FSR=1, these runs pin FSR=0 and
+RSX_SCALE=1.5 (the fit would give 1.5 -> 1.0, not settings.bat's 3 -> 1.5), and its effect is a fixed pixel count
+(4x fewer scene pixels at 3 / 0.5) that play.py's own output shows offline. A CE FSR=1 timing pair waits for the V1
+scene-alpha merge fix."""
 import argparse
 import csv
 import os
@@ -20,10 +24,11 @@ from profile_level40 import BASE, LOCK, verify_desktop
 from york_ab import CE_STAGE, acquire, metrics, verify_render
 
 EXES = BASE / "york-ce-ab-exe"
-PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; fast0 is filled in after its build
-    "fast1": ("13DE9188142E92D365AF82A66B18D03451ED46F3BF1EE00E320753C535B9CC98",
-              "D9A73AFDD5C3E8B4122F0947BC1AA54C3C0F7FACDA81818D29E7BC054F8C39C6"),
-    "fast0": (None, None),
+PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (fast1_pre/ = the older ON snapshot)
+    "fast1": ("A377AE7315A8087BC505955450EEFE083A050FF07B58186F8BAD5E3A97A2E5FB",
+              "7423DE64A9C9CFC93371FDA19482A7564D4C1969559B1E0DBBF02455C33EB7D4"),
+    "fast0": ("DEC079355D7DC9017A66F8F3CD617503AE4A25ABB306D51C218466BFCEBEB2DE",
+              "25A1374835FBDA55598C687CA494392766E38EC6EACEC0CB750A6197952614C1"),
 }
 SERIES = {   # series -> {mode: (exe arm, extra env)}
     "kick": {"0": ("fast1", {"SPU_POLL_KICK_WAKE": "0"}), "1": ("fast1", {})},
