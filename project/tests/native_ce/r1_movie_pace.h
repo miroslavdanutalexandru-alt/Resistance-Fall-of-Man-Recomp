@@ -8,8 +8,8 @@
  * average arrival period x 0.999 (8+ gaps of 12-100 ms, else 29.97 fps), at most 40% of a period. A
  * late frame goes out at once and the slots follow it. RFOM_MOVIE_PACE=0 turns it off; RFOM_MOVIE_LFC=0
  * (OLD: LFC off) turns it off as well, as OLD only held while LFC was active.
- * OLD's LFC repeats (RFOM_MOVIE_LFC presents between frames) are not ported: CE presents from the
- * thread that walks the command buffer, with no idle thread to send them. */
+ * OLD's LFC repeats (RFOM_MOVIE_LFC presents between frames): C5(b), r1_movie_lfc.h, sent from the
+ * walker thread's idle wait. */
 #ifndef R1_MOVIE_PACE_H
 #define R1_MOVIE_PACE_H
 #include <stdlib.h>

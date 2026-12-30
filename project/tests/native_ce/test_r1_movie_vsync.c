@@ -108,7 +108,11 @@ int main(int argc, char** argv)
             char* t = (char*)malloc((size_t)sz + 1);
             size_t got = fread(t, 1, (size_t)sz, fp); t[got] = 0; fclose(fp);
             for (char *r = t, *w = t;; r++) { if (*r != '\r') *w++ = *r; if (!*r) break; }
-            CHECK(file_has(t, "r1_movie_vsync.h\"\nstatic int s_r1_movie_fifo, s_r1_imm_ok = 1;\nstatic r1_movie_vsync_state s_r1_mvs;\nstatic void eng_submit("));
+            {   /* later hooks (C5(c), prof, C5(b)) also go in before eng_submit */
+                const char* d = strstr(t, "r1_movie_vsync.h\"\nstatic int s_r1_movie_fifo, s_r1_imm_ok = 1;\nstatic r1_movie_vsync_state s_r1_mvs;\n");
+                const char* e = strstr(t, "static void eng_submit(");
+                CHECK(d && e && d < e);
+            }
             CHECK(file_has(t, "const int r1_mw = r1_movie_vsync_step(&s_r1_mvs, r1_movie_now_ms(), s_vsync, r1_movie_on_screen(),"));
             CHECK(file_has(t, "s_r1_movie_fifo = r1_mw;\n            vkDeviceWaitIdle(s_dev);\n            if (eng_swapchain_create() != 0)"));
             CHECK(file_has(t, "if (pms[r1_i] == VK_PRESENT_MODE_IMMEDIATE_KHR) s_r1_imm_ok = 1;\n    if (!s_vsync && !s_r1_movie_fifo"));   /* C8 adds && !s_r1_pds_fifo */

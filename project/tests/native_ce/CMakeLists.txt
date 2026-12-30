@@ -650,7 +650,7 @@ r1_hook(vk_source "${mv_pm}" "    s_r1_imm_ok = 0;
     if (!s_vsync && !s_r1_movie_fifo) {")
 # C5(c): OLD RFOM_MOVIE_PACE: on the VRR movie path an early movie frame waits for its slot (last movie
 # present + average period, at most 40% of it) before the present (r1_movie_pace.h); RFOM_MOVIE_PACE=0
-# turns it off. Skipped while CE's own pacer (RSX_PRESENT_PACE) is on. OLD's LFC repeats are not ported.
+# turns it off. Skipped while CE's own pacer (RSX_PRESENT_PACE) is on. OLD's LFC repeats: C5(b) below.
 set(mpace_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_movie_pace.h")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mpace_h}")
 r1_hook(vk_source "${mv_sub}" "#include \"${mpace_h}\"
@@ -683,12 +683,31 @@ ${rprof_enc}
 set(rprof_pres "        const VkResult pr = vkQueuePresentKHR(s_queue, &pi);")
 r1_hook(vk_source "${rprof_pres}" "        if (s_r1_prof.on) r1_rsx_prof_frame(&s_r1_prof, r1_rsx_prof_now_us());   /* D1 */
 ${rprof_pres}")
+# C5(b): OLD RFOM_MOVIE_LFC repeats: on the VRR movie path the final frame is also blitted into a kept
+# image, and main.cpp's frame-clock idle wait presents it again at t0 + i * period / k
+# (r1_movie_lfc_wait_us / r1_movie_lfc_tick, r1_movie_lfc.h). RFOM_MOVIE_LFC_REPEATS=0 turns them off.
+set(lfc_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_movie_lfc.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${lfc_h}")
+r1_hook(vk_source "${mv_sub}" "#define R1_LFC_ENGINE
+#include \"${lfc_h}\"
+${mv_sub}")
+set(lfc_blit "VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);")
+r1_hook(vk_source "${lfc_blit}" "${lfc_blit}
+                if (r1_lfc_vrr()) r1_lfc_keep(src, &bl, part);   /* C5(b) */")
+r1_hook(vk_source "${rprof_pres}" "${rprof_pres}
+        r1_lfc_presented(pr);   /* C5(b) */")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_movie_pace test_r1_movie_pace.c)
 target_compile_definitions(test_r1_movie_pace PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_movie_pace COMMAND test_r1_movie_pace 1 "${generated}/rsx_vulkan_encode.inc")
 add_test(NAME r1_movie_pace_off COMMAND test_r1_movie_pace 0 "${generated}/rsx_vulkan_encode.inc")
 set_tests_properties(r1_movie_pace_off PROPERTIES ENVIRONMENT RFOM_MOVIE_PACE=0)
+add_executable(test_r1_movie_lfc test_r1_movie_lfc.c)
+target_compile_definitions(test_r1_movie_lfc PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_movie_lfc COMMAND test_r1_movie_lfc 1 "${generated}/rsx_vulkan_encode.inc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main.cpp")
+add_test(NAME r1_movie_lfc_off COMMAND test_r1_movie_lfc 0 "${generated}/rsx_vulkan_encode.inc")
+set_tests_properties(r1_movie_lfc_off PROPERTIES ENVIRONMENT RFOM_MOVIE_LFC_REPEATS=0)
 add_executable(test_r1_rsx_prof test_r1_rsx_prof.c)
 target_compile_definitions(test_r1_rsx_prof PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_rsx_prof COMMAND test_r1_rsx_prof "${generated}/rsx_vulkan_encode.inc"

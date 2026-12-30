@@ -25,8 +25,11 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   refresh rate such as 144 or 165 Hz, a movie frame that arrives early now waits
   for its slot (at most 40% of a frame), as in the old renderer, so the uneven
   hand-over from the game no longer shows as judder. `RFOM_MOVIE_PACE=0` turns it
-  off. The old renderer's repeated movie frames (`RFOM_MOVIE_LFC`) are not in the
-  CE build yet.
+  off. Each movie frame is also shown again halfway to the next one, as in the old
+  renderer, so a 30 fps movie reaches the screen 60 times a second and stays inside
+  the display's VRR range instead of flickering below it. `RFOM_MOVIE_LFC=N`
+  forces N presents per frame, `RFOM_MOVIE_LFC=0` turns off the repeats and the
+  wait, `RFOM_MOVIE_LFC_REPEATS=0` only the repeats.
 
 - Sharper shadows in the CE build (Vulkan): shadow maps are drawn at their own
   scale again, as in the old renderer (`RFOM_SHADOW_SCALE`, default the Render

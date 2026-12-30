@@ -239,6 +239,15 @@ extern "C" void* cellGcm_fifo_kick_event(void);   /* RSX_SPINWAIT=4 */
 extern "C" int ps3_host_core_scarce(void);       /* sys_ppu_thread.c, PORT_CORE_SCARCE */
 extern "C" uint32_t cellGcm_get_flip_mode(void);
 extern "C" int cellVdec_movie_active(unsigned window_ms);
+#ifdef R1_NATIVE_CE_HOST
+/* C5(b) movie LFC repeats (tests/native_ce/r1_movie_lfc.h): us until the next one is due (-1 = none),
+ * and present it when due. The idle wait below wakes for them. */
+extern "C" long long r1_movie_lfc_wait_us(void);
+extern "C" void r1_movie_lfc_tick(void);
+#else
+static inline long long r1_movie_lfc_wait_us(void) { return -1; }
+static inline void r1_movie_lfc_tick(void) {}
+#endif
 
 /* Resistance port (v86): the vblank clock in microseconds from QPC.
  * GetTickCount64 only moves in ~15.6 ms steps (timeBeginPeriod does not
@@ -349,7 +358,10 @@ static DWORD WINAPI frame_clock(LPVOID)
                 fprintf(stderr, "[rsx] frame clock idle: RSX_SPINWAIT=%d%s\n", spin,
                         e && *e ? "" : spin == 4 ? " (default: kick-event wait, few cores)" : " (default: spin)");
             }
-            if (!spin) Sleep(4);
+            if (!spin) {
+                const long long lw = r1_movie_lfc_wait_us();
+                Sleep(lw >= 0 && lw < 4000 ? (DWORD)(lw / 1000) : 4);
+            }
             else {
                 static uint32_t last_put = 0;
                 uint32_t p0 = cellGcm_rsx_put_snapshot();
@@ -362,9 +374,11 @@ static DWORD WINAPI frame_clock(LPVOID)
                      * RSX_SPINWAIT=2 restores the 2 ms + Sleep(1) behaviour. */
                     ULONGLONG t0 = GetTickCount64();
                     if (spin == 2) {
-                        while (cellGcm_rsx_put_snapshot() == p0 && GetTickCount64() - t0 < 2)
+                        while (cellGcm_rsx_put_snapshot() == p0 && GetTickCount64() - t0 < 2 &&
+                               r1_movie_lfc_wait_us() != 0)
                             SwitchToThread();
-                        if (cellGcm_rsx_put_snapshot() == p0) Sleep(1);
+                        const long long lw = r1_movie_lfc_wait_us();
+                        if (cellGcm_rsx_put_snapshot() == p0 && !(lw >= 0 && lw < 1500)) Sleep(1);
                     } else if (spin == 4) {
                         /* RSX_SPINWAIT=4 (frame-clock kick wait, after the inFAMOUS 2 PC
                          * port's 0006-frame-clock-kick-wait, MIT): spin RSX_SPIN_US (150),
@@ -392,6 +406,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                             if (cellGcm_rsx_put_snapshot() != p0) break;
                             const long long now_s = fc_us();
                             if (now_s - next_tick >= 0) break;
+                            if (r1_movie_lfc_wait_us() == 0) break;   /* C5(b): a movie repeat is due */
                             if (now_s - ts < spin_us) {
                                 if (++k & 63u) YieldProcessor(); else SwitchToThread();
                                 continue;
@@ -409,7 +424,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                     } else {
                         unsigned k = 0;
                         while (cellGcm_rsx_put_snapshot() == p0 &&
-                               fc_us() - next_tick < 0) {
+                               fc_us() - next_tick < 0 && r1_movie_lfc_wait_us() != 0) {
                             if (++k & 63u) YieldProcessor(); else SwitchToThread();
                         }
                     }
@@ -417,6 +432,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                 last_put = cellGcm_rsx_put_snapshot();
             }
         }
+        r1_movie_lfc_tick();   /* C5(b): present a due movie repeat (rare: movies on the VRR path) */
         long long now = fc_us();
 
 #ifdef _WIN32
