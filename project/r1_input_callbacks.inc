@@ -1,4 +1,6 @@
 volatile u32 g_pad_data_ea0;
+void r1_pad_sweep_end(void);    /* r1_ce_window.c */
+void r1_install_window(void);   /* r1_ce_window.c */
 int osk_native_win32_input_active(void) { return g_rfom_input_block; }
 
 static void r1_report(void* user, u32 port, u32 ea, u32 setting, CellPadData* data)
@@ -55,6 +57,7 @@ static void r1_report(void* user, u32 port, u32 ea, u32 setting, CellPadData* da
 static int r1_host_input(void* user, int focused, CellPadHostInput* out)
 {
     static int loaded;
+    r1_pad_sweep_end();
     if (!loaded) { ctl_extra_load(); loaded = 1; }
     PadHostState* hs = &s_host_state[0];
     memset(hs, 0, sizeof *hs);
@@ -83,6 +86,7 @@ static int r1_host_input(void* user, int focused, CellPadHostInput* out)
 void r1_install_input(void)
 {
     rsx_host_window_escape_closes(0);
+    r1_install_window();
     cellPad_set_host_input(r1_host_input, NULL);
     cellPad_set_output_filter(r1_report, NULL);
     cellpad_set_glyph_pref(getenv("RFOM_PAD_GLYPHS"));

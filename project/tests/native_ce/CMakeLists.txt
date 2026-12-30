@@ -194,6 +194,28 @@ elseif(R1_CE_D24_ROUND OR R1_CE_PASS_TRACE)
 else()
     set(y_engine "${video}/rsx_vulkan_engine.c")
 endif()
+# C1/C2/C33/C34: R1's PC window rules (project/r1_ce_window.c) see the engine window's messages first.
+# The filter stays NULL in the headless harness.
+include(source_hook.cmake)
+file(READ "${y_engine}" vk_engine)
+if(y_engine STREQUAL "${video}/rsx_vulkan_engine.c")
+    list(REMOVE_ITEM sources "${video}/rsx_vulkan_engine.c")
+    list(APPEND sources "${generated}/rsx_vulkan_engine.c")
+endif()
+set(proc "static LRESULT CALLBACK eng_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)")
+r1_hook(vk_engine "${proc}"
+    "int (*volatile r1_window_filter)(void*, unsigned, uintptr_t, intptr_t, intptr_t*);\n${proc}")
+set(mouse "    /* The mouse, for a port played with it (rsx_host_mouse.h); and Escape,")
+r1_hook(vk_engine "${mouse}" "    { intptr_t r1r = 0;
+      int (*r1f)(void*, unsigned, uintptr_t, intptr_t, intptr_t*) = r1_window_filter;
+      if (r1f && r1f(hwnd, msg, (uintptr_t)wp, (intptr_t)lp, &r1r)) return (LRESULT)r1r; }\n${mouse}")
+file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_engine.c" CONTENT "@vk_engine@" @ONLY)
+set(y_engine "${generated}/rsx_vulkan_engine.c")
+add_executable(test_r1_window test_r1_window.c)
+target_include_directories(test_r1_window PRIVATE "${R1_CE_ROOT}/libs/input" "${R1_CE_ROOT}/include")
+target_compile_definitions(test_r1_window PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(test_r1_window PRIVATE user32 gdi32)
+add_test(NAME r1_window COMMAND test_r1_window "${y_engine}")
 # Y16: odd-sized BC (HUD/menu DXT) stays exact on the Vulkan engine; OLD's D3D12 RGBA8 path is not needed.
 add_executable(test_y16_bc_unaligned test_y16_bc_unaligned.c "${video}/rsx_texture_layout.c")
 target_include_directories(test_y16_bc_unaligned PRIVATE "${video}" "${R1_CE_ROOT}/include")
