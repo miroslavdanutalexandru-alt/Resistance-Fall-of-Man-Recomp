@@ -502,6 +502,38 @@ add_test(NAME r1_hud169_old_name_off COMMAND test_r1_hud169 0 "${generated}/rsx_
 set_tests_properties(r1_hud169_old_name_off PROPERTIES ENVIRONMENT RFOM_HUD_169=0)
 add_test(NAME r1_hud169_noedges COMMAND test_r1_hud169 2 "${generated}/rsx_draw_engine.c")
 set_tests_properties(r1_hud169_noedges PROPERTIES ENVIRONMENT RFOM_HUD_EDGES=0)
+# C5: OLD RFOM_MOVIE_VSYNC: movies present with v-sync (FIFO swap chain, rebuilt at movie start/end)
+# where 30 fps divides the refresh, the rate is unknown or there are no tearing presents
+# (r1_movie_vsync.h); RFOM_MOVIE_VSYNC=0 turns it off.
+set(mv_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_movie_vsync.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mv_h}")
+file(READ "${generated}/rsx_vulkan_encode.inc" vk_source)
+set(mv_sub "static void eng_submit(u32 present_surface, int wait)")
+r1_hook(vk_source "${mv_sub}" "#include \"${mv_h}\"
+static int s_r1_movie_fifo, s_r1_imm_ok = 1;
+static r1_movie_vsync_state s_r1_mvs;
+${mv_sub}")
+set(mv_pres "    if (present_surface && !s_headless && s_swap) {")
+r1_hook(vk_source "${mv_pres}" "    if (present_surface && !s_headless && s_swap) {
+        const int r1_mw = r1_movie_vsync_step(&s_r1_mvs, r1_movie_now_ms(), s_vsync, r1_movie_on_screen(),
+                                              s_r1_imm_ok, r1_movie_display_period_us);
+        if (r1_mw != s_r1_movie_fifo) {
+            s_r1_movie_fifo = r1_mw;
+            vkDeviceWaitIdle(s_dev);
+            if (eng_swapchain_create() != 0) fprintf(stderr, \"[RSX vulkan] could not remake the swap chain\\n\");
+        }
+    }
+${mv_pres}")
+set(mv_pm "    if (!s_vsync) {")
+r1_hook(vk_source "${mv_pm}" "    s_r1_imm_ok = 0;
+    for (u32 r1_i = 0; r1_i < npm; r1_i++) if (pms[r1_i] == VK_PRESENT_MODE_IMMEDIATE_KHR) s_r1_imm_ok = 1;
+    if (!s_vsync && !s_r1_movie_fifo) {")
+file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
+add_executable(test_r1_movie_vsync test_r1_movie_vsync.c)
+target_compile_definitions(test_r1_movie_vsync PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_movie_vsync COMMAND test_r1_movie_vsync 1 "${generated}/rsx_vulkan_encode.inc")
+add_test(NAME r1_movie_vsync_off COMMAND test_r1_movie_vsync 0 "${generated}/rsx_vulkan_encode.inc")
+set_tests_properties(r1_movie_vsync_off PROPERTIES ENVIRONMENT RFOM_MOVIE_VSYNC=0)
 file(CONFIGURE OUTPUT "${generated}/cellGcmSys.c" CONTENT "@patched@" @ONLY NEWLINE_STYLE LF)
 add_library(r1_native_ce_video OBJECT EXCLUDE_FROM_ALL ${sources}
     "${generated}/cellGcmSys.c" "${generated}/rsx_draw_engine.c"
