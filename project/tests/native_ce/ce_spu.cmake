@@ -102,7 +102,7 @@ volatile long long g_r1_native_jobs = -1;
 long long r1_native_jobs_init(void)
 {
     const char* e = getenv(\"R1_NATIVE_JOBS\");
-    long long m = e ? strtoll(e, 0, 16) & 0xFF : 0;
+    long long m = e ? strtoll(e, 0, 16) & 0x1FF : 0x107; /* default: eC080 12940/12200, eC400 12F40 + CC78 (bit-exact fixtures); R1_NATIVE_JOBS=0 = lifted */
     if (m) fprintf(stderr, \"[r1-native-jobs] mask 0x%llX\\n\", m);
     g_r1_native_jobs = m;
     return m;
@@ -184,6 +184,14 @@ unsigned long spu_raw_host_tid(unsigned n)
                     if ((!holder || priority >= holder) && GetTickCount64() - peer->busy_since < 50) continue;
                 }")
     endif()
+    # PORT_AUDIO_SPU_BOOST: raise the lane while it runs the sound list (OLD port).
+    r1_hook(spurs "static DWORD WINAPI spurs_pm_worker(LPVOID p)"
+        "#include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/audio_lane_boost.inc\"\nstatic DWORD WINAPI spurs_pm_worker(LPVOID p)")
+    r1_hook(spurs "ps3_tprof_thread('S', (uint32_t)slot->spu_num);"
+        "ps3_tprof_thread('S', (uint32_t)slot->spu_num);\n    int r1_lane_prio = R1_LANE_PRIO_UNSET;")
+    r1_hook(spurs "        spu_run_policy_module(slot->fn, slot->image_id, slot->pm, slot->pm_size,"
+        "        r1_audio_lane_prio(&r1_lane_prio, slot->wid);\n        spu_run_policy_module(slot->fn, slot->image_id, slot->pm, slot->pm_size,")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/audio_lane_boost.inc")
     if(WIN32 AND R1_CE_SPU_STOP_FIXTURE)
         include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/spu_fixture/workers.cmake")
         r1_track_spurs()

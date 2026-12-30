@@ -30,7 +30,7 @@ for n, pick in enumerate(picks):
         raise SystemExit(f"{name} not found")
     func = m.group(0)
     looped, sites, _ = sl.process(func)
-    if not sites:
+    if not sites and not (native and len(bit) > 1 and bit[1] == "goto"):
         raise SystemExit(f"{name}: no self-loop site")
     if native:
         looped, done = nj.process(looped, {int(entry, 16): int(bit[0])})

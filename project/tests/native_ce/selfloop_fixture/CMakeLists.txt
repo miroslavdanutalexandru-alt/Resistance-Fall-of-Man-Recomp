@@ -64,3 +64,26 @@ target_include_directories(test_r1_native_jobs_fast PRIVATE "${CMAKE_CURRENT_BIN
     "${spu}" "${R1_CE_ROOT}/runtime" "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
 add_test(NAME r1_native_jobs_fast COMMAND test_r1_native_jobs_fast)
 set_tests_properties(r1_native_jobs_fast PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "SPU_SELFLOOP=unset:;R1_NATIVE_JOBS=unset:")
+
+# Direct-goto job loops (tools/r1_native_jobs.py goto kind): lifted vs gated
+# native kernel, normal and R1_CE_SPU_FAST flags.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/njg")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extract.py" --native
+    "${R1_CE_SPU_RELIFT}" "${CMAKE_CURRENT_BINARY_DIR}/njg/cases.inc" jobmod_d9df1fae6681_eC400:CC78:8:goto
+    COMMAND_ERROR_IS_FATAL ANY)
+foreach(v IN ITEMS "" _fast)
+    add_executable(test_r1_native_goto${v} test_gotoloop.c)
+    target_compile_features(test_r1_native_goto${v} PRIVATE c_std_17)
+    target_compile_options(test_r1_native_goto${v} PRIVATE -fno-strict-aliasing -fwrapv /arch:AVX2
+        /clang:-ffp-contract=off /O2 "/FI${R1_CE_SPU_ABI}")
+    target_compile_definitions(test_r1_native_goto${v} PRIVATE R1NJ_TEST SPU_INLINE_CH SPU_LS_NO_DBG SPU_USE_DISPATCH_MT
+        SPU_XF_NO_EXACT SPU_XF_RZ_TRUST PORT_REQUIRE_X86_64_V3=1 _CRT_SECURE_NO_WARNINGS)
+    if(v)
+        target_compile_options(test_r1_native_goto${v} PRIVATE /GS-)
+        target_compile_definitions(test_r1_native_goto${v} PRIVATE SPU_LS_PROBES=0)
+    endif()
+    target_include_directories(test_r1_native_goto${v} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/njg" "${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "${spu}" "${R1_CE_ROOT}/runtime" "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
+    add_test(NAME r1_native_goto${v} COMMAND test_r1_native_goto${v})
+    set_tests_properties(r1_native_goto${v} PROPERTIES TIMEOUT 300)
+endforeach()

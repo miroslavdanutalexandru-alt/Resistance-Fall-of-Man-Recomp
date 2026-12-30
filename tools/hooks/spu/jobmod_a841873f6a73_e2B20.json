@@ -1,0 +1,33 @@
+{
+"pre": {},
+"preamble": [
+{
+"at": 2,
+"ctx": "#include \"spu_recomp.h\"",
+"rm": [],
+"add": [
+"#include <stdlib.h>",
+"/* RFOM grass hang: free block 0 of buffer 1 (the one the job allocated), was block 1. RFOM_GRASS_FIX=0 = original. */",
+"static int rfom_grass_fix(void) { static int on = -1; if (on < 0) { const char* e = getenv(\"RFOM_GRASS_FIX\"); on = !(e && e[0] == '0'); } return on; }"
+]
+}
+],
+"post": {
+"jobmod_a841873f6a73_e2B20_spu_func_00005420": [
+{
+"at": 12,
+"ctx": "        S_4 = spu_il(1);",
+"rm": ["        S_5 = spu_il(1);"],
+"add": ["        S_5 = spu_il(rfom_grass_fix() ? 0 : 1);"]
+}
+],
+"jobmod_a841873f6a73_e2B20_spu_func_000043C0": [
+{
+"at": 1137,
+"ctx": "        S_4 = spu_il(1);",
+"rm": ["        S_5 = spu_il(1);"],
+"add": ["        S_5 = spu_il(rfom_grass_fix() ? 0 : 1);"]
+}
+]
+}
+}

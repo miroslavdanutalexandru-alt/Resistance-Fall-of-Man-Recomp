@@ -6,6 +6,20 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
+- CE build: the per-frame render bucket sort (the game's SPU bucketer job) now
+  runs as native C++ on the PPU, byte-for-byte the same output as the SPU job
+  (checked by a test over 72 cases). `RFOM_NATIVE_BUCKETER=0` = the SPU job.
+- CE build: the hottest sound-mixer SPU job loops (eC080 and eC400 filters, four
+  loops) now run as native kernels by default, each tested bit-exact against the
+  SPU code. `R1_NATIVE_JOBS=0` = the lifted SPU code.
+- CE build: fewer sound cut-outs at low frame rates. The SPU lane that runs the
+  game's sound list gets above-normal priority while it runs it, as in the old
+  port, so a busy CPU no longer starves the mixer. `PORT_AUDIO_SPU_BOOST=0` = off,
+  `2` = highest.
+- Fixed a rare hang when walking through grass (about 1 in 10 walks in level 1).
+  The effects SPU job freed a different buffer block from the one it used, so its
+  buffers ran out. It now frees the right block, in both the old and CE builds.
+  `RFOM_GRASS_FIX=0` = the original behaviour.
 - CE build (Vulkan), FSR on: FSR's picture is now copied back over the game's
   scene without FSR's own alpha channel. The game keeps a mask in that alpha, and
   the old renderer showed only the HUD on black until it got the same fix. Turn

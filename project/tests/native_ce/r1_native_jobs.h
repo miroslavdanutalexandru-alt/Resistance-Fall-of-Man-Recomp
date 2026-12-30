@@ -12,8 +12,10 @@
  *   2  jobmod eC400 0x12F40  the 0x12940 filter in eC400 (York hot)
  *   3..7 jobmod eC080 0x11F80 / 0x12700 / 0x12780 / 0x12BC0 / 0x12F98
  *        (smaller loops of the same job)
+ *   8  jobmod eC400 0x0CC78  biquad over a block, direct-goto loop (goto kind:
+ *      also declines while SPU interrupts are enabled)
  *
- * R1_NATIVE_JOBS=<hex mask> (read once; default 0 = all off, lifted only).
+ * R1_NATIVE_JOBS=<hex mask> (read once; default 0x107 = bits 0, 1, 2, 8; 0 = lifted only).
  * A kernel declines (nothing written, the lifted body runs) when its bit is
  * clear or a local-store diagnostic is armed (g_spu_ls_rdiag / g_spu_ls_wdiag
  * not 0: SPU_LS_WATCH, SPU_SMC_WATCH, SPU_LS_LOWREAD, SPU_WWS_PROBE, or not yet

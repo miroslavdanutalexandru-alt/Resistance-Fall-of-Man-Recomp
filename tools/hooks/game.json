@@ -68,6 +68,14 @@
 ]
 },
 {
+"at": 53,
+"ctx": "        ctx->lr = R_lr = 0x00070470; func_000D8800(ctx); DRAIN_TRAMPOLINE(ctx); _RCX_RL;",
+"rm": [],
+"add": [
+"        if (rfom_native_bucketer(ctx, (uint32_t)R_30)) goto loc_00070620;   /* native IGG::SpuBucketer, no SPU job */"
+]
+},
+{
 "at": 176,
 "ctx": "        ctx->gpr[1] = R_1 = R_1 + (int64_t)(0xC0);",
 "rm": [
@@ -1426,7 +1434,8 @@
 "extern \"C\" int rfom_unlock_skill(void);   /* PORT_CHEAT_UNLOCK (project/rfom_cheats.cpp) */",
 "extern \"C\" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32_t table);   /* #47 RFOM_CATHEDRAL_ASSIST (project/stubs.cpp) */",
 "extern \"C\" uint64_t rfom_ai_rr(uint32_t frame, uint32_t p, uint64_t orig);   /* RFOM_AI_RATE30 (project/stubs.cpp) */",
-"extern \"C\" void rfom_freecam_hook(ppu_context* ctx);   /* RFOM_FREECAM (project/rfom_freecam.inc) */"
+"extern \"C\" void rfom_freecam_hook(ppu_context* ctx);   /* RFOM_FREECAM (project/rfom_freecam.inc) */",
+"extern \"C\" int rfom_native_bucketer(ppu_context* ctx, uint32_t toc);   /* RFOM_NATIVE_BUCKETER (project/stubs.cpp) */"
 ],
 "header": [
 {

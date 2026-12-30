@@ -15,7 +15,7 @@ sys.path.insert(0, __file__.rsplit('/', 1)[0] if '/' in __file__ else '.')
 from rfom_hooks import hunks, apply_hunks
 
 FR = re.compile(r'^void (\w+_spu_func_[0-9A-F]+)\(spu_context\* ctx\) \{$')
-TAIL = re.compile(r'^(#undef _SRC_RL|#define _SRC_RL .*|\s*)$')
+TAIL = re.compile(r'^(#undef _SRC_RL|#define _SRC_RL .*|#define _SWB .*|\s*)$')
 
 def rd(p): return open(p, encoding='utf-8', errors='surrogateescape').read().split('\n')
 
@@ -68,7 +68,9 @@ def apply(stage, fp, hp):
             # a hook that brings in a register-cached body also needs the
             # _SRC_RL macro spu_regcache.py writes around such bodies
             regs = re.findall(r'^\s*u128 S_(\d+) = ctx->gpr\[\d+\];$', '\n'.join(body), re.M)
-            if regs and not (k > 0 and L[k - 1].startswith('#define _SRC_RL')):
+            j = k - 1
+            while j >= 0 and L[j].startswith('#define _SWB '): j -= 1
+            if regs and not (j >= 0 and L[j].startswith('#define _SRC_RL')):
                 rl = ' '.join('S_%s = ctx->gpr[%s];' % (r, r) for r in regs)
                 body = ['#define _SRC_RL do { %s } while (0)' % rl] + body
                 if not (t < len(L) and L[t].startswith('#undef _SRC_RL')):

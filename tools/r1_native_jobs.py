@@ -21,7 +21,7 @@ followed by the lifted exit (pc + spu_indirect_branch trampoline).
 The lifted function gains a gate at its top (outside the self-loop label):
     if (r1nj_on(BIT, ctx)) { NAME_r1nj(ctx); return; }
 r1nj_on() declines (nothing written, the lifted body runs) unless the kernel's
-bit is in R1_NATIVE_JOBS (hex mask, read once; default 0 = all off) and no
+bit is in R1_NATIVE_JOBS (hex mask, read once; default 0x107 in ce_spu.cmake) and no
 local-store diagnostic is armed (g_spu_ls_rdiag / g_spu_ls_wdiag == 0).
 
 A function qualifies only if, after `spu_sl_top: ;`, every statement up to its
@@ -130,6 +130,99 @@ def _kernel(name, entry, stmts, site):
     return "".join(o), len(stmts)
 
 
+# Direct-goto loops (no indirect back-edge, so the self-loop pass leaves them
+# alone; eC400 0xCC78): labels, conditional / plain gotos to those labels and
+# one SPU_RET exit. Each label's interrupt check is the only way out besides
+# SPU_RET; it is a no-op while ctx->int_enable is 0, which nothing in such a
+# body can change, so the gate requires int_enable == 0 and the kernel drops
+# the checks.
+GLABEL = re.compile(r"^(loc_[0-9A-F]{8}):$")
+GCHECK = re.compile(r"^if \(ctx->int_enable && \(ctx->event_status & ctx->event_mask\)\) \{ ctx->pc = 0x([0-9A-F]+); "
+                    r"g_spu_trampoline_fn = (\w+)_spu_func_([0-9A-F]{8}); return; \}$")
+GCOND = re.compile(r"^if \(ctx->gpr\[(\d+)\]\._u32\[0\] (==|!=) 0\) goto (loc_[0-9A-F]{8});$")
+GGOTO = re.compile(r"^goto (loc_[0-9A-F]{8});$")
+
+
+def _analyse_goto(name, entry, body):
+    """Returns the statement list for a direct-goto loop or raises ValueError."""
+    image = name.rsplit("_spu_func_", 1)[0]
+    stmts = [l.strip() for l in body if l.strip()]
+    out, labels, targets, rets, prev_label = [], set(), set(), 0, None
+    for s in stmts:
+        if prev_label is not None:
+            m = GCHECK.match(s)
+            if not m or m.group(2) != image or int(m.group(1), 16) != int(m.group(3), 16) \
+                    or f"loc_{m.group(3)}" != prev_label:
+                raise ValueError(f"label {prev_label} without its interrupt check")
+            prev_label = None
+            continue
+        m = GLABEL.match(s)
+        if m:
+            labels.add(m.group(1)); out.append(("label", None, m.group(1))); prev_label = m.group(1)
+            continue
+        if COMMENT.match(s):
+            continue
+        m = GCOND.match(s)
+        if m:
+            targets.add(m.group(3)); out.append(("if", int(m.group(1)), (m.group(2), m.group(3))))
+            continue
+        m = GGOTO.match(s)
+        if m:
+            targets.add(m.group(1)); out.append(("goto", None, m.group(1)))
+            continue
+        if s == "SPU_RET(ctx);":
+            rets += 1; out.append(("ret", None, None))
+            continue
+        m = ASSIGN.match(s)
+        if m and _expr_ok(m.group(2)):
+            out.append(("set", int(m.group(1)), m.group(2)))
+            continue
+        m = STORE.match(s)
+        if m and _expr_ok(m.group(1)) and re.fullmatch(r".*, ctx->gpr\[\d+\]", m.group(1)):
+            out.append(("st", None, m.group(1)))
+            continue
+        raise ValueError(f"unsupported statement: {s[:80]}")
+    if prev_label is not None or not labels or targets - labels or rets != 1:
+        raise ValueError("not a closed direct-goto loop with one SPU_RET")
+    if not any(k == "if" for k, _, _ in out):
+        raise ValueError("no loop branch")
+    last = out[-1][0]
+    if last not in ("ret", "goto"):
+        raise ValueError("falls off the end")
+    return out
+
+
+def _kernel_goto(name, stmts):
+    regs, written = {0}, set()
+    for kind, d, e in stmts:
+        if kind in ("set", "st"):
+            regs |= {int(x) for x in GPR.findall(e)}
+        if kind == "set":
+            regs.add(d); written.add(d)
+        if kind == "if":
+            regs.add(d)
+    o = [f"static void {name}_r1nj(spu_context* ctx)\n{{\n",
+         "    uint8_t* const _ls = ctx->ls;\n"]
+    o += [f"    u128 r{r} = ctx->gpr[{r}];\n" for r in sorted(regs)]
+    for kind, d, e in stmts:
+        if kind == "label":
+            o.append(f"{e}: ;\n")
+        elif kind == "set":
+            o.append(f"    r{d} = {_loc(e)};\n")
+        elif kind == "st":
+            a, v = e.rsplit(", ", 1)
+            o.append(f"    r1nj_st(_ls, {_loc(a)}, {_loc(v)});\n")
+        elif kind == "if":
+            o.append(f"    if (r{d}._u32[0] {e[0]} 0) goto {e[1]};\n")
+        elif kind == "goto":
+            o.append(f"    goto {e};\n")
+        else:
+            o += [f"    ctx->gpr[{r}] = r{r};\n" for r in sorted(written)]
+            o.append("    SPU_RET(ctx);\n")
+    o.append("}\n")
+    return "".join(o), sum(k in ("set", "st") for k, _, _ in stmts)
+
+
 def _functions(lines):
     i = 0
     while i < len(lines):
@@ -152,11 +245,18 @@ def process(text, picks):
             continue
         try:
             stmts, site = _analyse(name, entry, lines[i + 1:j])
+            k, n = _kernel(name, entry, stmts, site)
+            gate = f"r1nj_on({picks[entry]}, ctx)"
         except ValueError as e:
-            raise SystemExit(f"{name}: not a native-kernel loop ({e})")
-        k, n = _kernel(name, entry, stmts, site)
+            if "no self-loop label first" not in str(e):
+                raise SystemExit(f"{name}: not a native-kernel loop ({e})")
+            try:
+                k, n = _kernel_goto(name, _analyse_goto(name, entry, lines[i + 1:j]))
+            except ValueError as e2:
+                raise SystemExit(f"{name}: not a native-kernel loop ({e2})")
+            gate = f"r1nj_on({picks[entry]}, ctx) && !ctx->int_enable"
         kernels.append((i, f"static void {name}(spu_context* ctx);\n" + k))
-        inserts[i] = f"    if (r1nj_on({picks[entry]}, ctx)) {{ {name}_r1nj(ctx); return; }}\n"
+        inserts[i] = f"    if ({gate}) {{ {name}_r1nj(ctx); return; }}\n"
         done.append((entry, picks[entry], name, n))
     missing = set(picks) - {d[0] for d in done}
     if missing:

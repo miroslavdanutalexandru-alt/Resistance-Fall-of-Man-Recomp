@@ -3946,3 +3946,35 @@ extern "C" int rfom_difficulty_id(void)
     const uint32_t d = vm_read32(0x1033CB00u);
     return (d >= 1 && d <= 4) ? (int)d : 0;
 }
+
+/* RFOM_NATIVE_BUCKETER (default on, 0 = off): func_00070408 sorts the frame's
+ * draw items by kicking IGG::SpuBucketer (SPU job 2c35198139bb) and polling
+ * until it is done. The job runs here instead, natively and inline (the PPU
+ * waited for it anyway): project/rfom_bucketer.h, checked byte for byte against
+ * the lifted job by tests/native_ce/bucketer_fixture. The hook sits after the
+ * table memset and jumps to the function's exit, so the job-manager calls, the
+ * shared job list reset (every user of that list resets it first), the handle
+ * store (read by nobody) and the poll are skipped. Params and the work counter
+ * are left as the PPU + SPU would leave them. TOC cells: see docs ledger R1.md. */
+#include "rfom_bucketer.h"
+extern "C" int rfom_native_bucketer(ppu_context* ctx, uint32_t toc)
+{
+    (void)ctx;
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("RFOM_NATIVE_BUCKETER");
+        on = !(e && e[0] == '0');
+        fprintf(stderr, "[bucketer] native IGG::SpuBucketer %s\n", on ? "on" : "off (SPU job)");
+    }
+    if (!on) return 0;
+    const uint32_t table = vm_read32(toc - 0x7FEC), desc = vm_read32(toc - 0x7FB0);
+    const uint32_t counter = vm_read32(toc - 0x7FAC), params = vm_read32(toc - 0x7FA4);
+    vm_write32(params + 0, desc);
+    vm_write32(params + 4, table);
+    vm_write32(params + 8, counter);
+    vm_write32(counter + 0, 0);   /* work items left: the one job took it */
+    vm_write32(counter + 4, 1);   /* next work index */
+    static thread_local std::vector<uint8_t> scratch(RFOM_BUCKETER_MAX * 16);
+    rfom_bucketer_run(vm_base, desc, table, scratch.data());
+    return 1;
+}
