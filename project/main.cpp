@@ -134,6 +134,44 @@ unsigned cellGcm_flip_request_count(void);
  * so the frame clock below is backend-agnostic. */
 #ifdef R1_CE_SPU
 extern "C" int g_spu_selfloop;
+/* PS3_PINNED_SPIN=1 (opt-in, default off): a guest usleep under 1 ms on a
+ * thread pinned to one logical CPU (the core keeper's main thread) pauses to
+ * its deadline here instead of in CE's spin, which calls SwitchToThread each
+ * turn. On a one-CPU mask that can only hand the reserved core to another
+ * ready thread there (another process's, or a lower-priority one), and main
+ * waits a quantum: York under R1_NATIVE_JOBS=707 showed main ready 12% with
+ * WrYieldExecution and 0.14-0.61 ms per 30-100 us usleep. Other threads and
+ * longer sleeps keep CE's path. The affinity is re-read every 0.5 s. */
+extern "C" int (*g_lv2_usleep_hook)(uint32_t lr, uint64_t usec);
+static int r1_pinned_usleep(uint32_t, uint64_t usec)
+{
+    if (!usec || usec >= 1000) return 0;
+    static thread_local int owned = -1;
+    static thread_local DWORD next = 0;
+    const DWORD now = GetTickCount();
+    if (owned < 0 || (int)(now - next) >= 0) {
+        typedef LONG (WINAPI* nqit_t)(HANDLE, int, PVOID, ULONG, PULONG);
+        static nqit_t q = (nqit_t)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+        struct { LONG exit_status; PVOID teb; HANDLE pid, tid; ULONG_PTR affinity; LONG prio, base_prio; } tbi = {};
+        owned = q && q(GetCurrentThread(), 0 /* ThreadBasicInformation */, &tbi, (ULONG)sizeof tbi, NULL) >= 0 &&
+                tbi.affinity && !(tbi.affinity & (tbi.affinity - 1));
+        next = now + 500;
+    }
+    if (!owned) return 0;
+    static LARGE_INTEGER f = [] { LARGE_INTEGER v; QueryPerformanceFrequency(&v); return v; }();
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    const long long end = t.QuadPart + (long long)(usec * (unsigned long long)f.QuadPart / 1000000ull);
+    do { for (int i = 0; i < 16; i++) YieldProcessor(); QueryPerformanceCounter(&t); } while (t.QuadPart < end);
+    return 1;
+}
+static void r1_install_pinned_spin(void)
+{
+    const char* e = getenv("PS3_PINNED_SPIN");
+    if (!(e && atoi(e) > 0)) return;
+    g_lv2_usleep_hook = r1_pinned_usleep;
+    fprintf(stderr, "[native] PS3_PINNED_SPIN=1: sub-ms usleeps on a one-CPU thread pause instead of yielding\n");
+}
 #else
 extern "C" int  spu_sched_effective(void);   /* spu_channels.c: PORT_SPU_SCHED, [native] line */
 #endif
@@ -791,6 +829,7 @@ int main(int argc, char** argv)
 #ifdef R1_CE_SPU
     const char* selfloop = getenv("SPU_SELFLOOP");
     g_spu_selfloop = !(selfloop && selfloop[0] == '0');
+    r1_install_pinned_spin();
 #endif
 #ifdef R1_CE_USER_PLAY
     if (!r1_ce_play_ready()) {

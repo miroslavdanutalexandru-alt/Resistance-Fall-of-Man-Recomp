@@ -27,7 +27,8 @@ STAGES = {"bundle": BASE / "user-play-11-phase-a-spu-york-admit",   # host-admit
           "census": BASE / "user-play-11-phase-a-spu-york-admit",
           "gcc": BASE / "user-play-11-phase-a-spu-york-admit",
           "njstats": BASE / "user-play-11-phase-a-spu-york-admit",
-          "gcccap": BASE / "user-play-11-phase-a-spu-york-admit"}
+          "gcccap": BASE / "user-play-11-phase-a-spu-york-admit",
+          "pinspin": BASE / "user-play-11-phase-a-spu-york-admit"}
 SECONDS = {"gcc": 20}   # bench seconds per arm (default 30)
 
 EXES = BASE / "york-ce-ab-exe"
@@ -46,6 +47,8 @@ PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (
     "njstats": ("D19F50B0ABC4DA3EC225C17B2253647E4827F99A308DEA916A8B1AB1CC524771",
                 "9C078D3F5314E12FABAC050A16C4E92548955F2C5F0B645EE2E090691FC7306F"),  # + R1_NJ_STATS kernel / job time table in the bench summary
     "gcccap": ("636F5E40578C002D5BDF5EF8CF0DC09137C7B93450CF873642A52269A5461436", "BC89B5D2BAEF3F78CFB216D895FC000A2767B1866A0AD512BD10F32D3EBB6803"),   # + R1_GCC_CAP igGeomCullClip slot capture (split fixture input); pinned after the build
+    "pinspin": ("16123A3B87A0A66E3E211EEEAA3EE43D1A8F9CB467C05EF927D84DC979AF67BF",
+                "DA4AE375185C2A010D9568F7C2C203E25CBD0308B31692C6C71C3219FF9BF7C6"),  # + PS3_PINNED_SPIN (main.cpp g_lv2_usleep_hook)
 }
 _PRE = {"GCM_FLIP_TRAILER": "0", "RFOM_REPORT_NOWAIT": "0"}   # the waits as before both fixes
 SERIES = {   # series -> {mode: (exe arm, extra env)}
@@ -87,6 +90,15 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
                     for m, j in (("0", "107"), ("1", "707"))},
     # diagnostic, --pattern 1: R1_GCC_CAP slots of igGeomCullClip into stage\logs\gcc_cap.bin (gcc_split fixture input)
     "gcccap": {"1": ("gcccap", {"R1_GCC_CAP": "400"})},
+    # trace-free speed A/B, --pattern 011001: sub-ms usleep on the pinned main thread spins instead of
+    # SwitchToThread (which hands main's reserved core away: WrYieldExecution ready time on 707)
+    "pinspin": {m: ("pinspin", {"R1_NATIVE_JOBS": "707", "RFOM_WAITSTAT": "0", "R1_NJ_STATS": "0",
+                                "SPU_FLOAT_RZ": "1", "PS3_PINNED_SPIN": p})
+                for m, p in (("0", "0"), ("1", "1"))},
+    # diagnostic, --pattern 01: thread states (main ready% / wait reason 33) with the spin off / on
+    "pinprof": {m: ("pinspin", {"R1_NATIVE_JOBS": "707", "RFOM_PROFILE": "1", "RFOM_WAITSTAT": "1",
+                                "SPU_FLOAT_RZ": "1", "PS3_PINNED_SPIN": p})
+                for m, p in (("0", "0"), ("1", "1"))},
 }
 
 
