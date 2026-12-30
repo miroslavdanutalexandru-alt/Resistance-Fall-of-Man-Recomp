@@ -12,6 +12,22 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   collision, solver, culling, animation). `SPU_POLL_KICK_WAKE=0` restores the
   timer-only nap.
 
+- Faster SPU jobs in the CE build: CE ignored the old `SPU_LS_NO_DBG` switch, so
+  every SPU image was built with local-store debug probes and stack cookies.
+  They are now built without them, as in the old build (about 17% fewer
+  instructions in the main job image). CMake `-DR1_CE_SPU_FAST=OFF` restores
+  the probes.
+
+- CE build renders at the same internal resolution as the old renderer when
+  upscaling is set (`RSX_UPSCALE` below 1 with `RSX_FSR` on): with Render
+  resolution 3840x2160 and DLSS Performance the 3D scene is now 1920x1080, as
+  before, instead of the full 3840x2160 (4x the GPU work). The CE upscaler is
+  native-only for now, so the picture is scaled to the window. `R1_CE_UPSCALE_FIT=0`
+  keeps the full output resolution.
+
+- CE build: RSX records dropped past the per-frame limit are now reported in
+  run.log (rate-limited, plus a total at exit). `RSX_REC_DROPS=0` silences it.
+
 - Private York build only: `R1_CE_PHASE_A=ON` selects CE filesystem,
   save, system utility, stereo/5.1/7.1 audio and ATRAC adapters. The normal build
   is unchanged. Run `python runtime_inventory.py <build>` from

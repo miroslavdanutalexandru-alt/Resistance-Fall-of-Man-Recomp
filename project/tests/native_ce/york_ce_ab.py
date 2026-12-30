@@ -1,0 +1,148 @@
+"""Private, trace-free York CE-vs-CE comparison (one variable per 011001 series). No launch without --run.
+
+  kick: SPU_POLL_KICK_WAKE=0 (0) vs default on (1), both on the R1_CE_SPU_FAST=ON executable.
+  fast: R1_CE_SPU_FAST=OFF executable (0) vs ON (1), kick-wake on in both.
+Executables are pinned snapshots under BASE/york-ce-ab-exe/<arm>. Same York stage, settings and checks as
+york_ab.py (native 1080p, RFOM_BENCH 12 s settle + 30 s, saves verified before and after)."""
+import argparse
+import csv
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+import capture
+import desktop
+import play
+from profile_level40 import BASE, LOCK, verify_desktop
+from york_ab import CE_STAGE, acquire, metrics, verify_render
+
+EXES = BASE / "york-ce-ab-exe"
+PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; fast0 is filled in after its build
+    "fast1": ("13DE9188142E92D365AF82A66B18D03451ED46F3BF1EE00E320753C535B9CC98",
+              "D9A73AFDD5C3E8B4122F0947BC1AA54C3C0F7FACDA81818D29E7BC054F8C39C6"),
+    "fast0": (None, None),
+}
+SERIES = {   # series -> {mode: (exe arm, extra env)}
+    "kick": {"0": ("fast1", {"SPU_POLL_KICK_WAKE": "0"}), "1": ("fast1", {})},
+    "fast": {"0": ("fast0", {}), "1": ("fast1", {})},
+}
+
+
+def inputs(arm):
+    exe_pin, map_pin = PINS[arm]
+    files = {k: v for k, v in capture.INPUTS.items() if k in (play.ELF, play.HAND) or k.endswith(".dll")}
+    files[play.HOST] = EXES / arm / "r1_ce_play.exe", exe_pin
+    files["play.map"] = EXES / arm / "play.map", map_pin
+    files[play.EBOOT] = capture.PORT / play.EBOOT, play.MENU_REVIEW[2]
+    for source, pin in files.values():
+        if not pin or capture.digest(source).upper() != pin:
+            raise RuntimeError(f"Unexpected York input: {source}")
+    return files
+
+
+def sample(arm, extra, out):
+    files = inputs(arm)
+    if shutil.disk_usage(BASE).free < 768 * 1024**2:
+        raise RuntimeError("Insufficient space for an isolated York stage")
+    capture.verify_saves(capture.ORIGINAL)
+    prepared = out / "prepared"
+    play.stage_files(files, prepared)
+    capture.verify_saves(prepared / "saves")
+    env = play.environment(stage=CE_STAGE, menu=True)
+    env = {k: v for k, v in env.items() if not k.upper().startswith("CE_") and k != "SPU_POLL_KICK_WAKE"}
+    env.update(RSX_BACKEND="vulkan", RSX_START_BACKGROUND="1", RSX_CLAIM_FOREGROUND="0", RSX_FOCUS_PAUSE="0",
+               PS3_VERBOSE="0", R2_BACKGROUND="mute", PS3_MUTE="1", PORT_VOLUME="0", RFOM_BENCH="1",
+               RSX_RES_SCALE="1.5", RSX_SCALE="1.5", RSX_VSYNC="1", FSR="0",
+               RFOM_BENCH_SETTLE="12", RFOM_BENCH_SECONDS="30", RFOM_SKIP_INTRO="0", R1_CE_AB_ARM=arm, **extra)
+    with acquire() as lock:
+        owned = False
+        try:
+            lock.write(f"R1 York CE A/B {os.getpid()}")
+            lock.flush()
+            with capture.exclusive_slot():
+                capture.verify_saves(capture.ORIGINAL)
+                prepared.rename(CE_STAGE)
+                owned = True
+                desktop.run_isolated([sys.executable, "-B", Path(__file__).resolve(), "--worker", str(out)],
+                                     cwd=CE_STAGE, env=env, timeout=210)
+        finally:
+            lock.close()
+            LOCK.unlink()
+            capture.verify_saves(capture.ORIGINAL)
+            if owned:
+                CE_STAGE.rename(out / "stage")
+    stage = out / "stage"
+    verify_render(out / "run.log", True)
+    bench = stage / "logs" / "bench"
+    with (bench / "bench_history.csv").open() as stream:
+        row, = csv.DictReader(stream)
+    if "level20" not in row["level"] or abs(float(row["seconds"]) - 30) > 1:
+        raise RuntimeError(f"Unexpected scene or duration: {row}")
+    frames, = bench.glob("RFOM_bench_*.csv")
+    shutil.copyfile(frames, out / "frames.csv")
+    with frames.open() as stream:
+        times = [float(r["frame_ms"]) for r in csv.DictReader(stream)]
+    if len(times) != int(row["frames"]) or abs(sum(times) - 30000) > 1000:
+        raise RuntimeError("Incomplete York sample")
+    for name, (_, expected) in files.items():
+        path = stage / name
+        play.check_path(path)
+        if capture.digest(path).upper() == expected:
+            path.unlink()
+    return row["level"], metrics(times)
+
+
+def run(series):
+    batch = BASE / f"york-{time.time_ns()}"
+    batch.mkdir()
+    print(batch, flush=True)
+    with (batch / "summary.csv").open("x", newline="") as summary:
+        writer = csv.writer(summary)
+        writer.writerow(["series", "run", "mode", "arm", "level", "avg_fps", "low1_fps", "p99_ms", "pct_over_16_67"])
+        for name in series:
+            level = None
+            for i, mode in enumerate("011001"):
+                arm, extra = SERIES[name][mode]
+                out = batch / f"{name}-{i}-{mode}-CE"
+                out.mkdir()
+                scene, values = sample(arm, extra, out)
+                if level is not None and scene != level:
+                    raise RuntimeError(f"Different York settings: {level} vs {scene}")
+                level = scene
+                writer.writerow([name, i, mode, arm, scene, *(f"{v:.3f}" for v in values)])
+                summary.flush()
+                print(out.name, arm, extra or "", tuple(round(v, 3) for v in values), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--series", nargs="+", choices=sorted(SERIES), default=["kick", "fast"])
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--run", action="store_true")
+    group.add_argument("--worker", type=Path)
+    args = parser.parse_args()
+    if args.worker:
+        out = args.worker
+        verify_desktop(CE_STAGE)
+        if out.parent.parent != BASE or not out.parent.name.startswith("york-") or not out.name.endswith("-CE"):
+            raise RuntimeError("Expected private York output")
+        exe = CE_STAGE / play.HOST
+        if capture.digest(exe).upper() != PINS[os.environ["R1_CE_AB_ARM"]][0]:
+            raise RuntimeError("Unexpected York executable")
+        del os.environ["R1_CE_DESKTOP"]
+        with (out / "run.log").open("xb") as log:
+            host = subprocess.Popen([exe, "--york"], creationflags=subprocess.CREATE_NO_WINDOW,
+                                    stdout=log, stderr=subprocess.STDOUT)
+            if host.wait(timeout=200):
+                raise SystemExit(host.returncode)
+    else:
+        for name in args.series:
+            for arm, _ in SERIES[name].values():
+                inputs(arm)
+        capture.verify_saves(capture.ORIGINAL)
+        print("Inputs verified. No launch." if not args.run else "Launching York CE A/B.", flush=True)
+        if args.run:
+            run(args.series)
