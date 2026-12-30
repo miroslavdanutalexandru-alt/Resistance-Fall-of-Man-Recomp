@@ -20,8 +20,10 @@
  *   10 jobmod 6dc2 e3378 0x04410  igGeomCullClip vertex transform/clip-code loop
  *      (flow kind; label interrupt checks and SPU_RET exits kept; r1gc_4410.h
  *      runs up to 256 iterations per pass after the check at 0x45F0)
+ *   11 jobmod 96bc e9B0 0x04650  RenderMatsUpdate matrix loop, LS->LS only
+ *      (flow kind; the lift has no interrupt check at the loop label)
  *
- * R1_NATIVE_JOBS=<hex mask> (read once; default 0x107 = bits 0, 1, 2, 8; 0x707 adds 9 + 10, no York gain yet; 0 = lifted only).
+ * R1_NATIVE_JOBS=<hex mask> (read once; default 0x107 = bits 0, 1, 2, 8; 0x707 adds 9 + 10, no York gain yet; 0x907 adds 11, not benched; 0 = lifted only).
  * A kernel declines (nothing written, the lifted body runs) when its bit is
  * clear or a local-store diagnostic is armed (g_spu_ls_rdiag / g_spu_ls_wdiag
  * not 0: SPU_LS_WATCH, SPU_SMC_WATCH, SPU_LS_LOWREAD, SPU_WWS_PROBE, or not yet

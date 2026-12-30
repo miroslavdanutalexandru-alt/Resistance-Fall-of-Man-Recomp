@@ -111,6 +111,29 @@ foreach(v IN ITEMS "" _fast)
     set_tests_properties(r1_native_flow${v} PROPERTIES TIMEOUT 300)
 endforeach()
 
+# RenderMatsUpdate (jobmod 96bc func_4650, R1_NATIVE_JOBS bit 11; flow kind with no
+# interrupt check in the lift): lifted vs gated native kernel, also across SPU_FLOAT_RZ.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/njr")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extract.py" --native
+    "${R1_CE_SPU_RELIFT}" "${CMAKE_CURRENT_BINARY_DIR}/njr/cases.inc" jobmod_96bc5b6d77ac_e9B0:4650:11:flow
+    COMMAND_ERROR_IS_FATAL ANY)
+foreach(v IN ITEMS "" _fast)
+    add_executable(test_r1_native_rmats${v} test_rmats.c)
+    target_compile_features(test_r1_native_rmats${v} PRIVATE c_std_17)
+    target_compile_options(test_r1_native_rmats${v} PRIVATE -fno-strict-aliasing -fwrapv /arch:AVX2
+        /clang:-ffp-contract=off /O2 "/FI${R1_CE_SPU_ABI}")
+    target_compile_definitions(test_r1_native_rmats${v} PRIVATE R1NJ_TEST SPU_INLINE_CH SPU_LS_NO_DBG SPU_USE_DISPATCH_MT
+        SPU_XF_NO_EXACT SPU_XF_RZ_TRUST PORT_REQUIRE_X86_64_V3=1 _CRT_SECURE_NO_WARNINGS)
+    if(v)
+        target_compile_options(test_r1_native_rmats${v} PRIVATE /GS-)
+        target_compile_definitions(test_r1_native_rmats${v} PRIVATE SPU_LS_PROBES=0)
+    endif()
+    target_include_directories(test_r1_native_rmats${v} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/njr" "${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "${spu}" "${R1_CE_ROOT}/runtime" "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
+    add_test(NAME r1_native_rmats${v} COMMAND test_r1_native_rmats${v})
+    set_tests_properties(r1_native_rmats${v} PROPERTIES TIMEOUT 300)
+endforeach()
+
 # RFOM_LS_FILL (tools/r1_ls_fill.py, r1_ls_fill.h): every patched eC400 16-byte fill loop, lifted vs
 # patched text, registers + whole LS compared; normal and R1_CE_SPU_FAST flags, fast path on and off.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lsfill_extract.py"

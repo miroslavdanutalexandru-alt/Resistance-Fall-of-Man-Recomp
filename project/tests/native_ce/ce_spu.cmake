@@ -116,10 +116,10 @@ volatile long long g_r1_native_jobs = -1;
 long long r1_native_jobs_init(void)
 {
     const char* e = getenv(\"R1_NATIVE_JOBS\");
-    long long m = e ? strtoll(e, 0, 16) & 0x7FF : 0x107; /* default: eC080 12940/12200, eC400 12F40 + CC78 (bit-exact fixtures); 6dc2 42C8 + 4410 (0x600) opt-in: no York gain; R1_NATIVE_JOBS=0 = lifted */
+    long long m = e ? strtoll(e, 0, 16) & 0xFFF : 0x107; /* default: eC080 12940/12200, eC400 12F40 + CC78 (bit-exact fixtures); 6dc2 42C8 + 4410 (0x600) opt-in: no York gain; R1_NATIVE_JOBS=0 = lifted */
     const char* s = getenv(\"R1_NJ_STATS\");
     if (s ? s[0] == '1' : getenv(\"RFOM_BENCH\") != 0) m |= 1ll << R1NJ_STATS_BIT;
-    if (m) fprintf(stderr, \"[r1-native-jobs] mask 0x%llX%s\\n\", m & 0x7FF, m >> R1NJ_STATS_BIT & 1 ? \" (stats on)\" : \"\");
+    if (m) fprintf(stderr, \"[r1-native-jobs] mask 0x%llX%s\\n\", m & 0xFFF, m >> R1NJ_STATS_BIT & 1 ? \" (stats on)\" : \"\");
     g_r1_native_jobs = m;
     return m;
 }
@@ -201,7 +201,7 @@ void r1nj_stats_dump(FILE* f, unsigned long long frames)
     }
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     const double fr = (double)frames, ms = 1000.0 / (double)fq.QuadPart;
-    fprintf(f, \"\\nnative SPU kernels (R1_NJ_STATS; mask 0x%llX; entries per frame)\\n\", m & 0x7FF);
+    fprintf(f, \"\\nnative SPU kernels (R1_NJ_STATS; mask 0x%llX; entries per frame)\\n\", m & 0xFFF);
     for (int b = 0; b < 16; b++)
         if (s.nat[b] + s.lift[b])
             fprintf(f, \"  bit %2d  native %10.1f  lifted %10.1f  (%5.1f%% native)\\n\", b, s.nat[b] / fr, s.lift[b] / fr,

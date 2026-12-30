@@ -274,11 +274,13 @@ def _analyse_flow(name, entry, body, funcs):
     for s in stmts:
         if prev_label is not None:
             m = GCHECK.match(s)
-            if not m or f"loc_{m.group(3)}" != prev_label or int(m.group(1), 16) != int(m.group(3), 16):
-                raise ValueError(f"label {prev_label} without its interrupt check")
-            out.append(("icheck", None, (int(m.group(1), 16), f"{m.group(2)}_spu_func_{m.group(3)}")))
+            if m and (f"loc_{m.group(3)}" != prev_label or int(m.group(1), 16) != int(m.group(3), 16)):
+                raise ValueError(f"label {prev_label} with a foreign interrupt check")
             prev_label = None
-            continue
+            if m:
+                out.append(("icheck", None, (int(m.group(1), 16), f"{m.group(2)}_spu_func_{m.group(3)}")))
+                continue
+            # no check in the lift: nothing to keep, analyse s normally
         m = GLABEL.match(s)
         if m:
             labels.add(m.group(1)); out.append(("label", None, m.group(1))); prev_label = m.group(1)
