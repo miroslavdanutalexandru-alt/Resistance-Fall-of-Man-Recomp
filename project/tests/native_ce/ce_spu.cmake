@@ -38,8 +38,12 @@ function(r1_ce_channels output)
         "extern SPU_THREAD_LOCAL spu_dma_trace_ent g_spu_dma_ring[512];
 extern SPU_THREAD_LOCAL uint32_t g_spu_dma_ring_n;
 void spu_phys_trace(const spu_context*, uint32_t, uint32_t, uint32_t, uint32_t);
+extern const spu_context* volatile g_r1gc_cap_cur;
+void r1gc_cap_dma(const spu_context*, uint32_t, uint32_t, uint32_t, uint32_t);
 static inline void r1_record_dma(const spu_context* spu, uint32_t cmd, uint32_t lsa, uint32_t ea, uint32_t size)
 {
+    if (__builtin_expect(g_r1gc_cap_cur == spu, 0))
+        r1gc_cap_dma(spu, cmd, lsa, ea, size);
     spu_dma_trace_ent* entry = &g_spu_dma_ring[g_spu_dma_ring_n++ & 511u];
     *entry = (spu_dma_trace_ent){ cmd, lsa, ea, size };
     if (ea - 0x400F0000u < 0x00510000u || ea - 0x10320000u < 0x10000u)
@@ -102,6 +106,8 @@ int spu_selfloop_ce_init(void)
 }
 #include <stdio.h>
 #include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/r1nj_stats.h\"
+#define R1GC_CAP_IMPL
+#include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/r1gc_cap.h\"
 volatile long long g_r1_native_jobs = -1;
 long long r1_native_jobs_init(void)
 {

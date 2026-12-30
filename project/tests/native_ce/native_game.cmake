@@ -151,7 +151,8 @@ if(R1_CE_SPU)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
         set(selfloop_tool "${port}/tools/spu_selfloop_ce.py")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${selfloop_tool}" "${port}/tools/r1_native_jobs.py"
-            "${port}/tools/r1_grass_fix.py" "${port}/tools/r1_ls_fill.py" "${CMAKE_CURRENT_LIST_DIR}/r1_ls_fill.h")
+            "${port}/tools/r1_grass_fix.py" "${port}/tools/r1_ls_fill.py" "${CMAKE_CURRENT_LIST_DIR}/r1_ls_fill.h"
+            "${port}/tools/r1_gcc_cap.py" "${CMAKE_CURRENT_LIST_DIR}/r1gc_cap.h")
         set(looped "")
         foreach(image IN LISTS spu_images)
             if(image MATCHES "^${module_dir}/([^/]+)/spu_recomp\\.c$")
@@ -188,6 +189,11 @@ if(R1_CE_SPU)
                     # Mixer allocators' 16-byte LS fill loops: native fill (r1_ls_fill.h, RFOM_LS_FILL=0 = lifted).
                     execute_process(COMMAND "${Python3_EXECUTABLE}" "${port}/tools/r1_ls_fill.py" "${dir}/spu_recomp.c" 32
                         COMMAND_ERROR_IS_FATAL ANY)
+                endif()
+                if(CMAKE_MATCH_1 STREQUAL "jobmod_6dc227fd2bd4_e3378")
+                    # R1_GCC_CAP=<slots>: per-slot capture for the split fixture (r1gc_cap.h, default off).
+                    execute_process(COMMAND "${Python3_EXECUTABLE}" "${port}/tools/r1_gcc_cap.py" "${dir}/spu_recomp.c"
+                        OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
                 endif()
                 set(image "${dir}/spu_recomp.c")
             endif()

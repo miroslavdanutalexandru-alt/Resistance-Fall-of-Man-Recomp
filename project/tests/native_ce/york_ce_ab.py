@@ -26,7 +26,8 @@ from york_ab import CE_STAGE, acquire, metrics, verify_render
 STAGES = {"bundle": BASE / "user-play-11-phase-a-spu-york-admit",   # host-admit R1_PLAY_STAGE; others: york-pgo
           "census": BASE / "user-play-11-phase-a-spu-york-admit",
           "gcc": BASE / "user-play-11-phase-a-spu-york-admit",
-          "njstats": BASE / "user-play-11-phase-a-spu-york-admit"}
+          "njstats": BASE / "user-play-11-phase-a-spu-york-admit",
+          "gcccap": BASE / "user-play-11-phase-a-spu-york-admit"}
 SECONDS = {"gcc": 20}   # bench seconds per arm (default 30)
 
 EXES = BASE / "york-ce-ab-exe"
@@ -44,6 +45,7 @@ PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (
             "75811ACF6127F287B8699F8D7671552476F171E49CC4A908180040FBF6DF46C2"),  # + igGeomCullClip 42C8/4410 bulk passes
     "njstats": ("D19F50B0ABC4DA3EC225C17B2253647E4827F99A308DEA916A8B1AB1CC524771",
                 "9C078D3F5314E12FABAC050A16C4E92548955F2C5F0B645EE2E090691FC7306F"),  # + R1_NJ_STATS kernel / job time table in the bench summary
+    "gcccap": ("636F5E40578C002D5BDF5EF8CF0DC09137C7B93450CF873642A52269A5461436", "BC89B5D2BAEF3F78CFB216D895FC000A2767B1866A0AD512BD10F32D3EBB6803"),   # + R1_GCC_CAP igGeomCullClip slot capture (split fixture input); pinned after the build
 }
 _PRE = {"GCM_FLIP_TRAILER": "0", "RFOM_REPORT_NOWAIT": "0"}   # the waits as before both fixes
 SERIES = {   # series -> {mode: (exe arm, extra env)}
@@ -66,6 +68,8 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
     "gcc": {"0": ("gcc", {"R1_NATIVE_JOBS": "107"}), "1": ("gcc", {})},
     # same, with R1_NJ_STATS (on under RFOM_BENCH): native vs lifted entries and igGeomCullClip job ms per arm
     "njstats": {"0": ("njstats", {"R1_NATIVE_JOBS": "107"}), "1": ("njstats", {"R1_NATIVE_JOBS": "707"})},
+    # diagnostic, --pattern 1: R1_GCC_CAP slots of igGeomCullClip into stage\logs\gcc_cap.bin (gcc_split fixture input)
+    "gcccap": {"1": ("gcccap", {"R1_GCC_CAP": "400"})},
 }
 
 
