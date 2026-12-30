@@ -3947,7 +3947,7 @@ extern "C" int rfom_difficulty_id(void)
     return (d >= 1 && d <= 4) ? (int)d : 0;
 }
 
-/* RFOM_NATIVE_BUCKETER (default on, 0 = off): func_00070408 sorts the frame's
+/* RFOM_NATIVE_BUCKETER (default off, 1 = on; York 011001: ON slower 3/3, -3.6 fps): func_00070408 sorts the frame's
  * draw items by kicking IGG::SpuBucketer (SPU job 2c35198139bb) and polling
  * until it is done. The job runs here instead, natively and inline (the PPU
  * waited for it anyway): project/rfom_bucketer.h, checked byte for byte against
@@ -3963,7 +3963,7 @@ extern "C" int rfom_native_bucketer(ppu_context* ctx, uint32_t toc)
     static int on = -1;
     if (on < 0) {
         const char* e = getenv("RFOM_NATIVE_BUCKETER");
-        on = !(e && e[0] == '0');
+        on = (e && e[0] == '1');
         fprintf(stderr, "[bucketer] native IGG::SpuBucketer %s\n", on ? "on" : "off (SPU job)");
     }
     if (!on) return 0;

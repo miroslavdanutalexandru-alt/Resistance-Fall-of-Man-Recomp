@@ -37,7 +37,7 @@ PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (
 SERIES = {   # series -> {mode: (exe arm, extra env)}
     "kick": {"0": ("fast1", {"SPU_POLL_KICK_WAKE": "0"}), "1": ("fast1", {})},
     "fast": {"0": ("fast0", {}), "1": ("fast1", {})},
-    "bucket": {"0": ("bundle", {"RFOM_NATIVE_BUCKETER": "0"}), "1": ("bundle", {})},
+    "bucket": {"0": ("bundle", {"RFOM_NATIVE_BUCKETER": "0"}), "1": ("bundle", {"RFOM_NATIVE_BUCKETER": "1"})},
 }
 
 

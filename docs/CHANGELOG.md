@@ -6,9 +6,10 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 
 ## Next release
 
-- CE build: the per-frame render bucket sort (the game's SPU bucketer job) now
-  runs as native C++ on the PPU, byte-for-byte the same output as the SPU job
-  (checked by a test over 72 cases). `RFOM_NATIVE_BUCKETER=0` = the SPU job.
+- CE build: the per-frame render bucket sort (the game's SPU bucketer job) can
+  now run as native C++ on the PPU, byte-for-byte the same output as the SPU job
+  (checked by a test over 72 cases). Off by default (York: slower than the SPU
+  job in 3/3 pairs); `RFOM_NATIVE_BUCKETER=1` = native.
 - CE build: the hottest sound-mixer SPU job loops (eC080 and eC400 filters, four
   loops) now run as native kernels by default, each tested bit-exact against the
   SPU code. `R1_NATIVE_JOBS=0` = the lifted SPU code.
