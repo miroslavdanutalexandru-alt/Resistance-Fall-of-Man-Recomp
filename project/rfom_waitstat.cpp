@@ -169,7 +169,7 @@ extern "C" void rfom_waitstat_dump(FILE* f, unsigned frames)
     }
     /* kind 3: walker_ms = until the published `get` reached `put` (the FIFO walker caught up; `get` is published
      * at a RELEASE, a JUMP and the end of a pass), after_ms = the rest, until the label/report/counter held */
-    fprintf(f, "RSX label waits   RFOM_WAITSTAT (site 0x7F01C flip label, 0xD7570 counter, 0x91CA0 report; lr = caller)\n");
+    fprintf(f, "RSX label waits   RFOM_WAITSTAT (site 0x7F01C flip label, 0x91CA0 report, 0xD7570 = PPU worker job, not RSX; lr = caller)\n");
     fprintf(f, "  site        lr          tid     waits   total_ms  ms/frame  walker_ms  after_ms   avg_us    max_ms  avg_behind_B\n");
     for (unsigned i = 0, k = 0; i < n && k < 16; i++) {
         const Entry& e = tab[i];

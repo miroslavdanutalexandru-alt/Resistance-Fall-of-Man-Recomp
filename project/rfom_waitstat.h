@@ -11,7 +11,7 @@ void rfom_waitstat(int kind, uint32_t list, uint32_t lr, int done);
 /* kind 2: a whole tagged wait function (rfom_ftw_span, stubs.cpp), dt in ns */
 int  rfom_waitstat_on(void);
 void rfom_waitstat_span(uint32_t tag, uint32_t lr, uint64_t ns);
-/* kind 3: RSX label/report poll loops (func_0007F01C flip label, func_000D7570 counter,
+/* kind 3: RSX label/report poll loops (func_0007F01C flip label, func_000D7570 PPU worker-job wait (not RSX),
  * func_00091CA0 report): called at each check, done = the condition held */
 void rfom_rsxwait(uint32_t site, uint32_t lr, int done);
 void rfom_waitstat_reset(void);
