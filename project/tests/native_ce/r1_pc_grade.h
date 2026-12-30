@@ -70,18 +70,78 @@ static int r1_cvd_for_present(void)
     return m > 3 ? 3 : m;
 }
 
-/* Where this present grades: 0 none, 1 before the HDR pass (colour-blind only), 2 after FXAA and the area
- * pass (SDR: gamma and / or colour-blind). *gamma and *cvd are what the pass applies. */
-static int r1_grade_plan(int hdr_pass, float* gamma, int* cvd)
+/* V9: OLD RFOM_LUT colour grading (rsx_d3d12_backend.c lut_parse / lut_init 2412-2478, PC_LUT grade() 2304-2313,
+ * applied by both present shaders before gamma / the colour-blind filter / HDR). Remaster, off by default as
+ * in OLD: RFOM_LUT=<name> loads luts\<name>.cube (cwd-relative), RFOM_LUT_MIX=0..100 blends. The 16^3 table
+ * (index z*256 + y*16 + x, the mix baked in) is OLD's to the float; CE holds it in a 256x16 RGBA32F texture
+ * at t1 (texel (y*16 + x, z) = index z*256 + y*16 + x), read with OLD's own trilinear. */
+static int r1_lut_parse(const char* path, float* out /* 4096*4 */)
+{
+    FILE* f = fopen(path, "r");
+    if (!f) return 0;
+    char ln[256]; int n = 0, got = 0, cap = 0; float* src = NULL;
+    while (fgets(ln, sizeof ln, f)) {
+        const char* p = ln; while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '#' || *p == '\n' || *p == '\r') continue;
+        if (!strncmp(p, "LUT_3D_SIZE", 11)) { n = atoi(p + 11); if (n < 2 || n > 64) break;
+                                              cap = n * n * n; src = (float*)malloc(sizeof(float) * 3 * (size_t)cap); continue; }
+        if ((*p >= 'A' && *p <= 'Z')) continue;   /* TITLE, DOMAIN_MIN/MAX, LUT_1D_SIZE (1D not supported: n stays 0) */
+        if (!src) continue;
+        float r, g, b;
+        if (sscanf(p, "%f %f %f", &r, &g, &b) == 3 && got < cap) { src[3 * got] = r; src[3 * got + 1] = g; src[3 * got + 2] = b; got++; }
+    }
+    fclose(f);
+    if (!src || got != cap) { free(src); return 0; }
+    for (int z = 0; z < 16; z++) for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+        const float q[3] = { x / 15.0f * (n - 1), y / 15.0f * (n - 1), z / 15.0f * (n - 1) };
+        int i0[3], i1[3]; float t[3];
+        for (int a = 0; a < 3; a++) { i0[a] = (int)q[a]; if (i0[a] > n - 2) i0[a] = n - 2; i1[a] = i0[a] + 1; t[a] = q[a] - (float)i0[a]; }
+        float* o = out + 4 * (z * 256 + y * 16 + x);
+        for (int ch = 0; ch < 3; ch++) {
+            float v = 0.0f;
+            for (int k = 0; k < 8; k++) {   /* .cube order: red fastest, then green, then blue */
+                const int xi = (k & 1) ? i1[0] : i0[0], yi = (k & 2) ? i1[1] : i0[1], zi = (k & 4) ? i1[2] : i0[2];
+                const float w = ((k & 1) ? t[0] : 1 - t[0]) * ((k & 2) ? t[1] : 1 - t[1]) * ((k & 4) ? t[2] : 1 - t[2]);
+                v += w * src[3 * ((zi * n + yi) * n + xi) + ch];
+            }
+            o[ch] = v;
+        }
+        o[3] = 1.0f;
+    }
+    free(src);
+    return 1;
+}
+
+/* OLD lut_init's CPU half: 1 = tab holds the table to upload, 0 = no LUT (off, or the file is unusable). */
+static int r1_lut_load(float* tab /* 4096*4 */)
+{
+    const char* e = getenv("RFOM_LUT");
+    if (!e || !*e || !strcmp(e, "0") || !_stricmp(e, "off")) return 0;
+    char path[260]; snprintf(path, sizeof path, "luts\\%s%s", e, strchr(e, '.') ? "" : ".cube");
+    if (!r1_lut_parse(path, tab)) { fprintf(stderr, "[display] colour LUT %s: not found or not a 3D .cube LUT; off%c", path, 10); return 0; }
+    float mix = 1.0f;
+    { const char* m = getenv("RFOM_LUT_MIX"); if (m && *m) { mix = (float)atof(m) / 100.0f; if (mix < 0) mix = 0; if (mix > 1) mix = 1; } }
+    for (int z = 0; z < 16; z++) for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+        float* o = tab + 4 * (z * 256 + y * 16 + x);
+        o[0] = x / 15.0f + (o[0] - x / 15.0f) * mix; o[1] = y / 15.0f + (o[1] - y / 15.0f) * mix; o[2] = z / 15.0f + (o[2] - z / 15.0f) * mix;
+    }
+    fprintf(stderr, "[display] colour LUT: %s, mix %.0f%% (RFOM_LUT)%c", path, mix * 100.0f, 10);
+    return 1;
+}
+
+/* Where this present grades: 0 none, 1 before the HDR pass (LUT and / or colour-blind; OLD's HDR shader
+ * grades and filters the SDR colour before hdr()), 2 after FXAA and the area pass (SDR: LUT, gamma and / or
+ * colour-blind). lut = a LUT is loaded. *gamma and *cvd are what the pass applies. */
+static int r1_grade_plan(int hdr_pass, int lut, float* gamma, int* cvd)
 {
     *gamma = r1_gamma_for_present(hdr_pass);
     *cvd = r1_cvd_for_present();
-    if (hdr_pass) return *cvd ? 1 : 0;
-    return *gamma > 0.0f || *cvd ? 2 : 0;
+    if (hdr_pass) return *cvd || lut ? 1 : 0;
+    return *gamma > 0.0f || *cvd || lut ? 2 : 0;
 }
 
 /* Entry main, sampler s0, constants b1 (eng_present_pass's fragment buffer; zeros when not set).
- * Built once per mode with "#define R1_CVD <mode>\n" in front (r1_grade_hlsl). */
+ * Built once per mode with "#define R1_CVD <mode>\n#define R1_LUT <0|1>\n" in front (r1_grade_hlsl). */
 static const char kR1GradeHLSL[] =
     "Texture2D<float4> src : register(t0);\n"
     "SamplerState smp : register(s0);\n"
@@ -99,16 +159,27 @@ static const char kR1GradeHLSL[] =
     "                    dot(l, float3(-0.0102485335, 0.0540193266, -0.113614708)),\n"
     "                    dot(l, float3(-0.000365296938, -0.00412161469, 0.693511405)));\n"
     "  float3 e = c - s; return l2s(c + float3(0, 0.7 * e.r + e.g, 0.7 * e.r + e.b)); }\n"
+    "#if R1_LUT\n"
+    "Texture2D<float4> lutt : register(t1);\n"
+    "float3 lutf(int3 i) { return lutt.Load(int3(i.y * 16 + i.x, i.z, 0)).rgb; }\n"
+    "float3 grade(float3 c) { float3 p = saturate(c) * 15.0; int3 i = min(int3(p), 14); float3 f = p - float3(i);\n"
+    "  float3 a = lerp(lerp(lutf(i), lutf(i + int3(1, 0, 0)), f.x), lerp(lutf(i + int3(0, 1, 0)), lutf(i + int3(1, 1, 0)), f.x), f.y);\n"
+    "  float3 b = lerp(lerp(lutf(i + int3(0, 0, 1)), lutf(i + int3(1, 0, 1)), f.x), lerp(lutf(i + int3(0, 1, 1)), lutf(i + int3(1, 1, 1)), f.x), f.y);\n"
+    "  return lerp(a, b, f.z); }\n"
+    "#endif\n"
     "float4 main(VSOut i) : SV_Target {\n"
     "  float3 c = src.Load(int3(i.pos.xy, 0)).rgb;\n"
+    "#if R1_LUT\n"
+    "  c = grade(c);\n"
+    "#endif\n"
     "  if (k.x > 0) c = pow(saturate(c), k.x);\n"
     "  if (R1_CVD > 0) c = cvd(c, R1_CVD);\n"
     "  return float4(c, 1); }\n";
 
-/* The pass's text for one mode (0-3) into out; 0 if it does not fit. */
-static int r1_grade_hlsl(int mode, char* out, size_t cap)
+/* The pass's text for one colour-blind mode (0-3), with or without the LUT, into out; 0 if it does not fit. */
+static int r1_grade_hlsl(int mode, int lut, char* out, size_t cap)
 {
-    const int n = snprintf(out, cap, "#define R1_CVD %d\n%s", mode, kR1GradeHLSL);
+    const int n = snprintf(out, cap, "#define R1_CVD %d\n#define R1_LUT %d\n%s", mode, lut ? 1 : 0, kR1GradeHLSL);
     return n > 0 && (size_t)n < cap;
 }
 #endif

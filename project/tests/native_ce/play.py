@@ -93,6 +93,13 @@ def stage_files(files, stage=None):
             raise RuntimeError("Changed York pipeline seed")
         with pipelines.open("xb") as stream:
             stream.write(data)
+    # RFOM_LUT reads luts\<name>.cube from the working directory (the stage); a staged one is kept.
+    luts = Path(__file__).resolve().parents[3] / "luts"
+    for cube in sorted(luts.glob("*.cube")) if luts.is_dir() else ():
+        (stage / "luts").mkdir(exist_ok=True)
+        if not (stage / "luts" / cube.name).exists():
+            with (stage / "luts" / cube.name).open("xb") as stream:
+                stream.write(cube.read_bytes())
     if EBOOT in files and HAND not in files:
         (stage / "hdd1").mkdir(exist_ok=True)
         return
