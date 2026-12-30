@@ -306,6 +306,14 @@ class PlayTests(unittest.TestCase):
             env = play.environment()
         self.assertNotIn("RSX_HD_UI", env)
         self.assertEqual(env["RSX_TEXTURES_HD"], r"D:\Packs\York")
+        with patch.dict(os.environ, dict(RSX_TEXPACK="ON", RSX_TEXDUMP="1")):
+            env = play.environment()
+        self.assertEqual(env["RSX_TEXPACK"], str(play.capture.VFS.parent / r"mods\textures"))
+        self.assertEqual(env["RSX_TEXDUMP"], str(play.capture.VFS.parent / "texdump"))
+        with patch.dict(os.environ, dict(RSX_TEXPACK=r"D:\Mods", RSX_TEXDUMP="Off")):
+            env = play.environment()
+        self.assertEqual(env["RSX_TEXPACK"], r"D:\Mods")
+        self.assertNotIn("RSX_TEXDUMP", env)
 
     def test_reject_invalid_window(self):
         for size in ("319x240", "1920x0", "16385x720", "1280x720junk"):

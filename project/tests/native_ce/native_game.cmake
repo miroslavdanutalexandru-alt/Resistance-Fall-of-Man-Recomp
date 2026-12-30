@@ -311,7 +311,8 @@ if(R1_CE_USER_PLAY)
     add_test(NAME r1_ce_mouse COMMAND test_ce_mouse)
     add_executable(test_ce_texpack EXCLUDE_FROM_ALL test_ce_texpack.c
         "${R1_CE_ROOT}/libs/video/rsx_texture_layout.c")
-    target_include_directories(test_ce_texpack PRIVATE "${R1_CE_ROOT}/libs/video" "${R1_CE_ROOT}/include")
+    target_include_directories(test_ce_texpack PRIVATE "${R1_CE_ROOT}/libs/video" "${R1_CE_ROOT}/include"
+        "${R1_CE_ROOT}/libs/codec")
     target_compile_definitions(test_ce_texpack PRIVATE _CRT_SECURE_NO_WARNINGS)
     add_test(NAME r1_ce_texpack COMMAND test_ce_texpack)
     foreach(provider IN ITEMS old ce)
@@ -354,7 +355,8 @@ if(R1_CE_USER_PLAY)
     endif()
     target_compile_definitions(r1_bindings PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_include_directories(r1_bindings PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
-        "${R1_CE_ROOT}/libs/input" "${R1_CE_ROOT}/libs/video" "${R1_CE_ROOT}/include")
+        "${R1_CE_ROOT}/libs/input" "${R1_CE_ROOT}/libs/video" "${R1_CE_ROOT}/include"
+        "${R1_CE_ROOT}/libs/codec")
     target_sources(r1_ce_play PRIVATE $<TARGET_OBJECTS:r1_ce_input> $<TARGET_OBJECTS:r1_bindings>)
     option(R1_CE_YORK_AUTOSTART "Advance the intro card in the isolated York test host" OFF)
     if(R1_CE_YORK_AUTOSTART)

@@ -184,7 +184,8 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
         value = os.environ.get(key, "")
         if re.fullmatch(pattern, value):
             env[key] = value
-    for key, folder in (("RSX_HD_UI", r"mods\hd_ui"), ("RSX_TEXTURES_HD", r"textures_hd\world")):
+    for key, folder in (("RSX_HD_UI", r"mods\hd_ui"), ("RSX_TEXTURES_HD", r"textures_hd\world"),
+                        ("RSX_TEXPACK", r"mods\textures"), ("RSX_TEXDUMP", "texdump")):   # V15 (OLD rsx_texpack.inc)
         value = os.environ.get(key, "")
         if value.lower() not in ("", "0", "off"):
             path = Path(folder) if value.lower() in ("1", "on") else Path(value)
