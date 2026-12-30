@@ -328,7 +328,12 @@ static HWND pm_window(void)
 /* PORT_UI_SCALE (launcher, More PC Options "UI scale"): the menus already follow the output size,
  * so auto = 100 %; 75..200 scales the panels (also rfom_pcextra.cpp's). Live via pc_ui_scale_set. */
 static volatile int s_pc_ui_scale = -1;
-void pc_ui_scale_set(const char* v) { s_pc_ui_scale = pcx_ui_scale_parse(v); }
+/* V19: CE's F3 overlay / notifications read PORT_UI_SCALE (auto by height), so the live row updates it too */
+void pc_ui_scale_set(const char* v)
+{
+    s_pc_ui_scale = pcx_ui_scale_parse(v);
+    if (v) _putenv_s("PORT_UI_SCALE", v);
+}
 int pc_ui_scale_menu(void)
 {
     if (s_pc_ui_scale < 0) pc_ui_scale_set(getenv("PORT_UI_SCALE"));

@@ -906,7 +906,7 @@ static void opts_init(void)
               {L"30%", "30"}, {L"20%", "20"}, {L"10%", "10"}, {L"Muted", "0"} }, "", live_volume);
     opt_add(L"Mono audio", L"Both speakers play the same mix (accessibility, one ear / one speaker).", "audio_mono",
             "PORT_AUDIO_MONO", 0, { {L"Off", ""}, {L"On", "1"} }, "", live_mono);
-#ifndef R1_NATIVE_CE_HOST
+#if !defined(R1_NATIVE_CE_HOST) || defined(R1_CE_USER_PLAY)   /* CE play: r1_ce_pcmenu.inc (V19) */
     opt_add(L"UI scale", L"Size of the PC menus (here at once), the F3 overlay and notifications (next start). Auto: by "
             L"screen height.", "uiscale", "PORT_UI_SCALE", 0,
             { {L"Auto", ""}, {L"75%", "75"}, {L"100%", "100"}, {L"125%", "125"}, {L"150%", "150"}, {L"175%", "175"}, {L"200%", "200"} },

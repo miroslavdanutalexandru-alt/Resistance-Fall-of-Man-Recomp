@@ -448,6 +448,39 @@ static void test_menu_switch(const char* mode, const char* window_src)
     }
 }
 
+/* V19: the More PC Options "UI scale" row in CE play; live for the menus and the F3 overlay / notifications */
+static void test_uiscale(const char* window_src)
+{
+    _putenv_s("PORT_UI_SCALE", "");
+    s_pc_ui_scale = -1;
+    CHECK(pc_ui_scale_menu() == 100);
+    CHECK(pcx_ui_scale_pct(pcx_ui_scale_parse(getenv("PORT_UI_SCALE")), 1440) == 125);   /* overlay auto */
+    pc_ui_scale_set("150");
+    CHECK(pc_ui_scale_menu() == 150);
+    CHECK(getenv("PORT_UI_SCALE") && !strcmp(getenv("PORT_UI_SCALE"), "150"));
+    CHECK(pcx_ui_scale_pct(pcx_ui_scale_parse(getenv("PORT_UI_SCALE")), 1080) == 150);
+    pc_ui_scale_set("");   /* Auto */
+    CHECK(pc_ui_scale_menu() == 100);
+    CHECK(pcx_ui_scale_pct(pcx_ui_scale_parse(getenv("PORT_UI_SCALE")), 2160) == 150);
+    char path[1024];
+    snprintf(path, sizeof path, "%s", window_src);
+    char* slash = strrchr(path, '/');
+    CHECK(slash != NULL);
+    if (!slash) return;
+    snprintf(slash + 1, sizeof path - (size_t)(slash + 1 - path), "rfom_pcextra.cpp");
+    char* src = slurp(path);
+    CHECK(src != NULL);
+    if (src) {
+        const char* guard = strstr(src, "#if !defined(R1_NATIVE_CE_HOST) || defined(R1_CE_USER_PLAY)   /* CE play: r1_ce_pcmenu.inc (V19) */");
+        const char* row = guard ? strstr(guard, "opt_add(L\"UI scale\"") : NULL;
+        const char* end = guard ? strstr(guard, "#endif") : NULL;
+        CHECK(row && end && row < end);
+        const char* live = strstr(src, "static void live_uiscale(const std::string& v) { pc_ui_scale_set(v.c_str()); }");
+        CHECK(live != NULL);
+        free(src);
+    }
+}
+
 static void test_engine(const char* path)
 {
     char* src = slurp(path);
@@ -474,6 +507,7 @@ int main(int argc, char** argv)
     test_tick();
     test_pcmenu();
     test_menu_switch(argc > 2 ? argv[2] : "on", R1_WINDOW_SRC);
+    test_uiscale(R1_WINDOW_SRC);
     if (argc > 1) test_engine(argv[1]);
     else { fprintf(stderr, "FAIL no engine path\n"); ++fails; }
     if (fails) return 1;
