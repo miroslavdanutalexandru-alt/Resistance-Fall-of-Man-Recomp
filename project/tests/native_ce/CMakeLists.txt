@@ -198,6 +198,12 @@ endif()
 add_executable(test_y16_bc_unaligned test_y16_bc_unaligned.c "${video}/rsx_texture_layout.c")
 target_include_directories(test_y16_bc_unaligned PRIVATE "${video}" "${R1_CE_ROOT}/include")
 add_test(NAME r1_y16_bc_unaligned COMMAND test_y16_bc_unaligned "${y_engine}" "${video}/rsx_vulkan_encode.inc")
+# Y17: fog/soft particles read the zeta as A8R8G8B8 in draw order (OLD RSX_ZETA_AS_COLOR) via CE's
+# packed depth copy; RSX_NO_DEPTH_AS_COLOR=1 turns it off.
+add_executable(test_y17_zeta_color test_y17_zeta_color.c "${video}/rsx_texture_layout.c")
+target_include_directories(test_y17_zeta_color PRIVATE "${video}" "${R1_CE_ROOT}/include")
+add_test(NAME r1_y17_zeta_color COMMAND test_y17_zeta_color
+    "${video}/rsx_draw_engine.c" "${video}/rsx_vulkan_encode.inc" "${y_engine}")
 option(R1_CE_CONSTANT_BARRIER "Split complete R1 lists before mid-draw transform writes" OFF)
 if(R1_CE_CONSTANT_BARRIER AND (R1_CE_PASS_TRACE OR (R1_NATIVE_CE_GAME AND R1_CE_D24_ROUND)))
     message(FATAL_ERROR "Keep the constant barrier separate from R1 depth and pass diagnostics")
