@@ -38,10 +38,15 @@ function(r1_ce_timer output)
     r1_timer_section(ce_timer "static __declspec(thread) HANDLE timer = NULL;" "/* PS3_USLEEP_LOG" cache)
     r1_timer_section(sdk_timer "static volatile int s_tcache" "LARGE_INTEGER due;" title_cache)
     r1_hook(ce_timer "${cache}" "${title_cache}")
-    r1_hook(ce_timer "WaitForSingleObject(timer, INFINITE);\n            if (ul > 0)"
-        "WaitForSingleObject(timer, INFINITE);
-            if (!s_tcache) CloseHandle(timer);
-            if (ul > 0)")
+    if(pin STREQUAL ce_admit_pin)
+        # CE main wraps the plain wait in its PS3_USLEEP_POLL slice loop.
+        set(wait_end "WaitForSingleObject(timer, INFINITE);\n            }\n            if (ul > 0)")
+        set(wait_close "WaitForSingleObject(timer, INFINITE);\n            }\n            if (!s_tcache) CloseHandle(timer);\n            if (ul > 0)")
+    else()
+        set(wait_end "WaitForSingleObject(timer, INFINITE);\n            if (ul > 0)")
+        set(wait_close "WaitForSingleObject(timer, INFINITE);\n            if (!s_tcache) CloseHandle(timer);\n            if (ul > 0)")
+    endif()
+    r1_hook(ce_timer "${wait_end}" "${wait_close}")
 
     if(WIN32)
         r1_hook(ce_timer "WaitForSingleObject(t->thread_handle, 3000);"

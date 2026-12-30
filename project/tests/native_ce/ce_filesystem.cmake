@@ -68,13 +68,15 @@ static int translate_path(const char* path, char* buf, size_t size)
                 if(NOT R1_CE_PHASE_A)
                     r1_fs_replace("{ extern void ps3_np_eula_tick(void); ps3_np_eula_tick(); }" "")
                 endif()
-                r1_fs_replace("#include \"cellSysutil.h\""
-                    "#include \"cellSysutil.h\"\n#include \"${sdk}/include/ps3emu/port_pc_extras.h\"")
                 r1_fs_replace("getenv(\"PS3_LICENSE_AREA\")" "getenv(\"RFOM_LICENSE_AREA\")")
-                r1_fs_replace("v = CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;"
-                    "v = pcx_enter_button(getenv(\"PS3_ENTER_BUTTON\")) ? CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS : CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CIRCLE;")
-                r1_fs_replace("case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:     v = 1;"
-                    "case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE: v = pcx_parse_pct(getenv(\"PAD_RUMBLE\"), 100, 0, 100) > 0;")
+                if(NOT pin STREQUAL ce_admit_pin)
+                    r1_fs_replace("#include \"cellSysutil.h\""
+                        "#include \"cellSysutil.h\"\n#include \"${sdk}/include/ps3emu/port_pc_extras.h\"")
+                    r1_fs_replace("v = CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;"
+                        "v = pcx_enter_button(getenv(\"PS3_ENTER_BUTTON\")) ? CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS : CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CIRCLE;")
+                    r1_fs_replace("case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:     v = 1;"
+                        "case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE: v = pcx_parse_pct(getenv(\"PAD_RUMBLE\"), 100, 0, 100) > 0;")
+                endif()
             endif()
         endif()
         if(name STREQUAL "cellSysutil" AND WIN32 AND R1_CE_SPU_STOP_FIXTURE)

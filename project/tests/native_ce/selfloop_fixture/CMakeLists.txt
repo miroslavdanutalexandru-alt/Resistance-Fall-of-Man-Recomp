@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.22)
+project(R1SpuSelfLoop LANGUAGES C)
+# Differential test of tools/spu_selfloop_ce.py on the hot York loop functions:
+#   cmake -G Ninja -DCMAKE_C_COMPILER=clang-cl -DR1_CE_ROOT=<ce> -DR1_CE_SPU_RELIFT=<spu_regen/r1>
+#         <this dir>
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(R1_CE_SPU_RELIFT "" CACHE PATH "Plain R1 SPU relift (spu_regen/r1)")
+set(R1_CE_SPU_ABI "${CMAKE_CURRENT_SOURCE_DIR}/../r1_ce_spu_abi_admit.h" CACHE FILEPATH "spu_context layout guard")
+# Loop tops of the York-hot eC080 / eC400 jobs (their bi goes back to a label the
+# lifter also emits as a function, so steady state is that function to itself).
+set(picks jobmod_6b0a3f8a0aee_eC080:12940 jobmod_6b0a3f8a0aee_eC080:12200 jobmod_d9df1fae6681_eC400:12F40)
+set(tool "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/spu_selfloop_ce.py")
+set(inputs "${tool}" "${CMAKE_CURRENT_SOURCE_DIR}/extract.py")
+foreach(pick IN LISTS picks)
+    string(REGEX REPLACE ":.*" "" image "${pick}")
+    list(APPEND inputs "${R1_CE_SPU_RELIFT}/${image}/spu_recomp.c")
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extract.py"
+    "${R1_CE_SPU_RELIFT}" "${CMAKE_CURRENT_BINARY_DIR}/cases.inc" ${picks} COMMAND_ERROR_IS_FATAL ANY)
+set(spu "${R1_CE_ROOT}/runtime/spu")
+add_executable(test_selfloop test_selfloop.c)
+target_compile_features(test_selfloop PRIVATE c_std_17)
+target_compile_options(test_selfloop PRIVATE -fno-strict-aliasing -fwrapv /arch:AVX2
+    /clang:-ffp-contract=off /O2 "/FI${R1_CE_SPU_ABI}")
+target_compile_definitions(test_selfloop PRIVATE SPU_INLINE_CH SPU_LS_NO_DBG SPU_USE_DISPATCH_MT
+    SPU_XF_NO_EXACT SPU_XF_RZ_TRUST PORT_REQUIRE_X86_64_V3=1 _CRT_SECURE_NO_WARNINGS)
+target_include_directories(test_selfloop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    "${spu}" "${R1_CE_ROOT}/runtime" "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
+enable_testing()
+add_test(NAME spu_selfloop COMMAND test_selfloop)
+set_tests_properties(spu_selfloop PROPERTIES TIMEOUT 120 ENVIRONMENT_MODIFICATION "SPU_SELFLOOP=unset:")

@@ -74,6 +74,14 @@ SPU_THREAD_LOCAL uint32_t g_spu_grp_entry;
 extern unsigned char g_spu_coh_bitmap[];
 unsigned char* g_spu_coh_bitmap_p = g_spu_coh_bitmap;
 int g_spu_selfloop = 1;
+volatile int g_spu_selfloop_ce = -1;
+int spu_selfloop_ce_init(void)
+{
+    const char* e = getenv(\"SPU_SELFLOOP\");
+    const int on = !(e && e[0] == '0' && !e[1]);
+    g_spu_selfloop_ce = on;
+    return on;
+}
 @debug@
 @trace@
 " @ONLY)
@@ -109,6 +117,17 @@ unsigned long spu_raw_host_tid(unsigned n)
     set(spurs_src "${R1_CE_ROOT}/libs/spurs/cellSpurs.c")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${spurs_src}")
     file(READ "${spurs_src}" spurs)
+    if(pin STREQUAL ce_admit_pin)
+        set(lane_lookup "if (!si->ea || !si->kernel_live || lane >= si->nspus + si->nhandoff) continue;
+        const unsigned index = lane < si->nspus ? lane : 6u + lane - si->nspus;")
+        if(R1_CE_YORK_BENCH)
+            r1_hook(spurs "static void spurs_stall_handoff(struct SpursInst* si, u32 ea, u32 enabled)"
+                "volatile LONG r1_handoff_count;\nstatic void spurs_stall_handoff(struct SpursInst* si, u32 ea, u32 enabled)")
+            r1_hook(spurs "spurs_slot_wake(si, hl);" "InterlockedIncrement(&r1_handoff_count);\n        spurs_slot_wake(si, hl);")
+        endif()
+    else()
+    set(lane_lookup "if (!si->ea || !si->kernel_live || lane >= 2 * si->nspus || lane >= 12) continue;
+        const unsigned index = lane;")
     # Each guest identity has a second host worker for a pinned list blocked
     # behind a persistent WWS job. CE owns the context per (instance,wid,SPU).
     r1_hook(spurs "struct SpursPmSlot slots[6];" "struct SpursPmSlot slots[12];")
@@ -134,6 +153,7 @@ unsigned long spu_raw_host_tid(unsigned n)
                     const u32 holder = vm_read8(ea + wkl_info_off(peer->wid) + 0x18 + identity);
                     if ((!holder || priority >= holder) && GetTickCount64() - peer->busy_since < 50) continue;
                 }")
+    endif()
     if(WIN32 AND R1_CE_SPU_STOP_FIXTURE)
         include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/spu_fixture/workers.cmake")
         r1_track_spurs()
@@ -147,8 +167,8 @@ unsigned long spurs_lane_host_tid(unsigned lane)
 {
     for (int i = 0; i < MAX_SPURS_INST; ++i) {
         struct SpursInst* si = &s_inst[i];
-        if (!si->ea || !si->kernel_live || lane >= 2 * si->nspus || lane >= 12) continue;
-        HANDLE h = si->slots[lane].thread;
+        @lane_lookup@
+        HANDLE h = si->slots[index].thread;
         if (h) return GetThreadId(h);
     }
     return 0;

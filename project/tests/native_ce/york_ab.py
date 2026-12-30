@@ -25,13 +25,11 @@ MAP_PIN = "57CB5FAE6A1F1D503331CFFB7A668501BA1B70B07D08D47F2DA8BB0173003818"
 CE_STAGE = BASE / "user-play-11-phase-a-spu-york-pgo"
 
 
-def acquire(profile=False):
+def acquire():
     deadline = time.monotonic() + 600
     while True:
         if time.monotonic() >= deadline:
             raise TimeoutError("York launch conditions not met within ten minutes")
-        if not profile and psutil.cpu_percent(interval=2) >= 30:
-            continue
         if any((p.info["name"] or "").lower().startswith(("resistancefom", "resistance2", "resistance3", "r1_ce_", "r2_ce_", "r3_ce_"))
                for p in psutil.process_iter(["name"])):
             time.sleep(2)
@@ -98,7 +96,7 @@ def sample(ce, stage, out, profile=False):
                RFOM_BENCH_SETTLE="12", RFOM_BENCH_SECONDS="30", RFOM_SKIP_INTRO="0")
     if not ce:
         env["PS3_ARGV"] = "-nomovies"
-    with acquire(profile) as lock:
+    with acquire() as lock:
         owned = False
         try:
             lock.write(f"R1 York {os.getpid()}")

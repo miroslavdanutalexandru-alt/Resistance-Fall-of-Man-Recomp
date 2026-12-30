@@ -75,12 +75,26 @@ foreach(unit IN ITEMS main stubs rfom_pcextra ppu_loader)
 #ifdef R1_CE_COLLECT_SPU_PROFILE
 extern "C" int __llvm_profile_dump(void);
 #endif
+#ifdef R1_CE_ADMIT
+extern "C" volatile LONG r1_handoff_count;
+#endif
 extern "C" void r1_ce_play_tick(void)
 {
     init_once();
     movie_tick();
 #ifdef R1_CE_YORK_BENCH
+#ifdef R1_CE_ADMIT
+    static LONG baseline;
+    if (!s_bench_state) baseline = InterlockedCompareExchange(&r1_handoff_count, 0, 0);
+#endif
     bench_tick(nullptr);
+#ifdef R1_CE_ADMIT
+    if (s_bench_state == 2) {
+        const LONG total = InterlockedCompareExchange(&r1_handoff_count, 0, 0);
+        fprintf(stderr, "[york] handoffs=%ld measured=%ld\n", total, total - baseline);
+        fflush(stderr);
+    }
+#endif
     if (s_bench_state == 2) ExitProcess(0);
 #endif
     static const bool profiling = getenv("R1_CE_LEVEL40_PROFILE") && getenv("RSX_START_BACKGROUND");

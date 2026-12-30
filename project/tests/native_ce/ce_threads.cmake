@@ -28,10 +28,17 @@ function(r1_ce_threads output)
     math(EXPR length "${end} - ${lookup}")
     string(SUBSTRING "${host}" ${lookup} ${length} profiler)
     set(table "ppu_thread_info       g_ppu_threads[PPU_THREAD_MAX];")
+    if(pin STREQUAL ce_admit_pin)
+        # CE main carries the same host policy helpers and pause flag; R1 adds
+        # only the pause generation. Keep R1's tiers without PS3_PRIO_BOOST set.
+        r1_hook(threads "${table}" "volatile long g_ps3_host_pause_gen = 0;\n${table}\n${profiler}")
+        r1_hook(threads "s_old_tiers = e && *e ? 1 : 0;" "(void)e; s_old_tiers = 1;")
+    else()
     r1_hook(threads "${table}" "#ifdef _WIN32\n${policy}${table}\n${profiler}")
     r1_hook(threads "    if (priority < 256)\n        SetThreadPriority(t->host_thread, THREAD_PRIORITY_ABOVE_NORMAL);"
         "    if (priority < 256 && ps3_host_prio_boost())
         SetThreadPriority(t->host_thread, priority < 100 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL);")
+    endif()
 
     # Slot 42 is EXIT in the title, not CE's ENOSYS. Keep both title entry points.
     r1_hook(threads "lv2_syscall_register(tbl, SYS_PPU_THREAD_EXIT,                sys_ppu_thread_exit);"

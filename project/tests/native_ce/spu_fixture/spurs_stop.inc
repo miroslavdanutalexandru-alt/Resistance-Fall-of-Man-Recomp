@@ -22,7 +22,16 @@ int r1_spurs_stop_schedulers(DWORD budget)
         }
         if (si->kernel_live) {
             workers[count++] = si->coordinator;
+#ifdef SPURS_HANDOFF_LANES_MAX
+            if (si->nhandoff > SPURS_HANDOFF_LANES_MAX) {
+                ReleaseSRWLockExclusive(&si->lock);
+                return 0;
+            }
+            for (unsigned lane = 0; lane < 6 + si->nhandoff; ++lane) {
+                if (lane >= si->nspus && lane < 6) continue;
+#else
             for (unsigned lane = 0; lane < 2 * si->nspus; ++lane) {
+#endif
                 HANDLE thread = si->slots[lane].thread;
                 if (!thread) {
                     ReleaseSRWLockExclusive(&si->lock);

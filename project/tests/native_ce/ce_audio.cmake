@@ -53,6 +53,12 @@ function(r1_ce_audio)
     r1_hook(decoder "../../third_party/at3_standalone/at3_bridge.h"
         "${sdk}/third_party/at3_standalone/at3_bridge.h")
 
+    if(pin STREQUAL ce_admit_pin)
+        _r1_ce_audio_admit()
+        _r1_ce_audio_finish()
+        return()
+    endif()
+
     # Keep CE's buffer duration, device recovery and mixer clock. Only replace
     # the stream format and Initialize retries with R1's speaker-aware ones.
     _r1_audio_section(layout "/* Host output layout" "/* Per port: did the last block")
@@ -151,6 +157,62 @@ static volatile int s_host_silenced")
         "    if (!audio_stop_mix_thread()) return CELL_AUDIO_ERROR_AUDIOSYSTEM;
     memset(s_notify_queues, 0, sizeof(s_notify_queues));
     audio_backend_shutdown();")
+    _r1_ce_audio_finish()
+endfunction()
+
+# CE main (3d6585f8) already opens the device layout, maps 5.1/7.1, limits it
+# and stamps each port's consumption. Keep R1's controls, recording and clock.
+macro(_r1_ce_audio_admit)
+    if(NOT audio MATCHES "static float      s_mix_out\\[" OR NOT audio MATCHES "port->ts_us = ps3_system_time_us\\(\\);")
+        message(FATAL_ERROR "CE surround output or port stamp contract changed")
+    endif()
+    _r1_audio_section(fade "extern volatile long g_ps3_audio_mute_rt;" "/* PORT_AUDIO_LOG")
+    _r1_audio_section(controls "volatile long g_ps3_audio_mute_rt = 0;" "/* Host output layout")
+    _r1_audio_section(recording "volatile long g_audio_rec_blocks = 0;" "static void audio_mix_one_block(void)")
+    _r1_audio_section(headroom "{ int fr = s_audio_full_range;" "/* Resistance port: limiter")
+    _r1_audio_section(post "if (g_port_volume_pct < 0) {" "/* Clip to [-1.0, 1.0]")
+    # One buffer per layout: CE plays s_mix_out when wider than stereo.
+    r1_hook(post "if (oc > 2) audio_chmap_apply_volume(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES, &s_chmap, g_port_volume_pct / 100.0f, g_port_audio_mono);
+    else pcx_audio_apply(" "if (oc > 2) { for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * oc; i++) r1_out[i] *= g_port_volume_pct / 100.0f; }
+    else pcx_audio_apply(")
+    string(REPLACE "s_mix_buffer" "r1_out" post "${post}")
+    string(REPLACE "s_mix_buffer" "r1_out" headroom "${headroom}")
+    r1_hook(audio "static void audio_mix_one_block(void)" "${recording}
+static volatile unsigned long s_audio_mix_tid;
+unsigned long cellAudio_mix_host_tid(void) { return s_audio_mix_tid; }
+static void audio_mix_one_block(void)")
+    r1_hook(audio "float* src = port->buffer + block_offset;"
+        "float* src = port->buffer + block_offset;\n        if (p == 0) audio_rec_block(src, nch);")
+    r1_hook(audio "SetThreadDescription(GetCurrentThread(), L\"cellAudio mixer\");"
+        "s_audio_mix_tid = GetCurrentThreadId();\n      SetThreadDescription(GetCurrentThread(), L\"cellAudio mixer\");")
+    r1_hook(audio "static volatile int s_host_silenced" "
+#include \"${sdk}/include/ps3emu/port_pc_extras.h\"
+#include \"${sdk}/libs/audio/audio_post.h\"
+${fade}
+${controls}
+static volatile int s_host_silenced")
+    if(NOT audio MATCHES "mute = getenv\\(\"PS3_MUTE\"\\) \\? 1 : 0;")
+        message(FATAL_ERROR "CE device mute contract changed")
+    endif()
+    r1_hook(audio "(mute || s_host_silenced)" "(mute || s_host_silenced || port_mute_now())")
+    r1_hook(audio "    /* The 5.1 / 7.1 output: its own peak limiter" "    float* const r1_out = oc > 2 ? s_mix_out : s_mix_buffer;
+    ${headroom}${post}
+    /* The 5.1 / 7.1 output: its own peak limiter")
+    r1_hook(audio "if (g_audio_hold == 2)" "if (g_audio_hold == 2 || g_ps3_host_paused)")
+    r1_hook(audio "ps3_system_time_us(" "ps3_guest_system_time_us(")
+    r1_hook(audio "static void audio_stop_mix_thread(void)"
+        "static int audio_stop_mix_thread(void)")
+    r1_hook(audio "        WaitForSingleObject(s_mix_thread, 2000);"
+        "        if (WaitForSingleObject(s_mix_thread, 2000) != WAIT_OBJECT_0) return 0;")
+    r1_hook(audio "        s_mix_thread_live = 0;\n    }\n#endif\n}"
+        "        s_mix_thread_live = 0;\n    }\n#endif\n    return 1;\n}")
+    r1_hook(audio "    audio_stop_mix_thread();\n    audio_backend_shutdown();"
+        "    if (!audio_stop_mix_thread()) return CELL_AUDIO_ERROR_AUDIOSYSTEM;
+    memset(s_notify_queues, 0, sizeof(s_notify_queues));
+    audio_backend_shutdown();")
+endmacro()
+
+macro(_r1_ce_audio_finish)
     file(CONFIGURE OUTPUT "${out}/cellAudio.c" CONTENT "@audio@" @ONLY)
     file(CONFIGURE OUTPUT "${out}/cellAtrac.c" CONTENT "@decoder@" @ONLY)
     foreach(pair IN ITEMS audio/cellAudio codec/cellAtrac)
@@ -163,4 +225,4 @@ static volatile int s_host_silenced")
     endforeach()
     list(FILTER units EXCLUDE REGEX "/libs/audio/audio_out\\.cpp$|/third_party/soundtouch/source/SoundTouch/[^/]+\\.cpp$")
     set_property(TARGET ps3recomp_runtime PROPERTY SOURCES "${units}")
-endfunction()
+endmacro()

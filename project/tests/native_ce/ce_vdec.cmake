@@ -53,9 +53,14 @@ ${movie}")
         "s_vdec[handle].seqStarted = 0;\n    s_vdec_endseq_ms = ps3_ms_now();")
 
     # R1's demuxer also marks a missing timestamp in the low word alone.
-    _r1_vdec_slice(pts host "    /* Resistance port (v192)" "    q->item.userData")
-    _r1_vdec_slice(old ce "    const u64 pts = au->pts" "    q->item.userData")
-    r1_hook(ce "${old}" "${pts}")
+    # CE main carries that rule itself (VDEC_PTS_SYNTH).
+    if(NOT pin STREQUAL ce_admit_pin)
+        _r1_vdec_slice(pts host "    /* Resistance port (v192)" "    q->item.userData")
+        _r1_vdec_slice(old ce "    const u64 pts = au->pts" "    q->item.userData")
+        r1_hook(ce "${old}" "${pts}")
+    elseif(NOT ce MATCHES "s_synth && \\(u32\\)au->pts == 0xFFFFFFFFu")
+        message(FATAL_ERROR "CE Vdec low-word timestamp rule changed")
+    endif()
     _r1_vdec_slice(activity host "    /* Resistance port: one line per AU" "#if defined(__clang__)")
     _r1_vdec_slice(old ce "    /* A player whose decoder is full" "    if (v->ff)")
     r1_hook(ce "${old}" "${activity}\n")
