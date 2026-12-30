@@ -307,6 +307,15 @@ class PlayTests(unittest.TestCase):
             env = play.environment()
         for key in keys:
             self.assertNotIn(key, env)
+    def test_frametime_env_passes_validated(self):
+        keys = ("RSX_TITLE_STATS", "RSX_FRAMETIME_CSV", "RSX_STATS_SKIP_PAUSE", "PORT_STATS_LOG", "PORT_DIAG")
+        with patch.dict(os.environ, dict(zip(keys, ("0", "1", "0", "1", "1")))):
+            env = play.environment()
+        self.assertEqual([env[k] for k in keys], ["0", "1", "0", "1", "1"])
+        with patch.dict(os.environ, dict(zip(keys, ("2", "yes", "", "1;x", "-1")))):
+            env = play.environment()
+        for key in keys:
+            self.assertNotIn(key, env)
     def test_texture_packs_use_game_root_not_private_save_stage(self):
         with patch.dict(os.environ, dict(RSX_HD_UI="on", RSX_TEXTURES_HD="1")):
             env = play.environment()

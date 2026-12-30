@@ -185,7 +185,10 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
                          ("PORT_SHADER_PRELOAD", r"(?i)0|1|on|off|no|yes|true|false"),
                          ("RSX_PSO_PRECOMPILE", r"(?i)[0-9]{1,3}|on|off|no|yes|true|false"),
                          ("RSX_PSO_PRECOMPILE_THREADS", r"[0-9]{1,3}"),
-                         ("PORT_SHADER_PRELOAD_BUDGET", r"[0-9]{1,6}"), ("RSX_PSO_PRECOMPILE_BUDGET", r"[0-9]{1,6}")):
+                         ("PORT_SHADER_PRELOAD_BUDGET", r"[0-9]{1,6}"), ("RSX_PSO_PRECOMPILE_BUDGET", r"[0-9]{1,6}"),
+                         # D2 frame-time readout (r1_frametime.h): title stats on, "[present]" lines and the csv opt-in
+                         ("RSX_TITLE_STATS", r"[01]"), ("RSX_FRAMETIME_CSV", r"[01]"), ("RSX_STATS_SKIP_PAUSE", r"[01]"),
+                         ("PORT_STATS_LOG", r"[01]"), ("PORT_DIAG", r"[01]")):
         value = os.environ.get(key, "")
         if re.fullmatch(pattern, value):
             env[key] = value

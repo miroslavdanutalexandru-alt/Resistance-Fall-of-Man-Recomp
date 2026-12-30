@@ -699,6 +699,12 @@ r1_hook(vk_source "${pds_mw}" "        const int r1_pf = r1_pds_present(s_vsync,
 r1_hook(vk_source "    if (!s_vsync && !s_r1_movie_fifo) {" "    if (!s_vsync && !s_r1_movie_fifo && !s_r1_pds_fifo) {")
 set(pds_pr "        const VkResult pr = vkQueuePresentKHR(s_queue, &pi);")
 r1_hook(vk_source "${pds_pr}" "${pds_pr}\n        r1_pds_after_present();   /* C8 */")
+# D2: OLD's frame-time readout (rsx_d3d12_backend.c ft_note_present + the title block): FPS / frame ms in the
+# title (RSX_TITLE_STATS=0 off), "[present] 5 s" with PORT_STATS_LOG=1, logs/frametimes.csv with RSX_FRAMETIME_CSV=1.
+set(ft_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_frametime.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ft_h}")
+r1_hook(vk_source "#include \"${pds_h}\"" "#include \"${ft_h}\"\n#include \"${pds_h}\"")
+r1_hook(vk_source "        r1_pds_after_present();   /* C8 */" "        r1_pds_after_present();   /* C8 */\n        r1_ft_present(s_hwnd);   /* D2 */")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
 add_executable(test_r1_shot test_r1_shot.c)
 target_include_directories(test_r1_shot PRIVATE "${vk}" "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -708,6 +714,10 @@ add_test(NAME r1_shot COMMAND test_r1_shot "${generated}/rsx_vulkan_encode.inc"
 add_executable(test_r1_display_sync test_r1_display_sync.c)
 target_compile_definitions(test_r1_display_sync PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_display_sync COMMAND test_r1_display_sync "${generated}/rsx_vulkan_encode.inc")
+add_executable(test_r1_frametime test_r1_frametime.c)
+target_compile_definitions(test_r1_frametime PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_frametime COMMAND test_r1_frametime "${generated}/rsx_vulkan_encode.inc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../ps3recomp/libs/video/rsx_d3d12_backend.c")
 add_executable(test_r1_pc_grade test_r1_pc_grade.c)
 target_compile_definitions(test_r1_pc_grade PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME r1_pc_grade COMMAND test_r1_pc_grade 1 "${generated}/rsx_vulkan_encode.inc")
