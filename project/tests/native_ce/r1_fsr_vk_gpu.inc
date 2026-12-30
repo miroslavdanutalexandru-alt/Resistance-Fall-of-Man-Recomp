@@ -18,6 +18,11 @@ static struct {
     u32 w, h, rw, rh; VkFormat fmt;
     u32 cw, ch, crw, crh; int cmode;              /* the sizes FSR's context was made for */
     u32 seq; int seq_valid;                       /* the list the vector pass's set was last written for */
+    /* phase 4: the objects' motion draws (rsx_d3d12_engine.c eng_encode_mv_draw) into mvo */
+    int mv_live;                                  /* drawn into since the last run (D3D12: s_mvo_frame == s_jidx) */
+    int mv_init;                                  /* 0 not tried, 1 ready, -1 failed */
+    VkShaderModule mv_fs;
+    VkPipeline mv_pso[ENG_MAX_PIPES][3]; unsigned char mv_failed[ENG_MAX_PIPES][3];
 } s_r1f;
 
 #define R1F_IN_USE  (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
@@ -120,21 +125,161 @@ static int r1_fsr_vk_resources(VkFormat fmt, u32 w, u32 h, u32 rw, u32 rh)
     if (!r1_fsr_vk_image(&s_r1f.in, fmt, w, h, R1F_IN_USE) || !r1_fsr_vk_image(&s_r1f.out, fmt, w, h, R1F_OUT_USE) ||
         !r1_fsr_vk_image(&s_r1f.mv, VK_FORMAT_R16G16_SFLOAT, rw, rh, R1F_MV_USE) ||
         !r1_fsr_vk_image(&s_r1f.dz, VK_FORMAT_R32_SFLOAT, rw, rh, R1F_DZ_USE) ||
-        !r1_fsr_vk_image(&s_r1f.pdz, VK_FORMAT_R32_SFLOAT, rw, rh, R1F_PDZ_USE) ||
-        !r1_fsr_vk_image(&s_r1f.mvo, VK_FORMAT_R16G16_SFLOAT, w, h, R1F_MVO_USE)) {
+        !r1_fsr_vk_image(&s_r1f.pdz, VK_FORMAT_R32_SFLOAT, rw, rh, R1F_PDZ_USE)) {
         rsx_dlss_vk_fail("FSR images", 0); return -1;
     }
     s_r1f.fmt = fmt; s_r1f.w = w; s_r1f.h = h; s_r1f.rw = rw; s_r1f.rh = rh;
-    /* last frame's depth: none yet; the objects' vectors: 'none drawn' (kCS: x >= 20000) until phase 4 draws them */
-    EngObj* pdz = eng_obj(s_r1f.pdz); EngObj* mvo = eng_obj(s_r1f.mvo);
-    obj_layout(pdz, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL); obj_layout(mvo, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    /* last frame's depth: none yet */
+    EngObj* pdz = eng_obj(s_r1f.pdz);
+    obj_layout(pdz, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     s_bar_global = 1; bar_flush();
     const VkImageSubresourceRange rg = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    const VkClearColorValue zero = { { 0.0f, 0.0f, 0.0f, 0.0f } }, none = { { 30000.0f, 0.0f, 0.0f, 0.0f } };
+    const VkClearColorValue zero = { { 0.0f, 0.0f, 0.0f, 0.0f } };
     vkCmdClearColorImage(s_cmd, pdz->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &rg);
-    vkCmdClearColorImage(s_cmd, mvo->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &none, 1, &rg);
     s_bar_global = 1;
     return 1;
+}
+
+/* The objects' motion target at the scene target's size w x h (rsx_dlss_mv_target): made or remade when that
+ * changes; cleared to 'none drawn' (kMvPS / kCS: x >= 20000) when made and when fresh (the first motion draw since
+ * the last run). NULL = failed. Outside a rendering instance. */
+static EngObj* r1_fsr_vk_mvo(u32 w, u32 h, int fresh)
+{
+    EngObj* mvo = s_r1f.mvo ? eng_obj(s_r1f.mvo) : NULL;
+    if (!mvo || mvo->w != w || mvo->h != h) {
+        if (!r1_fsr_vk_image(&s_r1f.mvo, VK_FORMAT_R16G16_SFLOAT, w, h, R1F_MVO_USE)) { rsx_dlss_vk_fail("FSR images", 0); return NULL; }
+        mvo = eng_obj(s_r1f.mvo);
+        s_r1f.mv_live = 0;
+        fresh = 1;
+    }
+    if (fresh) {
+        obj_layout(mvo, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        s_bar_global = 1; bar_flush();
+        const VkImageSubresourceRange rg = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        const VkClearColorValue none = { { 30000.0f, 0.0f, 0.0f, 0.0f } };
+        vkCmdClearColorImage(s_cmd, mvo->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &none, 1, &rg);
+        s_bar_global = 1;
+    }
+    return mvo;
+}
+
+/* The draw's pipeline again for its motion draw (eng_mv_pso): its vertex program, kMvPS, one RG16F target (R and G
+ * written, no blend), depth EQUAL without writes, no stencil, one sample. Once per pipeline and primitive class. */
+static VkPipeline r1_fsr_vk_mv_pso(u32 pipeline, int cls)
+{
+    if (!pipeline || pipeline > s_pipe_count || cls < 0 || cls > 2) return VK_NULL_HANDLE;
+    const EngPipeline* p = &s_pipe[pipeline - 1];
+    if (!p->vs || s_r1f.mv_failed[pipeline - 1][cls]) return VK_NULL_HANDLE;
+    if (s_r1f.mv_pso[pipeline - 1][cls]) return s_r1f.mv_pso[pipeline - 1][cls];
+    if (!s_r1f.mv_init) {
+        s_r1f.mv_init = -1;
+        char log[1024];
+        uint32_t* words = NULL;
+        const uint32_t nw = rsx_dlss_vk_ps_spirv(rsx_dlss_vk_objmv_hlsl(), &words, log, sizeof log);
+        if (!nw) fprintf(stderr, "[FSR] object motion: %s\n", log);
+        else {
+            VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+            mi.codeSize = (size_t)nw * 4u; mi.pCode = words;
+            if (vkCreateShaderModule(s_dev, &mi, NULL, &s_r1f.mv_fs) == VK_SUCCESS) s_r1f.mv_init = 1;
+            free(words);
+        }
+        if (s_r1f.mv_init < 0) fprintf(stderr, "[FSR] object motion off: the camera's vectors only\n");
+    }
+    if (s_r1f.mv_init < 0) return VK_NULL_HANDLE;
+    EngPipeline t = *p;
+    t.rs.depth_test = 1; t.rs.depth_write = 0; t.rs.depth_func = 0x0202u;   /* EQUAL */
+    t.rs.stencil_enable = 0; t.rs.blend_enable = 0;
+    t.rs.color_mask = 0x00FFFF00u;                                         /* R (>> 16), G (>> 8) */
+    t.rt_count = 1; t.rt_fmt = VK_FORMAT_R16G16_SFLOAT; t.no_depth = 0;
+    const VkPipeline pso = eng_build_pso_ex(&t, cls, s_r1f.mv_fs, VK_SAMPLE_COUNT_1_BIT, 0);
+    if (!pso) { s_r1f.mv_failed[pipeline - 1][cls] = 1; return VK_NULL_HANDLE; }
+    s_r1f.mv_pso[pipeline - 1][cls] = pso;
+    return pso;
+}
+
+/* After a scene draw with the object's matrices (r1_mv: rsx_dlss_take_mv's 160 bytes staged at r1_mv_off), the same
+ * draw again into mvo (eng_encode_mv_draw): its own depth, tested EQUAL. Skipped as there: no colour or depth target,
+ * MSAA, depth bias, or a target other than the scene's. */
+static void r1_fsr_vk_mv_draw(const EngRecord* r)
+{
+    if (!r->r1_mv || !r->nrt || s_r1f.init < 0) return;
+    EngObj* c0 = eng_owner(r->rt[0]);
+    EngObj* z = eng_owner(r->depth);
+    if (!c0 || !z || c0->kind == OBJ_DEPTH || z->kind != OBJ_DEPTH || !z->att) return;
+    if (c0->ms_img || z->ms_img || r->depth_bias != 0.0f || r->depth_slope != 0.0f) return;
+    if (c0 != eng_owner(rsx_dlss_scene_color())) return;
+    const EngStage* mst = eng_stage_at(r->r1_mv_off);
+    const EngStage* vs_st = r->vs_cb_bytes ? eng_stage_at(r->vs_cb_off) : NULL;
+    if (!mst || !mst->buf || (r->vs_cb_bytes && !vs_st)) return;
+    const VkPipeline pso = r1_fsr_vk_mv_pso(r->pipeline, topo_class(r->topology));
+    if (!pso) return;
+    VkBuffer vbuf, ibuf; VkDeviceSize voff, ioff;
+    if (r->vbuf) { vbuf = ibuf = s_buf[r->vbuf - 1]; voff = r->vb_off; ioff = r->ib_off; }
+    else {
+        const EngStage* vst = eng_stage_at(r->vb_off);
+        const EngStage* ist = r->index_count ? eng_stage_at(r->ib_off) : vst;
+        if (!vst || !ist) return;
+        vbuf = vst->buf; voff = r->vb_off - vst->base;
+        ibuf = ist->buf; ioff = r->ib_off - ist->base;
+    }
+    if (!vbuf) return;
+    u32 tw = c0->w, th = c0->h;
+    if (z->w < tw) tw = z->w;
+    if (z->h < th) th = z->h;
+
+    /* the vertex program's textures as the draw had them (a unit naming its targets reads the null) */
+    EngSetDesc d; memset(&d, 0, sizeof d);
+    EngObj* vt[RSX_BE_MAX_VERTEX_TEXTURES] = {0};
+    for (u32 u = 0; u < 16; u++) { d.fs_view[u] = null_view(0); d.fs_smp[u] = s_point_sampler; }
+    for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) {
+        EngObj* v = eng_obj(r->vtex[u]); EngObj* o = eng_owner(r->vtex[u]);
+        const int ok = o && v && v->view && o != c0 && o != z;
+        d.vs_view[u] = ok ? v->view : null_view(0);
+        d.vs_smp[u] = r->vsamp[u] >= 0 ? s_samp[r->vsamp[u]].smp : s_point_sampler;
+        if (ok) vt[u] = o;
+    }
+    d.vs_buf = vs_st ? vs_st->buf : s_zero_buf;
+    d.fs_buf = mst->buf;
+
+    render_end();
+    EngObj* mvo = r1_fsr_vk_mvo(c0->w, c0->h, !s_r1f.mv_live);
+    if (!mvo) return;
+    s_r1f.mv_live = 1;
+    obj_layout(mvo, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    obj_layout(z, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) obj_layout(vt[u], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const u32 rt = s_r1f.mvo;
+    render_begin(&rt, 1, r->depth, tw, th, 0);
+    vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso);
+    vkCmdSetPrimitiveTopology(s_cmd, topo_vk(r->topology));
+    VkViewport vp; VkRect2D sc;
+    eng_vp_sc(r, eng_obj_scaled(r->rt[0]), tw, th, &vp, &sc);
+    vkCmdSetViewport(s_cmd, 0, 1, &vp);
+    vkCmdSetScissor(s_cmd, 0, 1, &sc);
+    vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, r->stencil_ref);
+    vkCmdSetDepthBias(s_cmd, 0.0f, 0.0f, 0.0f);
+    const VkDescriptorSet set = eng_set(&d);
+    if (set) {
+        const u32 dyn[2] = { vs_st ? r->vs_cb_off - vs_st->base : 0u, r->r1_mv_off - mst->base };
+        vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl, 0, 1, &set, 2, dyn);
+        vkCmdBindVertexBuffers(s_cmd, 0, 1, &vbuf, &voff);
+        if (r->index_count) {
+            vkCmdBindIndexBuffer(s_cmd, ibuf, ioff, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(s_cmd, r->index_count, 1, 0, 0, 0);
+        } else {
+            vkCmdDraw(s_cmd, r->vertex_count, 1, 0, 0);
+        }
+    }
+    /* the next draw begins its own pass and binds its own pipeline */
+    s_cur_pso = VK_NULL_HANDLE; s_cur_topo = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
+}
+
+/* The run's question: were the objects' vectors drawn since the last run? Asked once per run (the frame). */
+static int r1_fsr_vk_mv_take(void)
+{
+    const int d = s_r1f.mv_live;
+    s_r1f.mv_live = 0;
+    return d;
 }
 
 static void r1_fsr_vk_copy(EngObj* src, EngObj* dst, u32 w, u32 h)
@@ -159,6 +304,10 @@ int r1_fsr_vk_run(u32 color, u32 depth, int objmv_drawn)
     EngObj* c = eng_owner(color); EngObj* z = eng_owner(depth);
     if (!c || !z || !s_cmd || c->kind == OBJ_DEPTH || z->kind != OBJ_DEPTH) return 0;
     if (s_r1f.seq_valid && s_r1f.seq == s_submit_seq) return 0;   /* once per list: the slot's set is in use */
+    {   /* the objects' vectors count only at this target's size (D3D12: s_mvo_w == w && s_mvo_h == h) */
+        EngObj* m = s_r1f.mvo ? eng_obj(s_r1f.mvo) : NULL;
+        if (!m || m->w != c->w || m->h != c->h) objmv_drawn = 0;
+    }
     rsx_dlss_vk_plan p;
     if (!rsx_dlss_vk_begin(c->w, c->h, objmv_drawn, &p)) return 0;
     if (z->w < p.rw || z->h < p.rh) {
@@ -171,6 +320,7 @@ int r1_fsr_vk_run(u32 color, u32 depth, int objmv_drawn)
     const int made = r1_fsr_vk_resources(c->fmt, p.w, p.h, p.rw, p.rh);
     if (made < 0) { rsx_dlss_vk_end(&p, 0); return 0; }
     if (made) { p.reset = 1; p.k[36] = 0.0f; }   /* new images: no history, no last-frame depth */
+    if (!r1_fsr_vk_mvo(p.w, p.h, 0)) { rsx_dlss_vk_end(&p, 0); return 0; }
     /* FSR's context for these sizes; one made for others may still be in flight */
     if (s_r1f.cmode >= 0 && s_r1f.cw && (s_r1f.cw != p.w || s_r1f.ch != p.h || s_r1f.crw != p.rw || s_r1f.crh != p.rh || s_r1f.cmode != p.mode))
         fence_wait(s_fence_value);
@@ -242,6 +392,9 @@ static void r1_fsr_vk_shutdown(void)
     rsx_dlss_vk_ffx_destroy();
     if (s_dev) {
         if (s_r1f.pso) vkDestroyPipeline(s_dev, s_r1f.pso, NULL);
+        for (u32 i = 0; i < ENG_MAX_PIPES; i++)
+            for (u32 k = 0; k < 3; k++) if (s_r1f.mv_pso[i][k]) vkDestroyPipeline(s_dev, s_r1f.mv_pso[i][k], NULL);
+        if (s_r1f.mv_fs) vkDestroyShaderModule(s_dev, s_r1f.mv_fs, NULL);
         if (s_r1f.mod) vkDestroyShaderModule(s_dev, s_r1f.mod, NULL);
         if (s_r1f.pl) vkDestroyPipelineLayout(s_dev, s_r1f.pl, NULL);
         if (s_r1f.pool) vkDestroyDescriptorPool(s_dev, s_r1f.pool, NULL);

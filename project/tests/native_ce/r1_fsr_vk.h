@@ -49,6 +49,12 @@ int rsx_dlss_vk_wanted(void);
 void rsx_dlss_vk_fail(const char* what, long long code);   /* FSR off for this run (rsx_dlss.cpp fail) */
 const char* rsx_dlss_vk_mv_hlsl(void);
 uint32_t rsx_dlss_vk_cs_spirv(const char* hlsl, uint32_t** words, char* log, uint32_t log_size);
+/* Phase 4, the objects' motion draws (rsx_d3d12_engine.c kMvPS / eng_encode_mv_draw):
+ *   rsx_dlss_vk_objmv_hlsl  kMvPS, its cbuffer M (160 bytes) at the engine's fragment constants (binding 1, set 0)
+ *   rsx_dlss_vk_ps_spirv    HLSL pixel shader -> SPIR-V, bindings as written (as rsx_dlss_vk_cs_spirv) */
+#define R1_FSR_VK_MV_CB_BYTES 160u
+const char* rsx_dlss_vk_objmv_hlsl(void);
+uint32_t rsx_dlss_vk_ps_spirv(const char* hlsl, uint32_t** words, char* log, uint32_t log_size);
 #ifdef VK_VERSION_1_0
 typedef struct rsx_dlss_vk_image {
     VkImage img;

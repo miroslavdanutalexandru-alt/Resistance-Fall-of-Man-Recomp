@@ -295,6 +295,55 @@ int main(int argc, char** argv)
         uint32_t* w2 = nullptr;
         CHECK(rsx_dlss_vk_cs_spirv("this is not HLSL", &w2, log, sizeof log) == 0 && log[0] != 0);
     }
+    /* V1 phase 4: the objects' motion pass, the D3D12 engine's kMvPS as a Vulkan fragment shader; its block at the
+     * engine's fragment-constant binding (set 0), the rest of the text unchanged */
+    {
+        const char* hl = rsx_dlss_vk_objmv_hlsl();
+        CHECK(hl != nullptr);
+        uint32_t* w = nullptr; char log[2048];
+        const uint32_t n = hl ? rsx_dlss_vk_ps_spirv(hl, &w, log, sizeof log) : 0;
+        if (!n) fprintf(stderr, "%s\n", log);
+        CHECK(n > 5 && w && w[0] == 0x07230203u);
+        std::vector<uint32_t> binds; int set_nonzero = 0, frag = 0, comp = 0;
+        for (uint32_t i = 5; n && i < n;) {
+            const uint32_t op = w[i] & 0xFFFFu, len = w[i] >> 16;
+            if (!len) break;
+            if (op == 71 && len >= 4 && w[i + 2] == 33) binds.push_back(w[i + 3]);
+            if (op == 71 && len >= 4 && w[i + 2] == 34 && w[i + 3] != 0) set_nonzero++;
+            if (op == 15 && len >= 3) { frag += w[i + 1] == 4; comp += w[i + 1] == 5; }
+            i += len;
+        }
+        CHECK(binds.size() == 1 && binds[0] == 1u);   /* RSX_SPV_BIND_FS_CB (rsx_shader_spirv.h) */
+        CHECK(set_nonzero == 0 && frag == 1 && comp == 0);
+        free(w);
+        uint32_t* w2 = nullptr;
+        CHECK(rsx_dlss_vk_ps_spirv("this is not HLSL", &w2, log, sizeof log) == 0 && log[0] != 0);
+        /* the block is the 40 floats rsx_dlss_take_mv fills */
+        CHECK(R1_FSR_VK_MV_CB_BYTES == 40 * sizeof(float));
+#ifdef R1_D3D12_ENGINE
+        FILE* f = fopen(R1_D3D12_ENGINE, "rb");
+        CHECK(f != nullptr);
+        std::string src, lit;
+        if (f) { char b[65536]; size_t r; while ((r = fread(b, 1, sizeof b, f)) > 0) src.append(b, r); fclose(f); }
+        size_t at = src.find("static const char kMvPS[] =");
+        CHECK(at != std::string::npos);
+        const size_t end = at == std::string::npos ? at : src.find(";\n", at) < src.find(";\r\n", at) ? src.find(";\n", at) : src.find(";\r\n", at);
+        for (size_t i = at; at != std::string::npos && i < end; i++) {
+            if (src[i] != '"') continue;
+            for (i++; i < end && src[i] != '"'; i++) {
+                if (src[i] == '\\' && src[i + 1] == 'n') { lit += '\n'; i++; }
+                else if (src[i] == '\\') { lit += src[i + 1]; i++; }
+                else lit += src[i];
+            }
+        }
+        const std::string vk = hl ? hl : "";
+        CHECK(!lit.empty() && lit.compare(0, 31, "cbuffer M : register(b1) { floa") == 0);
+        CHECK(vk.compare(0, 38, "[[vk::binding(1, 0)]] cbuffer M { floa") == 0);
+        CHECK(lit.find('\n') != std::string::npos && vk.find('\n') != std::string::npos &&
+              lit.substr(lit.find('\n')) == vk.substr(vk.find('\n')));
+        CHECK(lit.substr(lit.find('{'), lit.find('\n') - lit.find('{')) == vk.substr(vk.find('{'), vk.find('\n') - vk.find('{')));
+#endif
+    }
     /* the D3D12 path's FSR create flags and dispatch fields */
     CHECK(r1_fsr_vk_create_flags() == (uint32_t)(FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE |
                                                  FFX_UPSCALE_ENABLE_DEPTH_INFINITE));
@@ -340,11 +389,51 @@ int main(int argc, char** argv)
         const size_t loop = e.find("static void eng_encode_records(void)"), note = e.find("eng_snap_channels_note_write(r);", loop),
                      hook = e.find("if (r->kind == ENG_REC_DRAW && rsx_dlss_active()) {   /* V1", loop),
                      bd = e.find("rsx_dlss_before_draw(r1_rto ? (u32)(r1_rto - s_obj) + 1 : 0, r1_tex, RSX_BE_MAX_TEXTURES)", loop),
-                     run = e.find("r1_fsr_vk_run(rsx_dlss_scene_color(), rsx_dlss_scene_depth(), 0);", loop),
+                     run = e.find("r1_fsr_vk_run(rsx_dlss_scene_color(), rsx_dlss_scene_depth(), r1_fsr_vk_mv_take());", loop),
                      sw = e.find("switch (r->kind) {", loop), draw = e.find("eng_encode_draw(r);", loop);
         CHECK(loop != std::string::npos && note < hook && hook < bd && bd < run && run < sw && sw < draw && draw != std::string::npos);
         CHECK(has("r1_tex[t] = o ? (u32)(o - s_obj) + 1 : 0;"));
+        /* phase 4: the record keeps its motion block; the second draw right after the draw's own encode; the run told
+         * whether one happened this frame */
+        CHECK(has("eng_encode_draw(r); if (r->r1_mv && rsx_dlss_active()) r1_fsr_vk_mv_draw(r);   /* V1 */"));
+        CHECK(has("r1_fsr_vk_run(rsx_dlss_scene_color(), rsx_dlss_scene_depth(), r1_fsr_vk_mv_take());"));
+        CHECK(!has("r1_fsr_vk_run(rsx_dlss_scene_color(), rsx_dlss_scene_depth(), 0);"));
         CHECK(has("rsx_dlss.h\""));
+    }
+#endif
+#ifdef R1_FSR_GPU
+    /* phase 4, the GPU half: the second draw tests EQUAL against the draw's own depth and writes only the vectors; the
+     * target is cleared by the frame's first such draw; the run counts them only at the scene target's size */
+    {
+        FILE* f = fopen(R1_FSR_GPU, "rb");
+        CHECK(f != nullptr);
+        std::string e;
+        if (f) { char b[65536]; size_t r; while ((r = fread(b, 1, sizeof b, f)) > 0) e.append(b, r); fclose(f); }
+        auto has = [&](const char* t) { return e.find(t) != std::string::npos; };
+        CHECK(has("t.rs.depth_test = 1; t.rs.depth_write = 0; t.rs.depth_func = 0x0202u;   /* EQUAL */"));
+        CHECK(has("t.rt_count = 1; t.rt_fmt = VK_FORMAT_R16G16_SFLOAT; t.no_depth = 0;"));
+        CHECK(has("if (c0->ms_img || z->ms_img || r->depth_bias != 0.0f || r->depth_slope != 0.0f) return;"));
+        CHECK(has("if (c0 != eng_owner(rsx_dlss_scene_color())) return;"));
+        const size_t mk = e.find("EngObj* mvo = r1_fsr_vk_mvo(c0->w, c0->h, !s_r1f.mv_live);"), live = e.find("s_r1f.mv_live = 1;");
+        CHECK(mk != std::string::npos && live != std::string::npos && mk < live);
+        CHECK(has("if (!m || m->w != c->w || m->h != c->h) objmv_drawn = 0;"));
+        CHECK(has("const int d = s_r1f.mv_live;") && has("s_r1f.mv_live = 0;\r\n    return d;") + has("s_r1f.mv_live = 0;\n    return d;") == 1);
+        CHECK(has("vkCmdSetDepthBias(s_cmd, 0.0f, 0.0f, 0.0f);"));
+    }
+#endif
+#ifdef R1_GEN_ENGINE
+    {
+        FILE* f = fopen(R1_GEN_ENGINE, "rb");
+        CHECK(f != nullptr);
+        std::string e;
+        if (f) { char b[65536]; size_t r; while ((r = fread(b, 1, sizeof b, f)) > 0) e.append(b, r); fclose(f); }
+        auto cnt = [&](const char* t) { int c = 0; for (size_t p = e.find(t); p != std::string::npos; p = e.find(t, p + 1)) c++; return c; };
+        CHECK(cnt("u32 r1_mv, r1_mv_off;   /* V1 */") == 1);
+        CHECK(cnt("r->vis = s_vis_cur; r1_fsr_vk_record_mv(r);   /* V1 */") == 2);
+        CHECK(cnt("if (rsx_dlss_take_mv(b) && eng_stage_copy(b, sizeof b, &r->r1_mv_off)) r->r1_mv = 1;") == 1);
+        const size_t rec = e.find("static void r1_fsr_vk_record_mv(EngRecord* r)"), d0 = e.find("static void eng_draw(void* user"),
+                     d1 = e.find("static void eng_draw_buffer(void* user");
+        CHECK(rec != std::string::npos && rec < d0 && d0 < d1 && d1 != std::string::npos);
     }
 #endif
     if (!fails) printf("r1_fsr_vk: ok\n");

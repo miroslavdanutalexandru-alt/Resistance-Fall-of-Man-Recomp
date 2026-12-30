@@ -214,7 +214,23 @@ const char* rsx_dlss_vk_mv_hlsl(void)
     return ok ? s.c_str() : nullptr;
 }
 
-uint32_t rsx_dlss_vk_cs_spirv(const char* hlsl, uint32_t** words, char* log, uint32_t log_size)
+/* kMvPS (rsx_d3d12_engine.c) for the Vulkan engine: the same text, its cbuffer at the engine's fragment constants */
+const char* rsx_dlss_vk_objmv_hlsl(void)
+{
+    return
+        "[[vk::binding(1, 0)]] cbuffer M { float4 A0, A1, A2, A3, T0, T1, T2, T3, dims, flag; };\n"
+        "float2 px(float4 q) { return float2(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5) * dims.zw; }\n"
+        "float4 main(float4 pos : SV_Position) : SV_Target {\n"
+        "  if (flag.x < 0.5) return float4(30000, 0, 0, 0);\n"
+        "  float4 c = float4(pos.x / dims.x * 2.0 - 1.0, 1.0 - pos.y / dims.y * 2.0, pos.z, 1.0);\n"
+        "  float4 a = float4(dot(A0, c), dot(A1, c), dot(A2, c), dot(A3, c));\n"
+        "  float4 t = float4(dot(T0, c), dot(T1, c), dot(T2, c), dot(T3, c));\n"
+        "  if (a.w <= 1e-6 || t.w <= 1e-6) return float4(30000, 0, 0, 0);\n"
+        "  return float4(px(t) - px(a), 0, 1);\n"
+        "}\n";
+}
+
+static uint32_t r1f_spirv(const char* hlsl, EShLanguage stage, int shift, uint32_t** words, char* log, uint32_t log_size)
 {
     static std::once_flag once;
     static bool init_ok = false;
@@ -222,18 +238,20 @@ uint32_t rsx_dlss_vk_cs_spirv(const char* hlsl, uint32_t** words, char* log, uin
     if (log && log_size) log[0] = 0;
     if (!hlsl || !words || !init_ok) return 0;
     const EShMessages msgs = (EShMessages)(EShMsgSpvRules | EShMsgVulkanRules | EShMsgReadHlsl);
-    glslang::TShader sh(EShLangCompute);
+    glslang::TShader sh(stage);
     const char* strings[1] = { hlsl };
     sh.setStrings(strings, 1);
-    sh.setEnvInput(glslang::EShSourceHlsl, EShLangCompute, glslang::EShClientVulkan, 100);
+    sh.setEnvInput(glslang::EShSourceHlsl, stage, glslang::EShClientVulkan, 100);
     sh.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_3);
     sh.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_3);
     sh.setEntryPoint("main");
     sh.setAutoMapBindings(false);
-    sh.setShiftBinding(glslang::EResTexture, R1_FSR_VK_BIND_T);
-    sh.setShiftBinding(glslang::EResImage, R1_FSR_VK_BIND_U);
-    sh.setShiftBinding(glslang::EResUav, R1_FSR_VK_BIND_U);
-    sh.setShiftBinding(glslang::EResUbo, R1_FSR_VK_BIND_B);
+    if (shift) {
+        sh.setShiftBinding(glslang::EResTexture, R1_FSR_VK_BIND_T);
+        sh.setShiftBinding(glslang::EResImage, R1_FSR_VK_BIND_U);
+        sh.setShiftBinding(glslang::EResUav, R1_FSR_VK_BIND_U);
+        sh.setShiftBinding(glslang::EResUbo, R1_FSR_VK_BIND_B);
+    }
     if (!sh.parse(GetDefaultResources(), 100, false, msgs)) {
         if (log && log_size) snprintf(log, log_size, "HLSL parse: %s", sh.getInfoLog());
         return 0;
@@ -248,7 +266,7 @@ uint32_t rsx_dlss_vk_cs_spirv(const char* hlsl, uint32_t** words, char* log, uin
     spv::SpvBuildLogger logger;
     glslang::SpvOptions opts;
     opts.disableOptimizer = false;
-    glslang::GlslangToSpv(*prog.getIntermediate(EShLangCompute), spv, &logger, &opts);
+    glslang::GlslangToSpv(*prog.getIntermediate(stage), spv, &logger, &opts);
     if (spv.empty()) {
         if (log && log_size) snprintf(log, log_size, "SPIR-V: %s", logger.getAllMessages().c_str());
         return 0;
@@ -257,6 +275,16 @@ uint32_t rsx_dlss_vk_cs_spirv(const char* hlsl, uint32_t** words, char* log, uin
     if (!*words) return 0;
     memcpy(*words, spv.data(), spv.size() * 4);
     return (uint32_t)spv.size();
+}
+
+uint32_t rsx_dlss_vk_cs_spirv(const char* hlsl, uint32_t** words, char* log, uint32_t log_size)
+{
+    return r1f_spirv(hlsl, EShLangCompute, 1, words, log, log_size);
+}
+
+uint32_t rsx_dlss_vk_ps_spirv(const char* hlsl, uint32_t** words, char* log, uint32_t log_size)
+{
+    return r1f_spirv(hlsl, EShLangFragment, 0, words, log, log_size);
 }
 
 /* FSR 3.1 for the plan's sizes (the D3D12 path's ffx_create, with the Vulkan backend). Remade when they change: the

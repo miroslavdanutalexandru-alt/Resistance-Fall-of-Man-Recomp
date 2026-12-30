@@ -427,6 +427,20 @@ r1_hook(vk_engine "    for (u32 i = 0; i < s_samp_count; i++) if (s_samp[i].key 
 r1_hook(vk_engine "    si.minLod = d->min_lod;" "    si.minLod = d->min_lod;\n    si.mipLodBias = r1lb;")
 r1_hook(vk_engine "    s_samp[s_samp_count].key = key; s_samp[s_samp_count].smp = s;"
     "    s_samp[s_samp_count].key = key_lb; s_samp[s_samp_count].smp = s;")
+# V1 phase 4: each draw keeps the object -> clip matrices rsx_dlss_note_draw left for it (rsx_d3d12_engine.c
+# eng_record_mv), staged for its motion draw (r1_fsr_vk_gpu.inc r1_fsr_vk_mv_draw)
+set(mv_rec "    u32   up_off, up_layer, up_mip, up_w, up_h, up_row_texels, up_rows_texels;")
+r1_hook(vk_engine "${mv_rec}" "${mv_rec} u32 r1_mv, r1_mv_off;   /* V1 */")
+set(mv_draw "static void eng_draw(void* user, rsx_topology topology, const void* vertices, u32 vertex_count,")
+r1_hook(vk_engine "${mv_draw}" "int rsx_dlss_take_mv(float* out40);
+static void r1_fsr_vk_record_mv(EngRecord* r)   /* V1 */
+{
+    float b[40];
+    r->r1_mv = 0;
+    if (rsx_dlss_take_mv(b) && eng_stage_copy(b, sizeof b, &r->r1_mv_off)) r->r1_mv = 1;
+}
+${mv_draw}")
+r1_hook(vk_engine "    r->vis = s_vis_cur;" "    r->vis = s_vis_cur; r1_fsr_vk_record_mv(r);   /* V1 */")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_engine.c" CONTENT "@vk_engine@" @ONLY)
 if(R1_CE_D24_ROUND OR R1_CE_PASS_TRACE)
     file(READ "${generated}/rsx_vulkan_encode.inc" vk_source)
@@ -512,13 +526,18 @@ r1_hook(vk_source "${fsr_rec}" "${fsr_rec}
             }
             EngObj* r1_rto = r->rt[0] ? eng_owner(r->rt[0]) : NULL;
             if (rsx_dlss_before_draw(r1_rto ? (u32)(r1_rto - s_obj) + 1 : 0, r1_tex, RSX_BE_MAX_TEXTURES))
-                r1_fsr_vk_run(rsx_dlss_scene_color(), rsx_dlss_scene_depth(), 0);
+                r1_fsr_vk_run(rsx_dlss_scene_color(), rsx_dlss_scene_depth(), r1_fsr_vk_mv_take());
         }")
+# V1 phase 4: the draw again into the objects' motion target (rsx_d3d12_engine.c: after eng_encode_draw)
+r1_hook(vk_source "            eng_encode_draw(r);"
+    "            eng_encode_draw(r); if (r->r1_mv && rsx_dlss_active()) r1_fsr_vk_mv_draw(r);   /* V1 */")
 string(PREPEND vk_source "#include \"${fsr_h}\"
 #include \"${video}/rsx_dlss.h\"
 static int s_r1_fsr_want, s_r1_fsr_dev;   /* V1: FSR configured / the device has what FSR 3.1 needs */
 int r1_fsr_vk_run(u32 color, u32 depth, int objmv_drawn);
 static void r1_fsr_vk_shutdown(void);
+static void r1_fsr_vk_mv_draw(const EngRecord* r);
+static int r1_fsr_vk_mv_take(void);
 ")
 string(APPEND vk_source "\n#include \"${fsr_gpu}\"\n")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_encode.inc" CONTENT "@vk_source@" @ONLY)
@@ -885,7 +904,7 @@ add_executable(test_r1_fsr_vk test_r1_fsr_vk.cpp "${generated}/rsx_dlss.cpp")
 set(ffx_vk_inc "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/ffx_vk/include")
 target_include_directories(test_r1_fsr_vk PRIVATE "${video}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(test_r1_fsr_vk SYSTEM PRIVATE "${vk}" "${glsl}" "${CMAKE_CURRENT_BINARY_DIR}/compat" "${ffx_vk_inc}")
-target_compile_definitions(test_r1_fsr_vk PRIVATE _CRT_SECURE_NO_WARNINGS "R1_GEN_ENCODE=\"${generated}/rsx_vulkan_encode.inc\"")
+target_compile_definitions(test_r1_fsr_vk PRIVATE _CRT_SECURE_NO_WARNINGS "R1_GEN_ENCODE=\"${generated}/rsx_vulkan_encode.inc\"" "R1_GEN_ENGINE=\"${generated}/rsx_vulkan_engine.c\"" "R1_D3D12_ENGINE=\"${video}/rsx_d3d12_engine.c\"" "R1_FSR_GPU=\"${CMAKE_CURRENT_SOURCE_DIR}/r1_fsr_vk_gpu.inc\"")
 target_link_libraries(test_r1_fsr_vk PRIVATE d3dcompiler d3d12 chimera_host_glslang)
 target_compile_features(test_r1_fsr_vk PRIVATE cxx_std_20)
 add_test(NAME r1_fsr_vk COMMAND test_r1_fsr_vk)
