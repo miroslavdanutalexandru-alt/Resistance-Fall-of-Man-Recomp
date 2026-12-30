@@ -54,7 +54,7 @@ m.w32(BASE - 0x8000, FPH); m.w32(FPH + 0x170, FP)
 m.w32(BASE - 0x7F34, ATTR)
 m.w32(BASE - 0x7F90, MH); m.w32(MH, MH2); m.w32(MH2 + 4, MAT)
 ctx0 = dict(vp=0, fp=FP, ib=0, tex=0x150000, attrmask=0x8003)
-m.w32(CTX + 0x18, ctx0['ib']); m.w32(CTX + 0x1C, ctx0['attrmask']); m.w32(CTX + 0x20, ctx0['tex'])
+m.w32(CTX + 0x18, ctx0['ib']); m.w16(CTX + 0x1C, ctx0['attrmask']); m.w32(CTX + 0x20, ctx0['tex'])
 m.w32(CTX + 0x60, ctx0['fp']); m.w32(CTX + 100, ctx0['vp'])
 
 g = dict(vp_src=VP, fp_src=FP, attrs=ATTR, materials=MAT, K=K)

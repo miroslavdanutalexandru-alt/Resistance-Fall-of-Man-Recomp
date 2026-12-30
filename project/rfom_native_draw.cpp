@@ -12,7 +12,7 @@
  *   summary and every span written to <run>\drawcensus.bin (record layout: r1_census_rec below).
  * RFOM_NATIVE_SHADOW=1 (implies the census): for tie main 0xA9F00 (bucket 0x28) regenerate the exact FIFO words
  *   from the records, guest memory and the RSX context caches snapshotted before the call (VP +100, FP +0x60,
- *   IB +0x18, attrib mask +0x1C, texture +0x20) and compare word by word with what the game wrote. The two
+ *   IB +0x18, attrib mask +0x1C (u16), texture +0x20) and compare word by word with what the game wrote. The two
  *   POLYGON_OFFSET values (0x7E240, PPU float math) are wildcards, counted apart. Any difference, flow command
  *   (JUMP / CALL / RETURN), wrap or fault rejects the whole span (fail-closed); the first rejects are logged.
  * Both default 0: diagnostics for the native renderer, no effect on what is drawn.
@@ -250,7 +250,7 @@ int seh_snap(Span* s)
 {
     __try {
         const uint32_t c = gcm_ctx();
-        s->c_ib = r32(c + 0x18); s->c_mask = r32(c + 0x1C); s->c_tex = r32(c + 0x20); s->c_fp = r32(c + 0x60);
+        s->c_ib = r32(c + 0x18); s->c_mask = r16(c + 0x1C); s->c_tex = r32(c + 0x20); s->c_fp = r32(c + 0x60);
         s->c_vp = r32(c + 100);
         return 1;
     }

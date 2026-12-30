@@ -23,7 +23,8 @@ import play
 from profile_level40 import BASE, LOCK, verify_desktop
 from york_ab import CE_STAGE, acquire, metrics, verify_render
 
-STAGES = {"bundle": BASE / "user-play-11-phase-a-spu-york-admit"}   # host-admit R1_PLAY_STAGE; others: york-pgo
+STAGES = {"bundle": BASE / "user-play-11-phase-a-spu-york-admit",   # host-admit R1_PLAY_STAGE; others: york-pgo
+          "census": BASE / "user-play-11-phase-a-spu-york-admit"}
 
 EXES = BASE / "york-ce-ab-exe"
 PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (fast1_pre/ = the older ON snapshot)
@@ -34,6 +35,8 @@ PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (
     "bundle": ("47D85927D4821309B9508C16DC1D659C7BE1933E4599DCEB7B7DAB6FB98DA984",   # + RFOM_WAITSTAT + RFOM_LS_FILL host-admit
                "3B988B376133EF6FD8FB362924A0A9418879CE0757076457FD345815D6ED26A6"),
     "waits": (None, None),   # + RFOM_WAITSTAT kinds 2/3, GCM_FLIP_TRAILER, RFOM_REPORT_NOWAIT; pinned after the build
+    "census": ("07E9F8A5E0F6029291C7CD4C6506F764EA018AAA148F7C6190823F3B6E045728",
+               "4693A3B247ABE3F0AA3DCF241BDAA0054FF28507EDEFC3DB1F12FB684732CA2E"),  # + RFOM_PROFILE, RFOM_DRAWCENSUS, RFOM_NATIVE_SHADOW (993f2ab); pinned after the build
 }
 _PRE = {"GCM_FLIP_TRAILER": "0", "RFOM_REPORT_NOWAIT": "0"}   # the waits as before both fixes
 SERIES = {   # series -> {mode: (exe arm, extra env)}
@@ -49,6 +52,9 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
     "nowait": {"0": ("waits", {"RFOM_REPORT_NOWAIT": "0"}), "1": ("waits", {})},
     # SPU kick-wake (9613b19, the R2 WWS-wake pattern for R1) A/B on the waits build, all other fixes on
     "kickw": {"0": ("waits", {"SPU_POLL_KICK_WAKE": "0"}), "1": ("waits", {})},
+    # diagnostic frame breakdown, not a speed test: run with --pattern 1
+    "census": {"1": ("census", {"RFOM_PROFILE": "1", "RFOM_DRAWCENSUS": "1", "RFOM_NATIVE_SHADOW": "1",
+                                "RFOM_GPU_TIMING": "1", "RFOM_WAITSTAT": "1"})},
 }
 
 
@@ -119,7 +125,7 @@ def sample(arm, extra, out):
     return row["level"], metrics(times)
 
 
-def run(series):
+def run(series, pattern="011001"):
     batch = BASE / f"york-{time.time_ns()}"
     batch.mkdir()
     print(batch, flush=True)
@@ -128,7 +134,7 @@ def run(series):
         writer.writerow(["series", "run", "mode", "arm", "level", "avg_fps", "low1_fps", "p99_ms", "pct_over_16_67"])
         for name in series:
             level = None
-            for i, mode in enumerate("011001"):
+            for i, mode in enumerate(pattern):
                 arm, extra = SERIES[name][mode]
                 out = batch / f"{name}-{i}-{mode}-CE"
                 out.mkdir()
@@ -144,6 +150,7 @@ def run(series):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--series", nargs="+", choices=sorted(SERIES), default=["kick", "fast"])
+    parser.add_argument("--pattern", default="011001")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--run", action="store_true")
     group.add_argument("--worker", type=Path)
@@ -165,9 +172,11 @@ if __name__ == "__main__":
                 raise SystemExit(host.returncode)
     else:
         for name in args.series:
+            if set(args.pattern) - set(SERIES[name]):
+                raise SystemExit(f"Pattern {args.pattern} has modes not in series {name}")
             for arm, _ in SERIES[name].values():
                 inputs(arm)
         capture.verify_saves(capture.ORIGINAL)
         print("Inputs verified. No launch." if not args.run else "Launching York CE A/B.", flush=True)
         if args.run:
-            run(args.series)
+            run(args.series, args.pattern)
