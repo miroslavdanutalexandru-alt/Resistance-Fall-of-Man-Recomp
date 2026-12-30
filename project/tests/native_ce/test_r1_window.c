@@ -11,6 +11,9 @@ volatile long g_ps3_savedata_busy;
 volatile int g_rfom_input_block;
 volatile int g_port_user_quit;
 int (*volatile r1_window_filter)(void*, unsigned, uintptr_t, intptr_t, intptr_t*);
+volatile int g_rsx_display_reload;
+unsigned long (*volatile r1_window_style)(unsigned long);
+void (*volatile r1_window_place)(int*, int*, int*, int*);
 
 static int s_polls, s_ak_calls, s_ak_last = -1;
 void cellPad_poll(void) { ++s_polls; }
@@ -80,7 +83,7 @@ static void test_filter(void)
     CHECK(wsend(WM_SYSKEYDOWN, VK_F10, 1 << 30, &r) == 1 && s_quit_req == 0);
     CHECK(wsend(WM_SYSKEYDOWN, VK_F10, 0, &r) == 1 && r == 0 && s_quit_req == 1);
     CHECK(wsend(WM_SYSKEYUP, VK_F10, 0, &r) == 1);
-    CHECK(wsend(WM_SYSKEYDOWN, VK_RETURN, 1 << 29, &r) == 0);
+    CHECK(wsend(WM_SYSKEYDOWN, 'A', 1 << 29, &r) == 0);
     CHECK(wsend(WM_SYSKEYUP, 'A', 0, &r) == 0);
     s_quit_req = 0;
     CHECK(wsend(WM_KEYDOWN, VK_ESCAPE, 0, &r) == 0 && s_quit_req == 0);
@@ -271,6 +274,188 @@ static void put(const char* path, const char* text)
 static int s_prompt_ret, s_prompt_calls, s_more_calls;
 static int fake_prompt(void) { ++s_prompt_calls; return s_prompt_ret; }
 static void fake_more(void) { ++s_more_calls; }
+
+static int env_is(const char* name, const char* want)
+{
+    const char* v = getenv(name);
+    return want ? v && !strcmp(v, want) : !v;
+}
+
+/* V20: OLD rsx_d3d12_backend.c v133/v200's window options on the CE window */
+static void test_v20(void)
+{
+    intptr_t r;
+    char key[48], line[96];
+    env("RSX_ALT_ENTER="); env("RSX_RESIZABLE="); env("RSX_WINDOW_REMEMBER=");
+    r1w_config_load();
+    CHECK(s_cfg.alt_enter == 1 && s_cfg.resizable == 1 && s_cfg.remember == 1);
+    env("RSX_ALT_ENTER=0"); env("RSX_RESIZABLE=0"); env("RSX_WINDOW_REMEMBER=0");
+    r1w_config_load();
+    CHECK(s_cfg.alt_enter == 0 && s_cfg.resizable == 0 && s_cfg.remember == 0);
+    /* RSX_RESIZABLE=0: no resize frame, no maximise box; the rest of WS_OVERLAPPEDWINDOW stays */
+    CHECK(WS_OVERLAPPEDWINDOW == 0x00CF0000L);
+    CHECK(r1w_window_style(0x00CF0000ul) == 0x00CA0000ul);
+    env("RSX_RESIZABLE=1"); r1w_config_load();
+    CHECK(r1w_window_style(0x00CF0000ul) == 0x00CF0000ul);
+    env("RSX_ALT_ENTER="); env("RSX_RESIZABLE="); env("RSX_WINDOW_REMEMBER="); r1w_config_load();
+
+    /* start mode: OLD's borderless values, not for a background start */
+    CHECK(!strcmp(r1w_start_display("borderless", NULL), "borderless"));
+    CHECK(!strcmp(r1w_start_display("FullScreen", NULL), "borderless"));
+    CHECK(!strcmp(r1w_start_display("1", ""), "borderless"));
+    CHECK(!strcmp(r1w_start_display("1", "0"), "borderless"));
+    CHECK(!strcmp(r1w_start_display("windowed", NULL), "windowed"));
+    CHECK(!strcmp(r1w_start_display("exclusive", NULL), "windowed"));
+    CHECK(!strcmp(r1w_start_display("10", NULL), "windowed"));
+    CHECK(!strcmp(r1w_start_display(NULL, NULL), "windowed"));
+    CHECK(!strcmp(r1w_start_display("borderless", "1"), "windowed"));
+    CHECK(!strcmp(r1w_start_display("borderless", "2"), "windowed"));
+
+    /* window_pos.txt key and lines (OLD "%s@%s%s", always DPI aware here) */
+    r1w_winpos_key(key, sizeof key, "1920x1080", "2");
+    CHECK(!strcmp(key, "1920x1080@2@dpi"));
+    r1w_winpos_key(key, sizeof key, "", NULL);
+    CHECK(!strcmp(key, "-@0@dpi"));
+    { const RECT ok = { 10, 20, 810, 620 }, small_w = { 0, 0, 159, 300 }, small_h = { 0, 0, 300, 99 },
+                 edge = { 0, 0, 160, 100 };
+      CHECK(r1w_winpos_line(&ok, 0, 0, 0, "k@0@dpi", line, sizeof line) && !strcmp(line, "10 20 800 600 k@0@dpi\n"));
+      CHECK(!r1w_winpos_line(&ok, 1, 0, 0, "k", line, sizeof line));
+      CHECK(!r1w_winpos_line(&ok, 0, 1, 0, "k", line, sizeof line));
+      CHECK(!r1w_winpos_line(&ok, 0, 0, 1, "k", line, sizeof line));
+      CHECK(!r1w_winpos_line(&small_w, 0, 0, 0, "k", line, sizeof line));
+      CHECK(!r1w_winpos_line(&small_h, 0, 0, 0, "k", line, sizeof line));
+      CHECK(r1w_winpos_line(&edge, 0, 0, 0, "k", line, sizeof line)); }
+    { static const int works[2][4] = { { 0, 0, 1920, 1040 }, { 1920, 0, 4480, 1400 } };
+      PcxWinPos p;
+      CHECK(r1w_winpos_usable("32 32 1938 1127 1920x1080@0@dpi\n", "1920x1080@0@dpi", works, 2, &p) &&
+            p.x == 32 && p.w == 1938 && p.h == 1127);
+      CHECK(!r1w_winpos_usable("32 32 1938 1127 1920x1080@0@dpi\n", "1280x720@0@dpi", works, 2, &p));
+      CHECK(r1w_winpos_usable("2000 10 800 600 k\n", "k", works, 2, &p));
+      CHECK(!r1w_winpos_usable("2000 10 800 600 k\n", "k", works, 1, &p));
+      CHECK(!r1w_winpos_usable("-5000 0 800 600 k\n", "k", works, 2, &p));
+      CHECK(!r1w_winpos_usable("garbage", "k", works, 2, &p)); }
+
+    /* RSX_MONITOR=n: centred on monitor n (1 = primary), never above / left of it */
+    { const RECT mons[2] = { { 0, 0, 1920, 1080 }, { 1920, -200, 4480, 1240 } };
+      int x = -1, y = -1;
+      CHECK(r1w_monitor_centre(mons, 2, 2, 1280, 720, &x, &y) && x == 2560 && y == 160);
+      CHECK(r1w_monitor_centre(mons, 2, 1, 1280, 720, &x, &y) && x == 320 && y == 180);
+      CHECK(r1w_monitor_centre(mons, 2, 2, 3000, 1600, &x, &y) && x == 1920 && y == -200);
+      x = y = 7;
+      CHECK(!r1w_monitor_centre(mons, 2, 3, 1280, 720, &x, &y) && x == 7 && y == 7);
+      CHECK(!r1w_monitor_centre(mons, 2, 0, 1280, 720, &x, &y));
+      CHECK(!r1w_monitor_centre(mons, 2, -1, 1280, 720, &x, &y)); }
+
+    /* start: RSX_DISPLAY for CE, the key, RSX_MONITOR -> RSX_WINDOW_AT only when unset */
+    env("RSX_DISPLAY=fullscreen"); env("RSX_START_BACKGROUND="); env("RSX_WINDOW=1280x720");
+    env("RSX_MONITOR="); env("RSX_WINDOW_AT=");
+    r1w_display_init();
+    CHECK(env_is("RSX_DISPLAY", "borderless") && !strcmp(s_winpos_key, "1280x720@0@dpi") && env_is("RSX_WINDOW_AT", NULL));
+    env("RSX_DISPLAY=1"); env("RSX_START_BACKGROUND=2");
+    r1w_display_init();
+    CHECK(env_is("RSX_DISPLAY", "windowed"));
+    env("RSX_START_BACKGROUND="); env("RSX_DISPLAY="); env("RSX_WINDOW="); env("RSX_MONITOR=99");
+    r1w_display_init();
+    CHECK(env_is("RSX_DISPLAY", "windowed") && !strcmp(s_winpos_key, "-@99@dpi") && env_is("RSX_WINDOW_AT", NULL));
+    env("RSX_MONITOR=1");
+    r1w_display_init();
+    { const char* at = getenv("RSX_WINDOW_AT"); int x, y;
+      RECT pr = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+      CHECK(at && sscanf(at, "%d,%d", &x, &y) == 2 && x == pr.right / 2 && y == pr.bottom / 2); }
+    env("RSX_WINDOW_AT=5,5");
+    r1w_display_init();
+    CHECK(env_is("RSX_WINDOW_AT", "5,5"));
+    env("RSX_WINDOW_AT="); env("RSX_MONITOR="); r1w_display_init();
+
+    /* the windowed place: window_pos.txt for this key, else CE's default */
+    { int x, y, w, h;
+      RECT work;
+      SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
+      snprintf(line, sizeof line, "%ld %ld 800 600 -@0@dpi\n", work.left + 40, work.top + 30);
+      put("window_pos.txt", line);
+      x = y = CW_USEDEFAULT; w = 640; h = 480;
+      r1w_window_place(&x, &y, &w, &h);
+      CHECK(x == work.left + 40 && y == work.top + 30 && w == 800 && h == 600);
+      snprintf(line, sizeof line, "%ld %ld 800 600 1280x720@0@dpi\n", work.left + 40, work.top + 30);
+      put("window_pos.txt", line);
+      x = y = CW_USEDEFAULT; w = 640; h = 480;
+      r1w_window_place(&x, &y, &w, &h);
+      CHECK(x == CW_USEDEFAULT && y == CW_USEDEFAULT && w == 640 && h == 480);
+      /* pushed back inside the work area it lands on */
+      snprintf(line, sizeof line, "%ld %ld 800 600 -@0@dpi\n", work.right - 600, work.top + 30);
+      put("window_pos.txt", line);
+      x = y = CW_USEDEFAULT; w = 640; h = 480;
+      r1w_window_place(&x, &y, &w, &h);
+      CHECK(x == work.right - 800 && y == work.top + 30 && w == 800 && h == 600);
+      env("RSX_WINDOW_REMEMBER=0"); r1w_config_load();
+      x = y = CW_USEDEFAULT; w = 640; h = 480;
+      r1w_window_place(&x, &y, &w, &h);
+      CHECK(x == CW_USEDEFAULT && w == 640);
+      env("RSX_WINDOW_REMEMBER="); r1w_config_load();
+      remove("window_pos.txt");
+      /* bigger than the work area: its corner */
+      x = y = CW_USEDEFAULT; w = work.right - work.left + 50; h = 300;
+      r1w_window_place(&x, &y, &w, &h);
+      CHECK(x == work.left && y == work.top);
+      x = y = CW_USEDEFAULT; w = 640; h = 480;
+      r1w_window_place(&x, &y, &w, &h);
+      CHECK(x == CW_USEDEFAULT && y == CW_USEDEFAULT); }
+
+    /* Alt+Enter: a fresh press flips RSX_DISPLAY and asks the engine to switch */
+    env("RSX_DISPLAY=windowed");
+    g_rsx_display_reload = 0;
+    s_windowed_rect.left = 100; s_windowed_rect.top = 50; s_windowed_rect.right = 900; s_windowed_rect.bottom = 650;
+    CHECK(wsend(WM_SYSKEYDOWN, VK_RETURN, (1 << 29) | (1 << 30), &r) == 1 && r == 0);
+    CHECK(env_is("RSX_DISPLAY", "windowed") && g_rsx_display_reload == 0);
+    CHECK(wsend(WM_SYSKEYDOWN, VK_RETURN, 0, &r) == 0 && env_is("RSX_DISPLAY", "windowed"));
+    CHECK(wsend(WM_SYSKEYDOWN, VK_RETURN, 1 << 29, &r) == 1 && r == 0);
+    CHECK(env_is("RSX_DISPLAY", "borderless") && g_rsx_display_reload == 1 && !s_restore_rect);
+    { WINDOWPOS wp = { 0 };
+      wp.x = 1; wp.y = 2; wp.cx = 3; wp.cy = 4;
+      CHECK(wsend(WM_WINDOWPOSCHANGING, 0, (intptr_t)&wp, &r) == 0 && wp.x == 1 && wp.cx == 3);
+      g_rsx_display_reload = 0;
+      CHECK(wsend(WM_SYSKEYDOWN, VK_RETURN, 1 << 29, &r) == 1);
+      CHECK(env_is("RSX_DISPLAY", "windowed") && g_rsx_display_reload == 1 && s_restore_rect);
+      /* back to windowed: the engine's move / size becomes the rect it had */
+      wp.flags = SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED;
+      CHECK(wsend(WM_WINDOWPOSCHANGING, 0, (intptr_t)&wp, &r) == 0 && wp.x == 1 && s_restore_rect);
+      wp.flags = SWP_NOSIZE;
+      CHECK(wsend(WM_WINDOWPOSCHANGING, 0, (intptr_t)&wp, &r) == 0 && wp.x == 1 && s_restore_rect);
+      wp.flags = SWP_FRAMECHANGED | SWP_SHOWWINDOW;
+      CHECK(wsend(WM_WINDOWPOSCHANGING, 0, (intptr_t)&wp, &r) == 0);
+      CHECK(wp.x == 100 && wp.y == 50 && wp.cx == 800 && wp.cy == 600 && !s_restore_rect);
+      wp.x = 9;
+      CHECK(wsend(WM_WINDOWPOSCHANGING, 0, (intptr_t)&wp, &r) == 0 && wp.x == 9);
+      CHECK(wsend(WM_WINDOWPOSCHANGING, 0, 0, &r) == 0); }
+    /* started borderless (no windowed rect yet): CE's own centred window */
+    s_windowed_rect.left = s_windowed_rect.top = s_windowed_rect.right = s_windowed_rect.bottom = 0;
+    env("RSX_DISPLAY=borderless");
+    CHECK(wsend(WM_SYSKEYDOWN, VK_RETURN, 1 << 29, &r) == 1 && env_is("RSX_DISPLAY", "windowed") && !s_restore_rect);
+    env("RSX_ALT_ENTER=0"); r1w_config_load();
+    g_rsx_display_reload = 0;
+    CHECK(wsend(WM_SYSKEYDOWN, VK_RETURN, 1 << 29, &r) == 0 && env_is("RSX_DISPLAY", "windowed") && !g_rsx_display_reload);
+    env("RSX_ALT_ENTER="); r1w_config_load();
+    CHECK(wsend(WM_SYSCHAR, VK_RETURN, 1 << 29, &r) == 1 && r == 0);
+    CHECK(wsend(WM_SYSCHAR, 'a', 1 << 29, &r) == 0);
+    CHECK(wsend(WM_EXITSIZEMOVE, 0, 0, &r) == 0);
+    /* a pending windowed rect is not applied while borderless */
+    env("RSX_DISPLAY=borderless"); s_restore_rect = 1;
+    { WINDOWPOS wp = { 0 };
+      wp.x = 7; wp.flags = SWP_SHOWWINDOW;
+      CHECK(wsend(WM_WINDOWPOSCHANGING, 0, (intptr_t)&wp, &r) == 0 && wp.x == 7 && s_restore_rect); }
+    s_restore_rect = 0;
+    /* the save: only with RSX_WINDOW_REMEMBER on */
+    { HWND w = CreateWindowExA(0, "STATIC", "t", WS_OVERLAPPEDWINDOW, 40, 30, 800, 600, NULL, NULL, NULL, NULL);
+      CHECK(w != NULL);
+      env("RSX_DISPLAY=windowed"); remove("window_pos.txt");
+      env("RSX_WINDOW_REMEMBER=0"); r1w_config_load(); r1w_winpos_save(w);
+      CHECK(GetFileAttributesA("window_pos.txt") == INVALID_FILE_ATTRIBUTES);
+      env("RSX_WINDOW_REMEMBER="); r1w_config_load(); r1w_winpos_save(w);
+      CHECK(GetFileAttributesA("window_pos.txt") != INVALID_FILE_ATTRIBUTES);
+      remove("window_pos.txt");
+      if (w) DestroyWindow(w); }
+    env("RSX_DISPLAY="); env("RSX_WINDOW=");
+}
 
 /* V18: OLD rsx_pc_menu.inc's F10 PC menu on the CE window (r1_ce_pcmenu.inc) */
 static void test_pcmenu(void)
@@ -493,6 +678,16 @@ static void test_engine(const char* path)
     CHECK(def && proc && call && mouse);
     CHECK(def && proc && def < proc);
     CHECK(call && proc && mouse && proc < call && call < mouse);   /* first in the window proc */
+    /* V20: the style / place hooks in eng_create_window, the style also for eng_display_reload */
+    const char* create = strstr(src, "static HWND eng_create_window(u32 width, u32 height, const char* title)");
+    const char* style = strstr(src, "#define WS_OVERLAPPEDWINDOW r1_ws_overlapped()");
+    const char* place = strstr(src, "r1p(&r1x, &r1y, &r1w, &r1h);");
+    const char* made = create ? strstr(create, "r1x, r1y, r1w, r1h,") : NULL;
+    const char* encode = strstr(src, "#include \"rsx_vulkan_encode.inc\"");
+    CHECK(create && style && place && made && encode);
+    CHECK(style && create && place && made && encode && style < create && create < place && place < made &&
+          style < encode);
+    CHECK(!strstr(src, "CW_USEDEFAULT, CW_USEDEFAULT, wr.right"));
     free(src);
 }
 
@@ -505,6 +700,7 @@ int main(int argc, char** argv)
     test_quit_timing();
     test_pads();
     test_tick();
+    test_v20();
     test_pcmenu();
     test_menu_switch(argc > 2 ? argv[2] : "on", R1_WINDOW_SRC);
     test_uiscale(R1_WINDOW_SRC);

@@ -209,6 +209,27 @@ set(mouse "    /* The mouse, for a port played with it (rsx_host_mouse.h); and E
 r1_hook(vk_engine "${mouse}" "    { intptr_t r1r = 0;
       int (*r1f)(void*, unsigned, uintptr_t, intptr_t, intptr_t*) = r1_window_filter;
       if (r1f && r1f(hwnd, msg, (uintptr_t)wp, (intptr_t)lp, &r1r)) return (LRESULT)r1r; }\n${mouse}")
+# V20: OLD's RSX_RESIZABLE style (also eng_display_reload's, in the same file) and RSX_MONITOR /
+# RSX_WINDOW_REMEMBER place for the windowed window (project/r1_ce_window.c); NULL = CE's own.
+set(create "static HWND eng_create_window(u32 width, u32 height, const char* title)")
+set(v20_style [=[
+unsigned long (*volatile r1_window_style)(unsigned long);
+void (*volatile r1_window_place)(int*, int*, int*, int*);
+static DWORD r1_ws_overlapped(void)
+{
+    unsigned long (*f)(unsigned long) = r1_window_style;
+    return f ? (DWORD)f(0x00CF0000ul) : 0x00CF0000ul;
+}
+#undef WS_OVERLAPPEDWINDOW
+#define WS_OVERLAPPEDWINDOW r1_ws_overlapped()
+]=])
+r1_hook(vk_engine "${create}" "${v20_style}${create}")
+set(adjust "    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, FALSE);")
+set(v20_place [=[
+    int r1x = CW_USEDEFAULT, r1y = CW_USEDEFAULT, r1w = wr.right - wr.left, r1h = wr.bottom - wr.top;
+    { void (*r1p)(int*, int*, int*, int*) = r1_window_place; if (r1p) r1p(&r1x, &r1y, &r1w, &r1h); }]=])
+r1_hook(vk_engine "${adjust}" "${adjust}\n${v20_place}")
+r1_hook(vk_engine "CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left, wr.bottom - wr.top," "r1x, r1y, r1w, r1h,")
 file(CONFIGURE OUTPUT "${generated}/rsx_vulkan_engine.c" CONTENT "@vk_engine@" @ONLY)
 set(y_engine "${generated}/rsx_vulkan_engine.c")
 add_executable(test_r1_window test_r1_window.c)

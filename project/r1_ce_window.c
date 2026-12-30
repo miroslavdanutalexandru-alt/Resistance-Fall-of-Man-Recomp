@@ -15,7 +15,13 @@
  *     Alt+F4 quit without asking. Either way the process first waits (up to
  *     30 s) for a save in progress. ESC_CLOSES=1 quits on Esc.
  *   - cellpad_menu_buttons: every host pad's buttons as XInput bits, for the
- *     prompts and the PC menus (rfom_pcextra.cpp), from CE's pad sweep. */
+ *     prompts and the PC menus (rfom_pcextra.cpp), from CE's pad sweep.
+ *   - V20, the window (OLD v133/v200): RSX_DISPLAY=borderless|fullscreen|1
+ *     starts borderless (not with RSX_START_BACKGROUND); Alt+Enter toggles
+ *     windowed / borderless and back to the same window rect (RSX_ALT_ENTER=0
+ *     off); RSX_RESIZABLE=0 = no resize frame / maximise; RSX_MONITOR=<n>
+ *     centres on monitor n (1 = primary); RSX_WINDOW_REMEMBER (default 1)
+ *     keeps the windowed rect in window_pos.txt (ps3emu/port_pc_extras2.h). */
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -24,6 +30,7 @@
 #include <math.h>
 #include "cellPad.h"
 #include "../ps3recomp/include/ps3emu/port_pc_extras.h"   /* pcx_ui_* (PORT_UI_SCALE) */
+#include "../ps3recomp/include/ps3emu/port_pc_extras2.h"  /* pcx_winpos_* (RSX_WINDOW_REMEMBER) */
 #ifndef R1_WINDOW_TEST
 #include "port_access_keys.h"
 #else
@@ -53,13 +60,18 @@ extern volatile long g_ps3_savedata_busy;    /* cellSaveData.c */
 extern volatile int g_rfom_input_block;      /* r1_controls.inc: the game sees no input */
 extern volatile int g_port_user_quit;        /* sysPrxForUser.c: a guest exit from now on is the player's */
 extern int (*volatile r1_window_filter)(void*, unsigned, uintptr_t, intptr_t, intptr_t*);
+extern volatile int g_rsx_display_reload;    /* rsx_draw_engine.c: the engine re-reads RSX_DISPLAY at its pump */
+/* the engine's eng_create_window (CMakeLists.txt R1 hooks): the windowed style and place */
+extern unsigned long (*volatile r1_window_style)(unsigned long);
+extern void (*volatile r1_window_place)(int* x, int* y, int* w, int* h);
 
 /* rfom_pcextra.cpp: its menus, photo mode and controller-lost pause */
 void (*volatile g_pc_ui_tick)(void* hwnd, int focused, int other_prompt);
 int (*volatile g_pc_want_pause)(void);
 void (*volatile g_pc_more_menu)(void);   /* the PC menu's "More PC Options" row */
 
-static struct { int alt_menu_fix, focus_pause, focus_mute, quit_prompt, esc_closes; } s_cfg;
+static struct { int alt_menu_fix, focus_pause, focus_mute, quit_prompt, esc_closes,
+                alt_enter, resizable, remember; } s_cfg;
 static HWND s_hwnd;
 static volatile long s_app_active = 1;
 static volatile long s_quit_req;      /* 1 = ask, 2 = quit now */
@@ -80,6 +92,194 @@ static void r1w_config_load(void)
     s_cfg.focus_mute = env_int("RSX_FOCUS_MUTE", s_cfg.focus_pause);
     s_cfg.quit_prompt = env_int("RFOM_QUIT_PROMPT", 1);
     s_cfg.esc_closes = getenv("ESC_CLOSES") != NULL;
+    { const char* e = getenv("RSX_ALT_ENTER"); s_cfg.alt_enter = !(e && *e == '0'); }
+    { const char* e = getenv("RSX_RESIZABLE"); s_cfg.resizable = !(e && *e == '0'); }
+    { const char* e = getenv("RSX_WINDOW_REMEMBER"); s_cfg.remember = !(e && *e == '0'); }
+}
+
+/* ---- V20: the window (OLD rsx_d3d12_backend.c v133 / v200) ---- */
+static int r1w_old_borderless(const char* dm)
+{
+    return dm && (!_stricmp(dm, "borderless") || !_stricmp(dm, "fullscreen") || !strcmp(dm, "1"));
+}
+
+/* What CE's engine is told at start: OLD's borderless values, never for a
+ * background start (RSX_START_BACKGROUND=1/2 skipped it in OLD). */
+static const char* r1w_start_display(const char* dm, const char* bg)
+{
+    if (bg && (bg[0] == '1' || bg[0] == '2')) return "windowed";
+    return r1w_old_borderless(dm) ? "borderless" : "windowed";
+}
+
+static unsigned long r1w_window_style(unsigned long base)
+{
+    return s_cfg.resizable ? base : base & ~(unsigned long)(WS_THICKFRAME | WS_MAXIMIZEBOX);
+}
+
+/* window_pos.txt's key: RSX_WINDOW, RSX_MONITOR and "@dpi" (CE is always DPI aware) */
+static void r1w_winpos_key(char* out, size_t n, const char* size, const char* mon)
+{
+    snprintf(out, n, "%s@%s@dpi", size && *size ? size : "-", mon && *mon ? mon : "0");
+}
+
+/* monitors: rcMonitor, the primary first (OLD pc_monitors). RSX_MONITOR=n in 1..count:
+ * the w x h window centred on it, never above / left of it. */
+static int r1w_monitor_centre(const RECT* mons, int count, int want, int w, int h, int* x, int* y)
+{
+    if (want <= 0 || want > count) return 0;
+    const RECT m = mons[want - 1];
+    *x = m.left + ((m.right - m.left) - w) / 2;
+    *y = m.top + ((m.bottom - m.top) - h) / 2;
+    if (*x < m.left) *x = m.left;
+    if (*y < m.top) *y = m.top;
+    return 1;
+}
+
+/* A saved rect is reused when it was saved for this key and its title bar is on a work area. */
+static int r1w_winpos_usable(const char* line, const char* key, const int (*works)[4], int n, PcxWinPos* p)
+{
+    return pcx_winpos_parse(line, p) && pcx_winpos_same_base(p, key) && pcx_winpos_visible(p, works, n);
+}
+
+/* never while borderless, minimised, maximised or tiny */
+static int r1w_winpos_line(const RECT* r, int borderless, int iconic, int zoomed, const char* key,
+                           char* out, size_t n)
+{
+    if (borderless || iconic || zoomed) return 0;
+    if (r->right - r->left < 160 || r->bottom - r->top < 100) return 0;
+    PcxWinPos p = { r->left, r->top, r->right - r->left, r->bottom - r->top, "" };
+    snprintf(p.base, sizeof p.base, "%s", key);
+    pcx_winpos_format(&p, out, n);
+    return 1;
+}
+
+typedef struct { int n; RECT mon[16]; int work[16][4]; } R1wMons;
+static BOOL CALLBACK r1w_mon_cb(HMONITOR hm, HDC dc, LPRECT rc, LPARAM lp)
+{
+    R1wMons* m = (R1wMons*)lp;
+    MONITORINFO mi;
+    (void)dc; (void)rc;
+    mi.cbSize = sizeof mi;
+    if (m->n < 16 && GetMonitorInfoA(hm, &mi)) {
+        const int i = m->n++;
+        int slot = i;
+        if (mi.dwFlags & MONITORINFOF_PRIMARY) {
+            memmove(&m->mon[1], &m->mon[0], sizeof(RECT) * (size_t)i);
+            slot = 0;
+        }
+        m->mon[slot] = mi.rcMonitor;
+        m->work[i][0] = mi.rcWork.left; m->work[i][1] = mi.rcWork.top;
+        m->work[i][2] = mi.rcWork.right; m->work[i][3] = mi.rcWork.bottom;
+    }
+    return TRUE;
+}
+
+static char s_winpos_key[48];
+
+static void r1w_window_place(int* x, int* y, int* w, int* h)
+{
+    R1wMons m;
+    memset(&m, 0, sizeof m);
+    EnumDisplayMonitors(NULL, NULL, r1w_mon_cb, (LPARAM)&m);
+    const char* mo = getenv("RSX_MONITOR");
+    const int want = mo ? atoi(mo) : 0;
+    if (want > 0) {
+        if (r1w_monitor_centre(m.mon, m.n, want, *w, *h, x, y)) {
+            const RECT r = m.mon[want - 1];
+            fprintf(stderr, "[display] monitor %d of %d (%ldx%ld at %ld,%ld)\n", want, m.n,
+                    r.right - r.left, r.bottom - r.top, r.left, r.top);
+        } else fprintf(stderr, "[display] RSX_MONITOR=%d but only %d monitor(s) -- using the default\n", want, m.n);
+    }
+    FILE* f;
+    if (s_cfg.remember && (f = fopen("window_pos.txt", "r")) != NULL) {
+        char line[96] = "";
+        PcxWinPos p;
+        if (!fgets(line, sizeof line, f)) line[0] = 0;
+        fclose(f);
+        if (r1w_winpos_usable(line, s_winpos_key, (const int (*)[4])m.work, m.n, &p)) {
+            /* keep the whole window on the monitor it lands on */
+            RECT saved = { p.x, p.y, p.x + p.w, p.y + p.h };
+            MONITORINFO mi;
+            mi.cbSize = sizeof mi;
+            if (GetMonitorInfoA(MonitorFromRect(&saved, MONITOR_DEFAULTTONEAREST), &mi)) {
+                const int wk[4] = { mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom };
+                pcx_winpos_fit(&p, wk);
+            }
+            *x = p.x; *y = p.y; *w = p.w; *h = p.h;
+            return;
+        }
+    }
+    /* larger than the primary work area: its corner, so the title bar is on screen */
+    if (*x == CW_USEDEFAULT) {
+        RECT work;
+        if (SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0) &&
+            (*w > work.right - work.left || *h > work.bottom - work.top)) { *x = work.left; *y = work.top; }
+    }
+}
+
+static int r1w_display_borderless(void) { return r1w_old_borderless(getenv("RSX_DISPLAY")); }
+
+static void r1w_winpos_save(HWND hwnd)
+{
+    RECT r;
+    char line[96];
+    FILE* f;
+    if (!s_cfg.remember || !hwnd || !GetWindowRect(hwnd, &r)) return;
+    if (!r1w_winpos_line(&r, r1w_display_borderless(), IsIconic(hwnd), IsZoomed(hwnd), s_winpos_key, line, sizeof line))
+        return;
+    if ((f = fopen("window_pos.txt", "w")) != NULL) { fputs(line, f); fclose(f); }
+}
+
+/* Alt+Enter: CE's engine switches at its pump (eng_display_reload); back to
+ * windowed, its SetWindowPos is moved to the rect the window had (WM_WINDOWPOSCHANGING). */
+static RECT s_windowed_rect;
+static int s_restore_rect;
+
+static void r1w_toggle_display(HWND hwnd)
+{
+    const int to_bl = !r1w_display_borderless();
+    if (to_bl) {
+        RECT r;
+        if (hwnd && GetWindowRect(hwnd, &r) && r.right > r.left && r.bottom > r.top) s_windowed_rect = r;
+        s_restore_rect = 0;
+    } else {
+        s_restore_rect = s_windowed_rect.right > s_windowed_rect.left && s_windowed_rect.bottom > s_windowed_rect.top;
+    }
+    _putenv_s("RSX_DISPLAY", to_bl ? "borderless" : "windowed");
+    g_rsx_display_reload = 1;
+    fprintf(stderr, "[display] %s\n", to_bl ? "borderless fullscreen" : "windowed");
+}
+
+static void r1w_restore_pos(WINDOWPOS* wp)
+{
+    if (!s_restore_rect || r1w_display_borderless() || (wp->flags & (SWP_NOMOVE | SWP_NOSIZE))) return;
+    s_restore_rect = 0;
+    wp->x = s_windowed_rect.left; wp->y = s_windowed_rect.top;
+    wp->cx = s_windowed_rect.right - s_windowed_rect.left;
+    wp->cy = s_windowed_rect.bottom - s_windowed_rect.top;
+}
+
+/* main(), before the engine's window: RSX_DISPLAY as CE reads it, RSX_MONITOR's
+ * monitor for a borderless start (CE's RSX_WINDOW_AT), the window_pos.txt key. */
+static void r1w_display_init(void)
+{
+    r1w_winpos_key(s_winpos_key, sizeof s_winpos_key, getenv("RSX_WINDOW"), getenv("RSX_MONITOR"));
+    const char* mo = getenv("RSX_MONITOR");
+    const int want = mo ? atoi(mo) : 0;
+    const char* at = getenv("RSX_WINDOW_AT");
+    const int have_at = at && *at;
+    _putenv_s("RSX_DISPLAY", r1w_start_display(getenv("RSX_DISPLAY"), getenv("RSX_START_BACKGROUND")));
+    if (want > 0 && !have_at) {
+        R1wMons m;
+        int x, y;
+        char v[32];
+        memset(&m, 0, sizeof m);
+        EnumDisplayMonitors(NULL, NULL, r1w_mon_cb, (LPARAM)&m);
+        if (r1w_monitor_centre(m.mon, m.n, want, 0, 0, &x, &y)) {
+            snprintf(v, sizeof v, "%d,%d", x, y);
+            _putenv_s("RSX_WINDOW_AT", v);
+        }
+    }
 }
 
 /* ---- the pads, from CE's sweep: cellPad_set_remap sees every connected host
@@ -157,6 +357,20 @@ static int r1w_filter(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp, intpt
             *result = 0;
             return 1;
         }
+        if (wp == VK_RETURN && (lp & (1 << 29)) && s_cfg.alt_enter) {   /* V20: Alt+Enter */
+            if (!(lp & (1 << 30))) r1w_toggle_display((HWND)hwnd);
+            *result = 0;
+            return 1;
+        }
+        return 0;
+    case WM_SYSCHAR:
+        if (wp == VK_RETURN) { *result = 0; return 1; }   /* no "ding" on Alt+Enter */
+        return 0;
+    case WM_WINDOWPOSCHANGING:
+        if (lp) r1w_restore_pos((WINDOWPOS*)lp);
+        return 0;
+    case WM_EXITSIZEMOVE:
+        r1w_winpos_save((HWND)hwnd);
         return 0;
     case WM_SYSKEYUP:
         if (wp == VK_F10) { *result = 0; return 1; }   /* F10 would open the (absent) menu bar */
@@ -175,6 +389,7 @@ static int r1w_filter(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp, intpt
         if (wp == VK_ESCAPE && s_cfg.esc_closes) InterlockedExchange(&s_quit_req, 2);
         return 0;
     case WM_CLOSE:
+        r1w_winpos_save((HWND)hwnd);
         r1w_on_close();
         *result = 0;
         return 1;
@@ -377,6 +592,9 @@ static DWORD WINAPI r1w_quit_thread(LPVOID unused)
 void r1_install_window(void)
 {
     r1w_config_load();
+    r1w_display_init();
+    r1_window_style = r1w_window_style;
+    r1_window_place = r1w_window_place;
     cellPad_set_remap(r1w_pad_remap);
     r1_window_filter = r1w_filter;
     HANDLE t = CreateThread(NULL, 0, r1w_quit_thread, NULL, 0, NULL);

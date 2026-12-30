@@ -274,8 +274,11 @@ static DWORD WINAPI frame_clock(LPVOID)
     if (!title || !*title) title = "ps3recomp";
 
 #ifdef R1_CE_USER_PLAY
+    /* V20: r1_install_window has already turned OLD's RSX_DISPLAY into windowed / borderless */
+    const char* r1_display = getenv("RSX_DISPLAY");
+    const char* r1_mode = r1_display && !_stricmp(r1_display, "borderless") ? "borderless" : "windowed";
     if (_putenv_s("PS3RECOMP_VULKAN_HEADLESS", "0") || _putenv_s("RSX_BACKEND", "vulkan") ||
-        _putenv_s("RSX_DISPLAY", "windowed")) ExitProcess(87);
+        _putenv_s("RSX_DISPLAY", r1_mode)) ExitProcess(87);
 #elif defined(R1_NATIVE_CE_HOST)
     if (_putenv_s("PS3RECOMP_VULKAN_HEADLESS", "1") || _putenv_s("RSX_BACKEND", "vulkan"))
         ExitProcess(87);

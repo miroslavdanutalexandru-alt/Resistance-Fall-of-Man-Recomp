@@ -160,6 +160,16 @@ def environment(soft_shadows=False, window="1920x1080", *, stage=None, menu=Fals
                 "RSX_AUGER_FX", "RSX_RT_COLOUR", "RSX_HD_UI_CACHE_MB"):
         if os.environ.get(key):
             env[key] = os.environ[key]
+    # V20 window (OLD v133/v200): borderless|fullscreen|1 start borderless (test runs stay windowed),
+    # monitor, resize frame, Alt+Enter and window_pos.txt switches
+    display = os.environ.get("RSX_DISPLAY", "")
+    if not menu and (display.lower() in ("borderless", "fullscreen") or display == "1"):
+        env["RSX_DISPLAY"] = "borderless"
+    for key, pattern in (("RSX_MONITOR", r"[0-9]{1,2}"), ("RSX_RESIZABLE", r"[01]"),
+                         ("RSX_ALT_ENTER", r"[01]"), ("RSX_WINDOW_REMEMBER", r"[01]")):
+        value = os.environ.get(key, "")
+        if re.fullmatch(pattern, value):
+            env[key] = value
     # present grade (r1_pc_grade.h): start-up sharpen / gamma / LUT (no settings.bat here) and the pass off switches
     for key, pattern in (("PS3_DISPLAY_GAMMA", r"[0-9]{1,2}(\.[0-9]{1,4})?"), ("RFOM_LUT_MIX", r"[0-9]{1,3}"),
                          ("RFOM_LUT", r"[A-Za-z0-9_-]{1,64}(\.cube)?"),

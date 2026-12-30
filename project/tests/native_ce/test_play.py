@@ -234,6 +234,22 @@ class PlayTests(unittest.TestCase):
         with patch.dict(os.environ, dict(RSX_RES_SCALE="3", RFOM_SHADOW_SCALE="8")):
             self.assertEqual(play.environment()["RSX_SHADOW_SCALE"], "3")
 
+    def test_window_env_follows_old(self):
+        for given, want in (("borderless", "borderless"), ("FullScreen", "borderless"), ("1", "borderless"),
+                            ("windowed", "windowed"), ("exclusive", "windowed"), ("0", "windowed"), ("", "windowed")):
+            with self.subTest(given=given), patch.dict(os.environ, dict(RSX_DISPLAY=given)):
+                self.assertEqual(play.environment()["RSX_DISPLAY"], want)
+                self.assertEqual(play.environment(menu=True)["RSX_DISPLAY"], "windowed")
+        good = dict(RSX_MONITOR="2", RSX_RESIZABLE="0", RSX_ALT_ENTER="0", RSX_WINDOW_REMEMBER="1")
+        with patch.dict(os.environ, good):
+            env = play.environment()
+            for key, value in good.items():
+                self.assertEqual(env.get(key), value, key)
+        with patch.dict(os.environ, dict(RSX_MONITOR="x", RSX_RESIZABLE="2", RSX_ALT_ENTER="", RSX_WINDOW_REMEMBER="no")):
+            env = play.environment()
+            for key in good:
+                self.assertNotIn(key, env)
+
     def test_timing_overrides_keep_private_cap(self):
         with patch.dict(os.environ, dict(RFOM_LIMITER_DEADLINE="0", RFOM_WAITFLIP_FREE="1",
                                         RFOM_AI_RATE30="0", RFOM_FPS="120")):
