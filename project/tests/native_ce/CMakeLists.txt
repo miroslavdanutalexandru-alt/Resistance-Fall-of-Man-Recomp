@@ -389,6 +389,50 @@ target_compile_definitions(test_r1_window_offset PRIVATE _CRT_SECURE_NO_WARNINGS
 add_test(NAME r1_window_offset COMMAND test_r1_window_offset 1 "${generated}/rsx_draw_engine.c")
 add_test(NAME r1_window_offset_off COMMAND test_r1_window_offset 0 "${generated}/rsx_draw_engine.c")
 set_tests_properties(r1_window_offset_off PROPERTIES ENVIRONMENT RSX_WINDOW_OFFSET=0)
+# OLD occlusion-report rule: R1's ZPASS reports go to main memory, which the walker answers with 0xFFFF
+# itself (as OLD did), so the draw engine opens no Vulkan query and 0x1D70 never waits for the GPU
+# (r1_query_old.h); RFOM_QUERY_OLD=0 measures again (CE).
+set(qo_h "${CMAKE_CURRENT_SOURCE_DIR}/r1_query_old.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${qo_h}")
+file(READ "${generated}/rsx_draw_engine.c" engine)
+set(qo_entry "void rsx_draw_engine_method(u32 method, u32 arg)")
+set(qo_gate "    if (m == 0x17C8u && arg == 1u && g.be->query_begin && !r1_query_old()) {")
+r1_hook(engine "${qo_entry}" "#include \"${qo_h}\"\n${qo_entry}")
+r1_hook(engine "    if (m == 0x17C8u && arg == 1u && g.be->query_begin) {" "${qo_gate}")
+file(CONFIGURE OUTPUT "${generated}/rsx_draw_engine.c" CONTENT "@engine@" @ONLY)
+# The test runs CE's own hooked query block, cut from the generated engine.
+set(qo_end "        g.q_unflushed = 0;")
+string(FIND "${engine}" "${qo_gate}" qo_a)
+string(SUBSTRING "${engine}" ${qo_a} -1 qo_rest)
+string(FIND "${qo_rest}" "${qo_end}" qo_b)
+if(qo_b LESS 0)
+    message(FATAL_ERROR "R1 query rule: CE's query block moved")
+endif()
+string(SUBSTRING "${qo_rest}" ${qo_b} -1 qo_tail)
+string(FIND "${qo_tail}" "}" qo_close)
+math(EXPR qo_n "${qo_b} + ${qo_close} + 1")
+string(SUBSTRING "${qo_rest}" 0 ${qo_n} qo_part)
+file(CONFIGURE OUTPUT "${generated}/r1_query_cut.c" CONTENT "#include <stdlib.h>
+#include \"rsx_draw_engine.h\"
+#define R1_QUERY_FIXTURE
+#include \"${qo_h}\"
+static struct { const r1q_be* be; u32 q_cur, q_attempts, q_draws, q_unflushed; } g;
+static int g_rsx_query_nosync = -1;
+void r1q_set_be(const r1q_be* be) { g.be = be; g.q_cur = g.q_attempts = g.q_draws = g.q_unflushed = 0; }
+void r1q_draw(void) { if (g.q_cur && g.be->query_set) { g.be->query_set(g.be->user, g.q_cur); g.q_draws++; } }
+void r1q_not_drawn(void) { if (g.q_cur) g.q_attempts++; }
+unsigned r1q_fence_reason(void) { return RSX_BE_FLUSH_QUERY_FENCE; }
+void r1q_method(u32 m, u32 arg)
+{
+@qo_part@
+}
+" @ONLY)
+add_executable(test_r1_query_old test_r1_query_old.c "${generated}/r1_query_cut.c")
+target_include_directories(test_r1_query_old PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${video}" "${R1_CE_ROOT}/include")
+target_compile_definitions(test_r1_query_old PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME r1_query_old COMMAND test_r1_query_old 1 "${generated}/cellGcmSys.c")
+add_test(NAME r1_query_old_off COMMAND test_r1_query_old 0 "${generated}/cellGcmSys.c")
+set_tests_properties(r1_query_old_off PROPERTIES ENVIRONMENT RFOM_QUERY_OLD=0)
 # C25: LINE_SMOOTH_ENABLE draws smooth lines (OLD RSX_LINE_AA -> AntialiasedLineEnable) via
 # VK_*_line_rasterization RECTANGULAR_SMOOTH where the device has smoothLines (r1_line_aa.h);
 # RSX_LINE_AA=0 turns it off.

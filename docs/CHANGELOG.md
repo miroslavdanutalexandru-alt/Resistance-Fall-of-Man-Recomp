@@ -35,6 +35,11 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   (`RFOM_GPU_TIMING_SEC` changes it) with the average GPU time per frame, the
   scene and upscaler parts, the slowest frame and how busy the GPU was. It is off
   by default and costs nothing then.
+- Less waiting in the CE build (Vulkan): the renderer no longer counts the pixels
+  of the game's visibility checks on the GPU and no longer stops to wait for those
+  counts. The game reads its answers from its own memory, where the renderer has
+  always written "visible" (as the old renderer did), so the counts were never
+  used. `RFOM_QUERY_OLD=0` counts and waits again.
 
 - Sharper shadows in the CE build (Vulkan): shadow maps are drawn at their own
   scale again, as in the old renderer (`RFOM_SHADOW_SCALE`, default the Render
