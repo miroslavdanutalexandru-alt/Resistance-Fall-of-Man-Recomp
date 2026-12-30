@@ -47,6 +47,8 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
                 "1": ("waits", {"RFOM_REPORT_NOWAIT": "0"})},
     # report no-wait A/B on top of the trailer
     "nowait": {"0": ("waits", {"RFOM_REPORT_NOWAIT": "0"}), "1": ("waits", {})},
+    # SPU kick-wake (9613b19, the R2 WWS-wake pattern for R1) A/B on the waits build, all other fixes on
+    "kickw": {"0": ("waits", {"SPU_POLL_KICK_WAKE": "0"}), "1": ("waits", {})},
 }
 
 
