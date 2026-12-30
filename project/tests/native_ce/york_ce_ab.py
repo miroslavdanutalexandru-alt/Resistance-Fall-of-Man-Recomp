@@ -73,6 +73,9 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
     "frameprof": {m: ("njstats", {"R1_NATIVE_JOBS": j, "RFOM_PROFILE": "1", "RFOM_GPU_TIMING": "1",
                                   "RFOM_WAITSTAT": "1", "PS3RECOMP_RSX_FIFO_BUSY": "1"})
                   for m, j in (("0", "107"), ("1", "707"))},
+    # trace-free speed A/B of the same exe, --pattern 011001: waitstat and R1_NJ_STATS off
+    "njclean": {m: ("njstats", {"R1_NATIVE_JOBS": j, "RFOM_WAITSTAT": "0", "R1_NJ_STATS": "0"})
+                for m, j in (("0", "107"), ("1", "707"))},
     # diagnostic, --pattern 1: R1_GCC_CAP slots of igGeomCullClip into stage\logs\gcc_cap.bin (gcc_split fixture input)
     "gcccap": {"1": ("gcccap", {"R1_GCC_CAP": "400"})},
 }
