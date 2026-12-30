@@ -88,6 +88,29 @@ foreach(v IN ITEMS "" _fast)
     set_tests_properties(r1_native_goto${v} PROPERTIES TIMEOUT 300)
 endforeach()
 
+# Flow job loops (tools/r1_native_jobs.py flow kind; igGeomCullClip 6dc2): lifted
+# function + forwarder vs gated native kernel, normal and R1_CE_SPU_FAST flags.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/njf")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extract.py" --native
+    "${R1_CE_SPU_RELIFT}" "${CMAKE_CURRENT_BINARY_DIR}/njf/cases.inc"
+    jobmod_6dc227fd2bd4_e3378:42C8:9:flow:r1gc_42C8_bulk jobmod_6dc227fd2bd4_e3378:4410:10:flow:r1gc_4410_bulk@45F0 COMMAND_ERROR_IS_FATAL ANY)
+foreach(v IN ITEMS "" _fast)
+    add_executable(test_r1_native_flow${v} test_flowloop.c)
+    target_compile_features(test_r1_native_flow${v} PRIVATE c_std_17)
+    target_compile_options(test_r1_native_flow${v} PRIVATE -fno-strict-aliasing -fwrapv /arch:AVX2
+        /clang:-ffp-contract=off /O2 "/FI${R1_CE_SPU_ABI}")
+    target_compile_definitions(test_r1_native_flow${v} PRIVATE R1NJ_TEST SPU_INLINE_CH SPU_LS_NO_DBG SPU_USE_DISPATCH_MT
+        SPU_XF_NO_EXACT SPU_XF_RZ_TRUST PORT_REQUIRE_X86_64_V3=1 _CRT_SECURE_NO_WARNINGS)
+    if(v)
+        target_compile_options(test_r1_native_flow${v} PRIVATE /GS-)
+        target_compile_definitions(test_r1_native_flow${v} PRIVATE SPU_LS_PROBES=0)
+    endif()
+    target_include_directories(test_r1_native_flow${v} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/njf" "${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "${spu}" "${R1_CE_ROOT}/runtime" "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
+    add_test(NAME r1_native_flow${v} COMMAND test_r1_native_flow${v})
+    set_tests_properties(r1_native_flow${v} PROPERTIES TIMEOUT 300)
+endforeach()
+
 # RFOM_LS_FILL (tools/r1_ls_fill.py, r1_ls_fill.h): every patched eC400 16-byte fill loop, lifted vs
 # patched text, registers + whole LS compared; normal and R1_CE_SPU_FAST flags, fast path on and off.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lsfill_extract.py"

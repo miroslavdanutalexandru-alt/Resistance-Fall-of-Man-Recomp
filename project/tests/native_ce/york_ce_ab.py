@@ -24,7 +24,9 @@ from profile_level40 import BASE, LOCK, verify_desktop
 from york_ab import CE_STAGE, acquire, metrics, verify_render
 
 STAGES = {"bundle": BASE / "user-play-11-phase-a-spu-york-admit",   # host-admit R1_PLAY_STAGE; others: york-pgo
-          "census": BASE / "user-play-11-phase-a-spu-york-admit"}
+          "census": BASE / "user-play-11-phase-a-spu-york-admit",
+          "gcc": BASE / "user-play-11-phase-a-spu-york-admit"}
+SECONDS = {"gcc": 20}   # bench seconds per arm (default 30)
 
 EXES = BASE / "york-ce-ab-exe"
 PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (fast1_pre/ = the older ON snapshot)
@@ -37,6 +39,8 @@ PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (
     "waits": (None, None),   # + RFOM_WAITSTAT kinds 2/3, GCM_FLIP_TRAILER, RFOM_REPORT_NOWAIT; pinned after the build
     "census": ("07E9F8A5E0F6029291C7CD4C6506F764EA018AAA148F7C6190823F3B6E045728",
                "4693A3B247ABE3F0AA3DCF241BDAA0054FF28507EDEFC3DB1F12FB684732CA2E"),  # + RFOM_PROFILE, RFOM_DRAWCENSUS, RFOM_NATIVE_SHADOW (993f2ab); pinned after the build
+    "gcc": ("B933A982EABD5F874A8016FD1EA71EDE6A175F9C13DACB8E0EC8D55BFCC67A25",
+            "75811ACF6127F287B8699F8D7671552476F171E49CC4A908180040FBF6DF46C2"),  # + igGeomCullClip 42C8/4410 bulk passes
 }
 _PRE = {"GCM_FLIP_TRAILER": "0", "RFOM_REPORT_NOWAIT": "0"}   # the waits as before both fixes
 SERIES = {   # series -> {mode: (exe arm, extra env)}
@@ -55,6 +59,8 @@ SERIES = {   # series -> {mode: (exe arm, extra env)}
     # diagnostic frame breakdown, not a speed test: run with --pattern 1
     "census": {"1": ("census", {"RFOM_PROFILE": "1", "RFOM_DRAWCENSUS": "1", "RFOM_NATIVE_SHADOW": "1",
                                 "RFOM_GPU_TIMING": "1", "RFOM_WAITSTAT": "1"})},
+    # igGeomCullClip loops (R1_NATIVE_JOBS bits 9/10) lifted vs native + bulk, everything else on
+    "gcc": {"0": ("gcc", {"R1_NATIVE_JOBS": "107"}), "1": ("gcc", {})},
 }
 
 
@@ -83,10 +89,11 @@ def sample(arm, extra, out):
         raise RuntimeError(f"Stage in use: {stage_dir}")
     env = play.environment(stage=stage_dir, menu=True)
     env = {k: v for k, v in env.items() if not k.upper().startswith("CE_") and k != "SPU_POLL_KICK_WAKE"}
+    secs = SECONDS.get(arm, 30)
     env.update(RSX_BACKEND="vulkan", RSX_START_BACKGROUND="1", RSX_CLAIM_FOREGROUND="0", RSX_FOCUS_PAUSE="0",
                PS3_VERBOSE="0", R2_BACKGROUND="mute", PS3_MUTE="1", PORT_VOLUME="0", RFOM_BENCH="1",
                RSX_RES_SCALE="1.5", RSX_SCALE="1.5", RSX_VSYNC="1", FSR="0",
-               RFOM_BENCH_SETTLE="12", RFOM_BENCH_SECONDS="30", RFOM_SKIP_INTRO="0", R1_CE_AB_ARM=arm, **extra)
+               RFOM_BENCH_SETTLE="12", RFOM_BENCH_SECONDS=str(secs), RFOM_SKIP_INTRO="0", R1_CE_AB_ARM=arm, **extra)
     with acquire() as lock:
         owned = False
         try:
@@ -109,13 +116,13 @@ def sample(arm, extra, out):
     bench = stage / "logs" / "bench"
     with (bench / "bench_history.csv").open() as stream:
         row, = csv.DictReader(stream)
-    if "level20" not in row["level"] or abs(float(row["seconds"]) - 30) > 1:
+    if "level20" not in row["level"] or abs(float(row["seconds"]) - secs) > 1:
         raise RuntimeError(f"Unexpected scene or duration: {row}")
     frames, = bench.glob("RFOM_bench_*.csv")
     shutil.copyfile(frames, out / "frames.csv")
     with frames.open() as stream:
         times = [float(r["frame_ms"]) for r in csv.DictReader(stream)]
-    if len(times) != int(row["frames"]) or abs(sum(times) - 30000) > 1000:
+    if len(times) != int(row["frames"]) or abs(sum(times) - 1000 * secs) > 1000:
         raise RuntimeError("Incomplete York sample")
     for name, (_, expected) in files.items():
         path = stage / name

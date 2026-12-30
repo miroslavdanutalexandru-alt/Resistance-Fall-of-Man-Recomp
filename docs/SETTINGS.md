@@ -325,7 +325,7 @@ The scene is drawn at 1920x1080, DLSS (Performance) rebuilds it at 3840x2160, an
 | `PORT_AUDIO_SWAP_SURROUND` | `0` | `1`: PS3 Ls/Rs to the back speakers and Lb/Rb to the sides (if 7.1 surrounds sound swapped). |
 | `PORT_AUDIO_SPU_BOOST` | `1` | The SPU lane running the game's sound list (workload 5) runs above normal priority while it does, so low-fps CPU load doesn't cut the sound out. `2` = highest, `0` = off. `PORT_AUDIO_SPU_WID` picks another workload. Log: `[audio] sound SPU lane boost:`. |
 | `RFOM_NATIVE_BUCKETER` | `0` | CE build: `1` = native C++ render bucket sort on the PPU instead of the SPU bucketer job (same output). Off by default: slower in York (3/3 pairs). |
-| `R1_NATIVE_JOBS` | `107` | CE build: hex mask of native sound-mixer job kernels (eC080 filters 1 + 2, eC400 filters 4 + 100). `0` = lifted SPU code. |
+| `R1_NATIVE_JOBS` | `107` | CE build: hex mask of native SPU job kernels (eC080 filters 1 + 2, eC400 filters 4 + 100). `707` also runs the igGeomCullClip loops natively (6dc2 42C8 200 + 4410 400; bit-exact, no York FPS gain yet). `0` = lifted SPU code. |
 | `RFOM_GRASS_FIX` | `1` | Effects SPU job frees the buffer block it used (fixes the rare level-1 grass hang). `0` = original code. |
 | `RFOM_HIFPS30` | `1` | Master switch for the 30 Hz gameplay fixes above 30 fps (`project/rfom_hifps30.cpp`). `0` = all off. |
 | `RFOM_HIFPS_LEAP` | `1` | Swarmer leap above 30 fps: carries the 30 fps animation leftover into the next clip, so leapers don't start inside the floor. `0` = original value. |

@@ -13,6 +13,13 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
 - CE build: the hottest sound-mixer SPU job loops (eC080 and eC400 filters, four
   loops) now run as native kernels by default, each tested bit-exact against the
   SPU code. `R1_NATIVE_JOBS=0` = the lifted SPU code.
+- CE build: the two hot loops of the geometry cull/clip SPU job (igGeomCullClip:
+  triangle cull and vertex clip codes, the main thread's longest SPU wait) can
+  run as native kernels, tested bit-exact against the SPU code. They process
+  several triangles / vertices per vector operation: in the test they're about
+  2.3x (cull) and 1.7x (clip codes) faster than the lifted SPU code on long
+  lists. Off by default because York showed no FPS gain yet; `R1_NATIVE_JOBS=707`
+  turns them on.
 - CE build: fewer sound cut-outs at low frame rates. The SPU lane that runs the
   game's sound list gets above-normal priority while it runs it, as in the old
   port, so a busy CPU no longer starves the mixer. `PORT_AUDIO_SPU_BOOST=0` = off,

@@ -102,7 +102,7 @@ volatile long long g_r1_native_jobs = -1;
 long long r1_native_jobs_init(void)
 {
     const char* e = getenv(\"R1_NATIVE_JOBS\");
-    long long m = e ? strtoll(e, 0, 16) & 0x1FF : 0x107; /* default: eC080 12940/12200, eC400 12F40 + CC78 (bit-exact fixtures); R1_NATIVE_JOBS=0 = lifted */
+    long long m = e ? strtoll(e, 0, 16) & 0x7FF : 0x107; /* default: eC080 12940/12200, eC400 12F40 + CC78 (bit-exact fixtures); 6dc2 42C8 + 4410 (0x600) opt-in: no York gain; R1_NATIVE_JOBS=0 = lifted */
     if (m) fprintf(stderr, \"[r1-native-jobs] mask 0x%llX\\n\", m);
     g_r1_native_jobs = m;
     return m;
