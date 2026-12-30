@@ -82,7 +82,16 @@ int spu_selfloop_ce_init(void)
     g_spu_selfloop_ce = on;
     return on;
 }
-@debug@
+#include <stdio.h>
+volatile long long g_r1_native_jobs = -1;
+long long r1_native_jobs_init(void)
+{
+    const char* e = getenv(\"R1_NATIVE_JOBS\");
+    long long m = e ? strtoll(e, 0, 16) & 0xFF : 0;
+    if (m) fprintf(stderr, \"[r1-native-jobs] mask 0x%llX\\n\", m);
+    g_r1_native_jobs = m;
+    return m;
+}@debug@
 @trace@
 " @ONLY)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${spu}/spu_raw.c")

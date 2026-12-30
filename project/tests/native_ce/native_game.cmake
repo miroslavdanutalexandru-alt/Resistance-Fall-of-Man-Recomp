@@ -37,6 +37,7 @@ option(R1_CE_COLLECT_SPU_PROFILE "Instrument the private Level 40 SPU training b
 set(R1_CE_SPU_ABI "${R1_CE_TOOLS}/r2_ce_spu_abi.h" CACHE FILEPATH
     "spu_context layout guard force-included in relift images (r1_ce_spu_abi_admit.h for CE 3d6585f8)")
 option(R1_CE_SPU_SELFLOOP "Guarded in-function self loops for the plain SPU relift" ON)
+option(R1_CE_NATIVE_JOBS "Native eC080/eC400 job loop kernels (run time: R1_NATIVE_JOBS=<hex mask>)" ON)
 option(R1_CE_YORK_BENCH "Build the private hidden York benchmark player" OFF)
 if(R1_CE_YORK_BENCH)
     if(NOT R1_CE_HANDOVER OR NOT R1_CE_USER_PLAY OR R1_CE_COLLECT_SPU_PROFILE OR R1_CE_SPU_STOP_FIXTURE)
@@ -148,15 +149,31 @@ if(R1_CE_SPU)
         # tools/spu_selfloop_ce.py and ce_spu_selfloop.h. SPU_SELFLOOP=0 at run time.
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
         set(selfloop_tool "${port}/tools/spu_selfloop_ce.py")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${selfloop_tool}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${selfloop_tool}" "${port}/tools/r1_native_jobs.py")
         set(looped "")
         foreach(image IN LISTS spu_images)
             if(image MATCHES "^${module_dir}/([^/]+)/spu_recomp\\.c$")
                 set(dir "${CMAKE_CURRENT_BINARY_DIR}/spu_selfloop/${CMAKE_MATCH_1}")
                 file(MAKE_DIRECTORY "${dir}")
                 configure_file("${module_dir}/${CMAKE_MATCH_1}/spu_recomp.h" "${dir}/spu_recomp.h" COPYONLY)
-                execute_process(COMMAND "${Python3_EXECUTABLE}" "${selfloop_tool}" "${image}" "${dir}/spu_recomp.c"
-                    OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+                set(nj "")
+                if(R1_CE_NATIVE_JOBS)
+                    # tools/r1_native_jobs.py and r1_native_jobs.h: entry:mask bit
+                    if(CMAKE_MATCH_1 STREQUAL "jobmod_6b0a3f8a0aee_eC080")
+                        set(nj 12940:0 12200:1 11F80:3 12700:4 12780:5 12BC0:6 12F98:7)
+                    elseif(CMAKE_MATCH_1 STREQUAL "jobmod_d9df1fae6681_eC400")
+                        set(nj 12F40:2)
+                    endif()
+                endif()
+                if(nj)
+                    execute_process(COMMAND "${Python3_EXECUTABLE}" "${selfloop_tool}" "${image}" "${dir}/spu_recomp.sl.c"
+                        OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+                    execute_process(COMMAND "${Python3_EXECUTABLE}" "${port}/tools/r1_native_jobs.py"
+                        "${dir}/spu_recomp.sl.c" "${dir}/spu_recomp.c" ${nj} OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+                else()
+                    execute_process(COMMAND "${Python3_EXECUTABLE}" "${selfloop_tool}" "${image}" "${dir}/spu_recomp.c"
+                        OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+                endif()
                 set(image "${dir}/spu_recomp.c")
             endif()
             list(APPEND looped "${image}")

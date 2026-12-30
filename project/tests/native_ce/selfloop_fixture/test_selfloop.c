@@ -17,6 +17,17 @@ typedef struct { const char* name; uint32_t entry; void (*orig)(spu_context*);
                  void (*loop)(spu_context*); int sites; } sl_case;
 
 #include "ce_spu_selfloop.h"
+#ifdef R1NJ_TEST
+/* Native kernel mode (tools/r1_native_jobs.py): "loop" is the self-loop pass
+ * plus the gated native kernel; the mask selects native or the lifted body. */
+#include <time.h>
+#include "r1_native_jobs.h"
+volatile long long g_r1_native_jobs = -1;
+long long r1_native_jobs_init(void) { return g_r1_native_jobs = 0; }
+#define NSEEDS 400
+#else
+#define NSEEDS 200
+#endif
 
 volatile int g_spu_selfloop_ce = -1;
 int spu_selfloop_ce_init(void)
@@ -157,14 +168,66 @@ static unsigned pair(const sl_case* t, unsigned s, unsigned limit, unsigned* ia,
     return same("diff", t, s);
 }
 
+#ifdef R1NJ_TEST
+static double now_s(void)
+{
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+/* Wall time of the looping seeds, lifted (with its drain round trips) vs the
+ * native kernel. The harness lookup is a stub, so the lifted side is cheaper
+ * here than in the game: a lower bound on the gain. */
+static void bench(const sl_case* t)
+{
+    double ta = 0, tb = 0;
+    unsigned iters = 0;
+    for (unsigned s = 0; s < NSEEDS; s++) {
+        seed(t, s);
+        unsigned ia, ib;
+        reset(&ca, ls_a, t, 64); s_self = t->orig;
+        double t0 = now_s(); ia = run(&ca, t->orig); ta += now_s() - t0;
+        if (ia < 2) continue;
+        reset(&cb, ls_b, t, 64); s_self = t->loop;
+        t0 = now_s(); ib = run(&cb, t->loop); tb += now_s() - t0;
+        (void)ib; iters += ia;
+    }
+    if (iters)
+        printf("  time: lifted %.1f ns/iter, native %.1f ns/iter (%.2fx), %u iterations\n",
+               ta * 1e9 / iters, tb * 1e9 / iters, tb > 0 ? ta / tb : 0.0, iters);
+}
+#endif
+
 int main(void)
 {
     int fails = 0;
     const unsigned ncase = sizeof k_cases / sizeof k_cases[0];
+#ifdef R1NJ_TEST
+    g_spu_ls_rdiag = 0; g_spu_ls_wdiag = 0;
+    g_r1_native_jobs = 0xFF;
+    for (unsigned k = 0; k < ncase; k++) {
+        /* declines: mask bit clear, or a local-store diagnostic armed */
+        g_r1_native_jobs = 0;
+        if (r1nj_on(0, 0)) { fprintf(stderr, "FAIL gate: mask 0 accepted\n"); fails++; }
+        g_r1_native_jobs = 0xFF; g_spu_ls_rdiag = 1;
+        if (r1nj_on(0, 0)) { fprintf(stderr, "FAIL gate: read diagnostic armed accepted\n"); fails++; }
+        g_spu_ls_rdiag = 0; g_spu_ls_wdiag = -1;
+        if (r1nj_on(0, 0)) { fprintf(stderr, "FAIL gate: unsettled write gate accepted\n"); fails++; }
+        g_spu_ls_wdiag = 0;
+        /* mask off: the lifted body (with the self-loop guard) runs, same state */
+        g_r1_native_jobs = 0; g_spu_selfloop_ce = 1;
+        for (unsigned s = 0; s < 40; s++) {
+            seed(&k_cases[k], s);
+            unsigned ia, ib;
+            fails += !pair(&k_cases[k], s, 64, &ia, &ib);
+        }
+        g_r1_native_jobs = 0xFF;
+    }
+#endif
     for (unsigned k = 0; k < ncase; k++) {
         const sl_case* t = &k_cases[k];
         unsigned looped = 0, iters = 0;
-        for (unsigned s = 0; s < 200; s++) {
+        for (unsigned s = 0; s < NSEEDS; s++) {
             seed(t, s);
             unsigned ia, ib;
             g_spu_selfloop_ce = 1;
@@ -172,10 +235,21 @@ int main(void)
             /* the transformed run loops in place: one host call */
             if (ia > 1) {
                 looped++; iters += ia;
-                if (ib != 1) { fprintf(stderr, "FAIL %s seed %u: %u host calls\n", t->name, s, ib); fails++; }
+                if (ib != 1) {
+#ifdef R1NJ_TEST
+                    /* a guard refusal mid-run (e.g. lr == entry) re-enters in both
+                     * builds: the kernel must not add host calls to the lifted loop */
+                    unsigned ja, jb; long long m = g_r1_native_jobs; g_r1_native_jobs = 0;
+                    seed(t, s); pair(t, s, 64, &ja, &jb); g_r1_native_jobs = m;
+                    if (ib == jb) continue;
+#endif
+                    fprintf(stderr, "FAIL %s seed %u: %u host calls\n", t->name, s, ib); fails++; }
             }
         }
-        printf("%-34s sites %d: %u/200 seeds loop, %u iterations, identical\n", t->name, t->sites, looped, iters);
+        printf("%-34s sites %d: %u/%u seeds loop, %u iterations, identical\n", t->name, t->sites, looped, NSEEDS, iters);
+#ifdef R1NJ_TEST
+        bench(t);
+#endif
         if (!looped) { fprintf(stderr, "FAIL %s: inputs never loop\n", t->name); fails++; }
 
         /* Refusals: each one must leave every iteration on the lifted path. */

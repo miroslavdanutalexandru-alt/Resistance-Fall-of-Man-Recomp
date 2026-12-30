@@ -30,3 +30,24 @@ target_include_directories(test_selfloop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "
 enable_testing()
 add_test(NAME spu_selfloop COMMAND test_selfloop)
 set_tests_properties(spu_selfloop PROPERTIES TIMEOUT 120 ENVIRONMENT_MODIFICATION "SPU_SELFLOOP=unset:")
+
+# Native kernels (tools/r1_native_jobs.py, R1_NATIVE_JOBS bits): lifted vs the
+# self-loop + native kernel, full LS / registers / pc / steps / ring compared.
+set(nj_picks jobmod_6b0a3f8a0aee_eC080:12940:0 jobmod_6b0a3f8a0aee_eC080:12200:1
+    jobmod_d9df1fae6681_eC400:12F40:2 jobmod_6b0a3f8a0aee_eC080:11F80:3 jobmod_6b0a3f8a0aee_eC080:12700:4
+    jobmod_6b0a3f8a0aee_eC080:12780:5 jobmod_6b0a3f8a0aee_eC080:12BC0:6 jobmod_6b0a3f8a0aee_eC080:12F98:7)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/r1_native_jobs.py")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/nj")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extract.py" --native
+    "${R1_CE_SPU_RELIFT}" "${CMAKE_CURRENT_BINARY_DIR}/nj/cases.inc" ${nj_picks} COMMAND_ERROR_IS_FATAL ANY)
+add_executable(test_r1_native_jobs test_selfloop.c)
+target_compile_features(test_r1_native_jobs PRIVATE c_std_17)
+target_compile_options(test_r1_native_jobs PRIVATE -fno-strict-aliasing -fwrapv /arch:AVX2
+    /clang:-ffp-contract=off /O2 "/FI${R1_CE_SPU_ABI}")
+target_compile_definitions(test_r1_native_jobs PRIVATE R1NJ_TEST SPU_INLINE_CH SPU_LS_NO_DBG SPU_USE_DISPATCH_MT
+    SPU_XF_NO_EXACT SPU_XF_RZ_TRUST PORT_REQUIRE_X86_64_V3=1 _CRT_SECURE_NO_WARNINGS)
+target_include_directories(test_r1_native_jobs PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nj" "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    "${spu}" "${R1_CE_ROOT}/runtime" "${R1_CE_ROOT}/include" "${R1_CE_ROOT}/runtime/platform")
+add_test(NAME r1_native_jobs COMMAND test_r1_native_jobs)
+set_tests_properties(r1_native_jobs PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "SPU_SELFLOOP=unset:;R1_NATIVE_JOBS=unset:")
