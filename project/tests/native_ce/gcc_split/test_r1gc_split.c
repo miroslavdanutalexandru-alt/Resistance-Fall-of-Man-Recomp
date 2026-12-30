@@ -196,6 +196,8 @@ static int s_mism;             /* transfers that left the captured order */
 static uint32_t s_rel_lo, s_rel_hi, s_rel_d;   /* arena window shifted by s_rel_d (iii, iv) */
 static put_t* s_out; static int s_nout, s_cout;
 static int s_out_slot;
+static int s_glo = -1, s_ghi = -1;   /* (vi): serve unmatched GETs from these slots' captured GETs */
+static int s_gmiss;
 
 static void emit_put(uint32_t ea, uint32_t size, const uint8_t* src)
 {
@@ -230,6 +232,15 @@ static void xfer(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t size, uin
             return;
         }
     }
+    for (int k = s_glo; k >= 0 && k <= s_ghi; k++)
+        for (int i = 0; i < S[k].ndma; i++) {
+            const dma_t* d = &S[k].dma[i];
+            if ((d->cmd & 0xF0u) == 0x40u && cea >= d->ea && cea + size <= d->ea + d->size) {
+                memcpy(ctx->ls + lsa, d->data + (cea - d->ea), size);
+                return;
+            }
+        }
+    if (s_glo >= 0) { s_gmiss++; memset(ctx->ls + lsa, 0, size); return; }
     FAILF("GET 0x%08X+0x%X not in the slot's capture", ea, size);
     memset(ctx->ls + lsa, 0, size);
 }
@@ -656,6 +667,57 @@ static int check_split(void)
     return bad;
 }
 
+/* (vi) is the LS cache 0x13D80-0x17000 only an input cache? Job k from its own
+ * start but with that region as the chain start had it (cold), unmatched GETs
+ * served from the chain's captured GETs; PUTs compared as a byte image. */
+static int check_cold(void)
+{
+    int tested = 0, okA = 0, okB = 0, miss = 0, extra = 0, shown = 0;
+    for (int k = 0; k < NS; k++) {
+        if (S[k].start || S[k].chain < 0) continue;
+        tested++;
+        map_t ser = { 0 };
+        for (int i = 0; i < S[k].ndma; i++)
+            if ((S[k].dma[i].cmd & 0xF0u) == 0x20u)
+                for (uint32_t b = 0; b < S[k].dma[i].size; b++) map_put(&ser, S[k].dma[i].ea + b, S[k].dma[i].data[b]);
+        int e = k; while (e + 1 < NS && S[e + 1].chain == S[k].chain) e++;
+        for (int v = 0; v < 2; v++) {
+            if (v == 0) { memcpy(TMP, S[k].ls0, SPU_LS_SIZE); memcpy(TMP + 0x13D80, S[S[k].chain].ls0 + 0x13D80, 0x17000 - 0x13D80); }
+            else { ls_after(S[k].chain, BASE); synth(k, BASE, 0, 0); memcpy(TMP + 0x13D80, S[S[k].chain].ls0 + 0x13D80, 0x17000 - 0x13D80); }
+            s_fail = 0; s_glo = S[k].chain; s_ghi = e; s_gmiss = 0;
+            clear_out();
+            run_slot(&S[k], S[k].gpr0, TMP, 1);
+            s_glo = s_ghi = -1;
+            map_t par = { 0 };
+            for (int i = 0; i < s_nout; i++) for (uint32_t b = 0; b < s_out[i].size; b++) map_put(&par, s_out[i].ea + b, s_out[i].data[b]);
+            uint32_t where = 0;
+            const int ok = !s_fail && !s_gmiss && map_eq(&ser, &par, &where) && !memcmp(s_r3._u32, S[k].gpr1[3]._u32, 16);
+            if (v == 0) { okA += ok; miss += s_gmiss; extra += s_mism; } else okB += ok;
+            if (!ok && (v == 0 ? shown++ < 14 : shown < 3 && ++shown))
+                printf("  (vi) slot %u (+%d) variant %c: %s%s gets unserved %d, off-order %d, PUT bytes %u vs %u, first diff 0x%08X, r3 %s\n",
+                       S[k].seq, k - S[k].chain, 'A' + v, s_fail ? "fail: " : "", s_fail ? s_why : "", s_gmiss, s_mism,
+                       ser.n, par.n, where, memcmp(s_r3._u32, S[k].gpr1[3]._u32, 16) ? "differs" : "same");
+            if (!ok && v == 0 && !s_mism && shown <= 6) {
+                int o = 0, nd = 0, nw = 0;
+                for (int i = 0; i < S[k].ndma; i++) {
+                    const dma_t* d = &S[k].dma[i];
+                    if ((d->cmd & 0xF0u) != 0x20u) continue;
+                    for (uint32_t w = 0; w + 4 <= d->size; w += 4, nw++)
+                        if (be32(d->data + w) != be32(s_out[o].data + w) && nd++ < 10)
+                            printf("     put %d %08X+%X: %08X cold %08X\n", o, d->ea, w, be32(d->data + w), be32(s_out[o].data + w));
+                    o++;
+                }
+                printf("     %d of %d words differ\n", nd, nw);
+            }
+            map_free(&par);
+        }
+        map_free(&ser);
+    }
+    printf("(vi) cold cache: %d jobs; A (own start, cache region cold) %d identical, B (after the chain first job + own fetch, cache cold) %d identical; unserved GETs %d, off-order transfers %d\n",
+           tested, okA, okB, miss, extra);
+    return okA != tested;
+}
+
 int main(int argc, char** argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -672,6 +734,7 @@ int main(int argc, char** argv)
                be32(S[i].ls0 + 0x7BB4), be32(S[i].ls0 + 0x7BB8), be32(S[i].ls0 + 0x7BBC), S[i].npre, S[i].ndma);
     int fails = check_serial();
     if (fails) { printf("serial replay differs: stopping\n"); return 1; }
+    if (getenv("R1GC_ONLY6")) { fails = check_cold(); printf("gcc split: (vi) %s\n", fails ? "FAILED" : "identical"); return fails != 0; }
     fails += check_independent();
     if (getenv("R1GC_CARRIED"))
         for (int k = 0, n = 0; k < NS && n < atoi(getenv("R1GC_CARRIED")); k++)
