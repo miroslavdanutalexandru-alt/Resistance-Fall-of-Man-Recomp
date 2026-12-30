@@ -327,6 +327,8 @@ The scene is drawn at 1920x1080, DLSS (Performance) rebuilds it at 3840x2160, an
 | `RFOM_NATIVE_BUCKETER` | `1` | CE build: native C++ render bucket sort instead of the SPU bucketer job (same output). `0` = SPU job. |
 | `R1_NATIVE_JOBS` | `107` | CE build: hex mask of native sound-mixer job kernels (eC080 filters 1 + 2, eC400 filters 4 + 100). `0` = lifted SPU code. |
 | `RFOM_GRASS_FIX` | `1` | Effects SPU job frees the buffer block it used (fixes the rare level-1 grass hang). `0` = original code. |
+| `RFOM_HIFPS30` | `1` | Master switch for the 30 Hz gameplay fixes above 30 fps (`project/rfom_hifps30.cpp`). `0` = all off. |
+| `RFOM_HIFPS_LEAP` | `1` | Swarmer leap above 30 fps: carries the 30 fps animation leftover into the next clip, so leapers don't start inside the floor. `0` = original value. |
 | `RFOM_GORE` | `1` | Full gore (as the US release); `0` = the console setting, `-1` = reduced. |
 | `PS3_MUTE`, `PS3_NO_AUDIO` | off | Mute / disable audio. |
 

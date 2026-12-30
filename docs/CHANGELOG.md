@@ -20,6 +20,13 @@ Everything marked *(opt-in)* is off by default: the game looks and plays as befo
   The effects SPU job freed a different buffer block from the one it used, so its
   buffers ran out. It now frees the right block, in both the old and CE builds.
   `RFOM_GRASS_FIX=0` = the original behaviour.
+- Above 30 fps, swarmers (leapers) could start their leap inside the floor and
+  fall through it (Grimsby Cathedral). The animation leftover the game carries into
+  the leap is now the same as at 30 fps. At 30 fps or lower nothing changes.
+  `RFOM_HIFPS_LEAP=0` = the original behaviour (`RFOM_HIFPS30=0` turns off every
+  30 Hz fix). The cathedral assist stays as a safety net.
+- Benchmark: the scripted benchmark could end the CE York test host before its
+  frame-time CSV and history row were written. The report is now finished first.
 - CE build (Vulkan), FSR on: FSR's picture is now copied back over the game's
   scene without FSR's own alpha channel. The game keeps a mask in that alpha, and
   the old renderer showed only the HUD on black until it got the same fix. Turn

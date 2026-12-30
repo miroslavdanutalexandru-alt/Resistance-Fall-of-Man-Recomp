@@ -1371,6 +1371,40 @@
 "        rfom_freecam_hook(ctx);   /* RFOM_FREECAM: photo mode free camera (project/rfom_freecam.inc) */"
 ]
 }
+],
+"func_00172254": [
+{
+"at": 117,
+"ctx": "        { int64_t a = (int32_t)R_9; int64_t b = (int64_t)0; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((R_xer >> 31) & 1u); ctx->cr = R_cr = (R_cr & ~(0xFu << 0)) | (cr_val << 0); }",
+"rm": [
+"        { float ftmp = (float)ctx->fpr[0]; uint32_t tmp; memcpy(&tmp, &ftmp, 4); vm_write32(R_31 + 0x220, tmp); }"
+],
+"add": [
+"        { float ftmp = rfom_hf_leap_left(R_31, (float)ctx->fpr[0]); uint32_t tmp; memcpy(&tmp, &ftmp, 4); vm_write32(R_31 + 0x220, tmp); }   /* RFOM leap: 30 Hz leftover (RFOM_HIFPS_LEAP) */"
+]
+}
+],
+"func_001724A4": [
+{
+"at": 109,
+"ctx": "        vm_write32(R_31 + 0x258, R_10);",
+"rm": [
+"        { float ftmp = (float)ctx->fpr[0]; uint32_t tmp; memcpy(&tmp, &ftmp, 4); vm_write32(R_31 + 0x220, tmp); }"
+],
+"add": [
+"        { float ftmp = rfom_hf_leap_left(R_31, (float)ctx->fpr[0]); uint32_t tmp; memcpy(&tmp, &ftmp, 4); vm_write32(R_31 + 0x220, tmp); }   /* RFOM leap: 30 Hz leftover (RFOM_HIFPS_LEAP) */"
+]
+}
+],
+"func_00175728": [
+{
+"at": 421,
+"ctx": "loc_00175C9C:",
+"rm": [],
+"add": [
+"        rfom_hf_leap_rec(R_31);   /* RFOM leap: layer start time (RFOM_HIFPS_LEAP) */"
+]
+}
 ]
 },
 "preamble": [
@@ -1435,7 +1469,9 @@
 "extern \"C\" int rfom_cath_dead(uint32_t node, uint32_t list, uint32_t idx, uint32_t table);   /* #47 RFOM_CATHEDRAL_ASSIST (project/stubs.cpp) */",
 "extern \"C\" uint64_t rfom_ai_rr(uint32_t frame, uint32_t p, uint64_t orig);   /* RFOM_AI_RATE30 (project/stubs.cpp) */",
 "extern \"C\" void rfom_freecam_hook(ppu_context* ctx);   /* RFOM_FREECAM (project/rfom_freecam.inc) */",
-"extern \"C\" int rfom_native_bucketer(ppu_context* ctx, uint32_t toc);   /* RFOM_NATIVE_BUCKETER (project/stubs.cpp) */"
+"extern \"C\" int rfom_native_bucketer(ppu_context* ctx, uint32_t toc);   /* RFOM_NATIVE_BUCKETER (project/stubs.cpp) */",
+"extern \"C\" float rfom_hf_leap_left(uint64_t obj, float left);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */",
+"extern \"C\" void rfom_hf_leap_rec(uint64_t obj);   /* RFOM_HIFPS_LEAP (project/rfom_hifps30.cpp) */"
 ],
 "header": [
 {

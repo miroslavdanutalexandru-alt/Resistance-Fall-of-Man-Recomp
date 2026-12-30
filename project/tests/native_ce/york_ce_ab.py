@@ -23,16 +23,21 @@ import play
 from profile_level40 import BASE, LOCK, verify_desktop
 from york_ab import CE_STAGE, acquire, metrics, verify_render
 
+STAGES = {"bundle": BASE / "user-play-11-phase-a-spu-york-admit"}   # host-admit R1_PLAY_STAGE; others: york-pgo
+
 EXES = BASE / "york-ce-ab-exe"
 PINS = {   # arm -> (r1_ce_play.exe, play.map) SHA256; both built from 98c9690 (fast1_pre/ = the older ON snapshot)
     "fast1": ("A377AE7315A8087BC505955450EEFE083A050FF07B58186F8BAD5E3A97A2E5FB",
               "7423DE64A9C9CFC93371FDA19482A7564D4C1969559B1E0DBBF02455C33EB7D4"),
     "fast0": ("DEC079355D7DC9017A66F8F3CD617503AE4A25ABB306D51C218466BFCEBEB2DE",
               "25A1374835FBDA55598C687CA494392766E38EC6EACEC0CB750A6197952614C1"),
+    "bundle": ("30CFC068A0554D470384593BAEE2B257362C037F6276001E9A1D8DAF5C5D0AE5",   # bench-race fix + swarmer v2 host-admit
+               "8E19403037EE0581FDA2398EFCB6E41D0BDC2C8891227F2EAC6776B6FC4F5167"),
 }
 SERIES = {   # series -> {mode: (exe arm, extra env)}
     "kick": {"0": ("fast1", {"SPU_POLL_KICK_WAKE": "0"}), "1": ("fast1", {})},
     "fast": {"0": ("fast0", {}), "1": ("fast1", {})},
+    "bucket": {"0": ("bundle", {"RFOM_NATIVE_BUCKETER": "0"}), "1": ("bundle", {})},
 }
 
 
@@ -56,7 +61,10 @@ def sample(arm, extra, out):
     prepared = out / "prepared"
     play.stage_files(files, prepared)
     capture.verify_saves(prepared / "saves")
-    env = play.environment(stage=CE_STAGE, menu=True)
+    stage_dir = STAGES.get(arm, CE_STAGE)
+    if stage_dir.exists():
+        raise RuntimeError(f"Stage in use: {stage_dir}")
+    env = play.environment(stage=stage_dir, menu=True)
     env = {k: v for k, v in env.items() if not k.upper().startswith("CE_") and k != "SPU_POLL_KICK_WAKE"}
     env.update(RSX_BACKEND="vulkan", RSX_START_BACKGROUND="1", RSX_CLAIM_FOREGROUND="0", RSX_FOCUS_PAUSE="0",
                PS3_VERBOSE="0", R2_BACKGROUND="mute", PS3_MUTE="1", PORT_VOLUME="0", RFOM_BENCH="1",
@@ -69,16 +77,16 @@ def sample(arm, extra, out):
             lock.flush()
             with capture.exclusive_slot():
                 capture.verify_saves(capture.ORIGINAL)
-                prepared.rename(CE_STAGE)
+                prepared.rename(stage_dir)
                 owned = True
                 desktop.run_isolated([sys.executable, "-B", Path(__file__).resolve(), "--worker", str(out)],
-                                     cwd=CE_STAGE, env=env, timeout=210)
+                                     cwd=stage_dir, env=env, timeout=210)
         finally:
             lock.close()
             LOCK.unlink()
             capture.verify_saves(capture.ORIGINAL)
             if owned:
-                CE_STAGE.rename(out / "stage")
+                stage_dir.rename(out / "stage")
     stage = out / "stage"
     verify_render(out / "run.log", True)
     bench = stage / "logs" / "bench"
@@ -131,10 +139,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.worker:
         out = args.worker
-        verify_desktop(CE_STAGE)
+        stage_dir = STAGES.get(os.environ["R1_CE_AB_ARM"], CE_STAGE)
+        verify_desktop(stage_dir)
         if out.parent.parent != BASE or not out.parent.name.startswith("york-") or not out.name.endswith("-CE"):
             raise RuntimeError("Expected private York output")
-        exe = CE_STAGE / play.HOST
+        exe = stage_dir / play.HOST
         if capture.digest(exe).upper() != PINS[os.environ["R1_CE_AB_ARM"]][0]:
             raise RuntimeError("Unexpected York executable")
         del os.environ["R1_CE_DESKTOP"]

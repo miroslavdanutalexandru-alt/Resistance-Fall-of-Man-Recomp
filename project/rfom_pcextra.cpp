@@ -573,7 +573,16 @@ static std::string cap_stop_report(void)
     const unsigned n = (unsigned)InterlockedCompareExchange(&s_cap_n, 0, 0);
     return bench_report(s_cap_buf, n, now_s() - s_cap_t0, s_cap_kind);
 }
+static void bench_tick_locked(HWND game);
+/* CE play ticks the benchmark from the window thread and the York handover thread: serialize them */
 static void bench_tick(HWND game)
+{
+    static SRWLOCK lock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&lock);
+    bench_tick_locked(game);
+    ReleaseSRWLockExclusive(&lock);
+}
+static void bench_tick_locked(HWND game)
 {
     if (!s_bench || s_bench_state == 2) return;
     if (s_bench_state == 3) {                /* screenshots after the measurement, then done */
@@ -622,10 +631,11 @@ static void bench_tick(HWND game)
       if (n >= next) { next = n + 0.5; double fps = 0, dpf = 0, upd = 0;
                        if (n - s_bench_m0 > 1.0 && rsx_prof_sample(&fps, &dpf, &upd)) { s_bench_dpf_sum += dpf; s_bench_upd_sum += upd; s_bench_prof_n++; } } }
     if (now_s() - s_bench_m0 >= s_bench_secs) {
-        s_bench_state = s_bench_dir.empty() || s_bench_shots.empty() ? 2 : 3;
         s_bench_m1 = now_s();
         cap_stop_report();
         if (!rfpf_overlay_get()) rsx_prof_enable(0);
+        /* published only after the report is on disk: the CE York shim exits as soon as it sees 2 */
+        s_bench_state = s_bench_dir.empty() || s_bench_shots.empty() ? 2 : 3;
         if (s_bench_state == 2 && envi("BENCH_QUIT", 1) && game) PostMessageA(game, WM_CLOSE, 0, 0);
     }
 }
