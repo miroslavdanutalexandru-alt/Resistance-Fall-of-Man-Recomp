@@ -36,7 +36,7 @@ static void span(const uint32_t* words, uint32_t n, uint32_t off = 0, uint32_t e
 int main(int argc, char** argv)
 {
     const int on = argc > 1 && atoi(argv[1]);
-    vm_base = (uint8_t*)VirtualAlloc(nullptr, 0x800000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    vm_base = (uint8_t*)VirtualAlloc(nullptr, 0x10300000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!vm_base) return 2;
     const uint32_t n = (uint32_t)(sizeof kTieWords / sizeof kTieWords[0]);
     static uint32_t buf[4096];
@@ -76,8 +76,24 @@ int main(int argc, char** argv)
     load(); span(kTieWords, n, 0x50000);                        /* 6: still exact after rejects */
     CHECK(sh_ok == 2 && sh_checked == 6, "ok %llu checked %llu", (unsigned long long)sh_ok, (unsigned long long)sh_checked);
 
+    {   /* 7: moby-style span: two CALLs into one subroutine (IO offset + ioBase), counted, not a flow reject */
+        const uint32_t sub = 0x300000, io = 0x200000;
+        w32(0x102A8984 + 4, io);
+        const uint32_t sw[] = { 0x41808, 5, 0x41824, 0x0F000000u, 0x41808, 0, 0x00020000u };
+        for (uint32_t i = 0; i < 7; i++) w32(sub + 4 * i, sw[i]);
+        const uint32_t call = ((sub - io) & 0x7FFFFFFFu) | 2, main_w[] = { call, call };
+        const uint32_t t = r1_native_span_begin(0x10, 0x8DF44, 0, 0, FIFO + 0x60000);
+        for (uint32_t i = 0; i < 2; i++) w32(FIFO + 0x60000 + 4 * i, main_w[i]);
+        r1_native_span_end(t, FIFO + 0x60000 + 8);
+        const Row* m = nullptr;
+        for (unsigned i = 0; i < s_nrows; i++) if (s_rows[i].bucket == 0x10) m = &s_rows[i];
+        CHECK(m && m->subcalls == 2 && m->begins == 2 && m->indices == 32 && m->flow == 0 && m->bad == 0,
+              "CALL span: subcalls %llu begins %llu idx %llu flow %llu bad %llu", m ? (unsigned long long)m->subcalls : 0,
+              m ? (unsigned long long)m->begins : 0, m ? (unsigned long long)m->indices : 0, m ? (unsigned long long)m->flow : 0,
+              m ? (unsigned long long)m->bad : 0);
+    }
     rfom_native_dump(stdout, 1, nullptr);
-    CHECK(s_nrows == 1 && s_rows[0].calls == 6 && s_rows[0].begins >= 4 * 3, "census row: %u rows, %llu calls, %llu begins",
+    CHECK(s_nrows == 2 && s_rows[0].calls == 6 && s_rows[0].begins >= 4 * 3, "census row: %u rows, %llu calls, %llu begins",
           s_nrows, (unsigned long long)(s_nrows ? s_rows[0].calls : 0), (unsigned long long)(s_nrows ? s_rows[0].begins : 0));
     printf("%s (%u words per tie span)\n", fails ? "FAILED" : "native draw shadow: OK", n);
     return fails ? 1 : 0;

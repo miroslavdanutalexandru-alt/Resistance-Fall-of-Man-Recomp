@@ -58,7 +58,7 @@ struct r1_census_rec {
 };
 #pragma pack(pop)
 
-struct Row { uint32_t bucket, callback; uint64_t calls, records, ticks, bytes, begins, indices, arrays, flow, bad; };
+struct Row { uint32_t bucket, callback; uint64_t calls, records, ticks, bytes, begins, indices, arrays, flow, bad, subcalls; };
 enum { NROW = 256 };
 Row s_rows[NROW]; unsigned s_nrows = 0, s_lostrows = 0;
 SRWLOCK s_lock = SRWLOCK_INIT;
@@ -76,14 +76,29 @@ Rej s_rej[8]; unsigned s_nrej = 0;
 LONG64 qpc(void) { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 
 /* ---------------- FIFO decode ---------------- */
-struct Parse { uint32_t begins, indices, arrays; int flow; };
-/* p = host words (big-endian), n words */
-int parse(const uint32_t* p, uint32_t n, Parse* out)
+struct Parse { uint32_t begins, indices, arrays, calls, subwords; int flow; };
+/* CALL targets are IO offsets: the game writes ((EA - ioBase) & 0x7FFFFFFF) | 2 with ioBase at *(0x102A8984 + 4)
+ * (moby 0x89D18 subroutines, 57f336aa). A CALLed buffer runs to its RETURN (0x00020000). */
+const uint32_t IOBASE_CELL = 0x102A8984u + 4;
+const uint32_t MAX_SUB_WORDS = 1u << 16;
+/* p = host words (big-endian), n words; sub = inside a CALLed buffer (ends at RETURN, n = upper bound) */
+int parse(const uint32_t* p, uint32_t n, Parse* out, int sub = 0)
 {
-    memset(out, 0, sizeof *out);
+    if (!sub) memset(out, 0, sizeof *out);
     for (uint32_t i = 0; i < n;) {
         const uint32_t h = _byteswap_ulong(p[i]);
-        if ((h & 0xE0000003u) == 0x20000000u || (h & 3u) == 1u || (h & 3u) == 2u || h == 0x00020000u) { out->flow = 1; return 0; }
+        if (h == 0x00020000u) {
+            if (sub) { out->subwords += i + 1; return 1; }
+            out->flow = 1; return 0;
+        }
+        if ((h & 3u) == 2u && !sub) {   /* CALL: count the subroutine's draws, then continue after the CALL */
+            const uint32_t ea = (h & 0x7FFFFFFCu) + r32(IOBASE_CELL);
+            out->calls++;
+            if (parse((const uint32_t*)(vm_base + ea), MAX_SUB_WORDS, out, 1) <= 0) { out->flow = 1; return 0; }
+            i++;
+            continue;
+        }
+        if ((h & 0xE0000003u) == 0x20000000u || (h & 3u) == 1u || (h & 3u) == 2u) { out->flow = 1; return 0; }
         const uint32_t cnt = (h >> 18) & 0x7FF, m = h & 0xFFFC, ni = h & 0x40000000u;
         if (i + 1 + cnt > n) return 0;
         for (uint32_t k = 0; k < cnt; k++) {
@@ -94,7 +109,7 @@ int parse(const uint32_t* p, uint32_t n, Parse* out)
         }
         i += 1 + cnt;
     }
-    return 1;
+    return sub ? 0 : 1;   /* a CALLed buffer must end in RETURN */
 }
 
 /* ---------------- tie main regeneration (tie_emit.py) ---------------- */
@@ -301,7 +316,7 @@ void add_row(uint32_t bucket, uint32_t cb, uint32_t count, LONG64 dt, uint32_t b
     }
     Row& r = s_rows[i];
     r.calls++; r.records += count; r.ticks += (uint64_t)dt; r.bytes += bytes;
-    r.begins += p.begins; r.indices += p.indices; r.arrays += p.arrays; r.flow += p.flow; r.bad += !ok;
+    r.begins += p.begins; r.indices += p.indices; r.arrays += p.arrays; r.flow += p.flow; r.bad += !ok; r.subcalls += p.calls;
 }
 }  // namespace
 
@@ -391,12 +406,12 @@ extern "C" void rfom_native_dump(FILE* f, unsigned frames, const char* dir)
         fprintf(f, "draw census      RFOM_DRAWCENSUS (bucket dispatcher 0x6FEB0 spans; cpu = callback host time)\n");
         fprintf(f, "  total          %.3f ms/frame cpu, %.1f KB/frame FIFO, %.0f BEGIN/frame in %u (bucket, callback) rows\n",
                 tot_ms / fr, tot_kb / fr, tot_b / fr, n);
-        fprintf(f, "  bucket cb          calls/f  recs/f  cpu_ms/f  KB/f    begins/f  kidx/f   flow  unparsed\n");
+        fprintf(f, "  bucket cb          calls/f  recs/f  cpu_ms/f  KB/f    begins/f  kidx/f   sub/f    flow  unparsed\n");
         for (unsigned i = 0; i < n && i < 48; i++) {
             const Row& r = rows[i];
-            fprintf(f, "  0x%02X   0x%08X  %7.1f  %7.1f  %8.3f  %6.1f  %8.1f  %7.1f  %5llu  %llu\n", r.bucket, r.callback,
+            fprintf(f, "  0x%02X   0x%08X  %7.1f  %7.1f  %8.3f  %6.1f  %8.1f  %7.1f  %7.1f  %5llu  %llu\n", r.bucket, r.callback,
                     r.calls / fr, r.records / fr, r.ticks * ms / fr, r.bytes / 1024.0 / fr, r.begins / fr,
-                    (r.indices + r.arrays) / 1000.0 / fr, (unsigned long long)r.flow, (unsigned long long)r.bad);
+                    (r.indices + r.arrays) / 1000.0 / fr, r.subcalls / fr, (unsigned long long)r.flow, (unsigned long long)r.bad);
         }
         if (s_lostrows || s_lostrec) fprintf(f, "  (lost: %u rows, %zu span records)\n", s_lostrows, s_lostrec);
         if (s_shadow) {
