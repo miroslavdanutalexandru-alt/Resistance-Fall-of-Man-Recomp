@@ -89,13 +89,26 @@ static std::string lt_r1_save_root()
     if (sel && *sel && _stricmp(sel, "portable")) return sel;
     return lt_saved_games() + "\\Resistance Fall of Man";
 }
-static std::string lt_r1_profile()
+static std::string lt_r1_profile_for(const std::string& id)
 {
-    const char* rel = "\\dev_hdd0\\home\\00000001\\savedata\\BCUS98107_PROFILE\\PROFILE.SAV";
+    const std::string rel = "\\dev_hdd0\\home\\00000001\\savedata\\" + id + "_PROFILE\\PROFILE.SAV";
     const std::string p = lt_r1_save_root() + rel;
     if (lt_exists(p)) return p;
     const std::string old = path_of("gamedata") + rel;     // not copied to Saved Games yet (the game does it on start)
-    return lt_exists(old) ? old : p;
+    return lt_exists(old) ? old : "";
+}
+static std::string lt_r1_profile()
+{
+    std::string active = port_gamefiles_title_id(gf_dir());
+    if (active.size() != 9) active = k_gf_title_ids[0];
+    const std::string p = lt_r1_profile_for(active);
+    if (!p.empty()) return p;
+    for (const char* const* k = k_gf_title_ids; *k; k++) {
+        if (active == *k) continue;
+        const std::string alt = lt_r1_profile_for(*k);
+        if (!alt.empty()) return alt;
+    }
+    return lt_r1_save_root() + "\\dev_hdd0\\home\\00000001\\savedata\\" + active + "_PROFILE\\PROFILE.SAV";
 }
 static void lt_load()
 {
@@ -120,7 +133,7 @@ static void lt_load()
         g_lt.rows.push_back(r);
     }
 }
-static std::string lt_signature() { return lt_stat(lt_r1_profile()) + val(S_SAVES); }
+static std::string lt_signature() { const std::string p = lt_r1_profile(); return p + "|" + lt_stat(p) + val(S_SAVES); }
 #else
 // ---- Resistance 2 / 3: the game's trophies ----
 static std::string lt_comm_dir()

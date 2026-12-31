@@ -1,7 +1,7 @@
 # FAQ, status and known issues
 
 **Do I need my own copy of the game?**
-Yes: Resistance: Fall of Man, US disc (BCUS98107), version 1.00. Nothing from the game is included. See [Install](INSTALL.md#what-you-need).
+Yes: Resistance: Fall of Man, US disc (BCUS98107) or EU disc (BCES00001), version 1.00 (both discs carry the same program binaries and game assets). Nothing from the game is included. See [Install](INSTALL.md#what-you-need).
 
 **Setup says my game copy is not accepted.**
 See [If your game copy is not accepted](INSTALL.md#if-your-game-copy-is-not-accepted).

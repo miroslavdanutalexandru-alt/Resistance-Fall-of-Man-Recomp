@@ -4,11 +4,18 @@
   "wikidata": "Q370549",
   "system": "PS3",
   "type": "recomp",
-  "original": {
-    "region": "USA",
-    "revision": "1.00",
-    "serial": "BCUS98107"
-  },
+  "original": [
+    {
+      "region": "USA",
+      "revision": "1.00",
+      "serial": "BCUS98107"
+    },
+    {
+      "region": "Europe",
+      "revision": "1.00",
+      "serial": "BCES00001"
+    }
+  ],
   "project": "Resistance: Fall of Man Recomp",
   "status": "released",
   "targets": [
@@ -27,5 +34,5 @@
       "path": "recomplauncher.json"
     }
   ],
-  "notes": "Beta releases, playable start to finish. You need your own copy of the game (the disc version above, unpatched)."
+  "notes": "Beta releases, playable start to finish. You need your own copy of the game (one of the disc versions above, unpatched)."
 }

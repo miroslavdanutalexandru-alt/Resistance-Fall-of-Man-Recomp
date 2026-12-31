@@ -7,6 +7,7 @@ not used on Windows.
 
     port_linux.py check-game <game_profile.psd1> <iso | game folder>
     port_linux.py copy-game  <game_profile.psd1> <iso | game folder> <dest>
+    port_linux.py disc-id    <gamefiles dir> [fallback]
     port_linux.py ffmpeg     <ffmpeg-...-win64-lgpl-shared-7.1.zip> <dest dir>
     port_linux.py hash       sha1|sha256 <file>
     port_linux.py gen-hash   <port dir>
@@ -40,7 +41,13 @@ def load_profile(path):
     if m:
         for k, v in re.findall(r"'([^']+)'\s*=\s*'([0-9a-fA-F]{40})'", m.group(1)):
             sha[k] = v.lower()
+    alt = {}
+    m = re.search(r'(?ms)^\s*AltTitleIds\s*=\s*@\{(.*?)\}', t)
+    if m:
+        for k, v in re.findall(r"'([^']+)'\s*=\s*'([^']*)'", m.group(1)):
+            alt[k] = v
     p = {'GameName': s('GameName'), 'TitleId': s('TitleId'), 'RegionLabel': s('RegionLabel'),
+         'AltTitleIds': alt, 'AltLabel': s('AltLabel'),
          'AppVer': s('AppVer'), 'TitleMatch': s('TitleMatch', '$^'), 'Required': arr('Required'),
          'Program': arr('Program'), 'Sha1': sha, 'MinBytes': num('MinBytes'), 'SizeLabel': s('SizeLabel')}
     if not p['TitleId']:
@@ -167,26 +174,60 @@ ENC_FIX = ('Use a decrypted .iso or a game folder. An encrypted image (for examp
 class Check:
     def __init__(self):
         self.status, self.code, self.problem, self.fix = 'ok', '', '', ''
-        self.kind, self.root, self.base, self.bytes, self.notes = '', '', '', 0, []
+        self.kind, self.root, self.base, self.bytes, self.notes, self.splits = '', '', '', 0, [], []
+        self.title_id = ''
 
     def bad(self, status, code, problem, fix):
         if self.status != 'error':
             self.status, self.code, self.problem, self.fix = status, code, problem, fix
 
 
+def is_profile_id(prof, tid):
+    return tid == prof['TitleId'] or tid in prof.get('AltTitleIds', {})
+
+
+def want_label(prof):
+    s = '%s (%s disc, %s' % (prof['GameName'], prof['RegionLabel'], prof['TitleId'])
+    if prof.get('AltLabel'):
+        s += ' ' + prof['AltLabel']
+    return s + ')'
+
+
+def find_split_parts(full_path):
+    first = full_path + '.66600'
+    if not os.path.isfile(first):
+        return None
+    d = os.path.dirname(full_path)
+    leaf = os.path.basename(full_path)
+    pat = re.compile(r'^' + re.escape(leaf) + r'\.666(\d\d)$', re.I)
+    found = sorted(
+        (int(m.group(1)), os.path.join(d, n))
+        for n in os.listdir(d)
+        for m in (pat.match(n),)
+        if m and os.path.isfile(os.path.join(d, n))
+    )
+    parts = []
+    for idx, (num, p) in enumerate(found):
+        if num != idx:
+            return {'ok': False, 'missing': '%s.666%02d' % (leaf, idx), 'parts': [], 'bytes': 0}
+        parts.append(p)
+    return {'ok': True, 'missing': '', 'parts': parts, 'bytes': sum(os.path.getsize(p) for p in parts)}
+
+
 def check_sfo(prof, c, sfo, where):
-    want = '%s (%s disc, %s)' % (prof['GameName'], prof['RegionLabel'], prof['TitleId'])
+    want = want_label(prof)
     if not sfo:
         c.bad('error', 'ENCRYPTED', "The game files can't be read: PARAM.SFO is not valid. This usually means an "
               "encrypted disc image.", ENC_FIX)
         return False
     title = re.sub(r'[\r\n]+', ' ', str(sfo.get('TITLE', ''))).replace('\u2122', '').replace('\u00ae', '')
     tid = str(sfo.get('TITLE_ID', ''))
+    c.title_id = tid
     if sfo.get('CATEGORY') == 'GP' or re.search(r'[\\/]dev_hdd0[\\/]game[\\/]', where):
         c.bad('error', 'UPDATE_FOLDER', 'This is a game update or game data folder (%s, from dev_hdd0/game), not the '
               'disc.' % tid, 'Pick the disc copy: the .iso, or the folder that contains PS3_GAME and PS3_DISC.SFB.')
         return False
-    if tid == prof['TitleId']:
+    if is_profile_id(prof, tid):
         return True
     if tid.startswith('NP'):
         c.bad('error', 'PSN', 'This is the PlayStation Store version of %s (%s).' % (title, tid),
@@ -210,8 +251,9 @@ def check_program(prof, c, rel, head, sha1_fn):
         return
     known = prof['Sha1'].get(rel)
     if known and sha1_fn() != known:
+        tid = c.title_id or prof['TitleId']
         c.bad('warn', 'MODIFIED', '%s is different from the known file of %s version %s. The copy may be modified or a '
-              'different release.' % (rel, prof['TitleId'], prof['AppVer']),
+              'different release.' % (rel, tid, prof['AppVer']),
               'Use an original, unmodified copy if you can. Setup checks the file again after decrypting it.')
 
 
@@ -258,7 +300,22 @@ def check_folder(prof, c, path):
         sfo = None
     if not check_sfo(prof, c, sfo, root):
         return c
-    missing = [r for r in prof['Required'] if not os.path.isfile(os.path.join(root, *r.split('/')))]
+    missing = []
+    for r in prof['Required']:
+        full = os.path.join(root, *r.split('/'))
+        if os.path.isfile(full):
+            continue
+        sp = find_split_parts(full)
+        if sp:
+            if not sp['ok']:
+                c.bad('error', 'MISSING', 'Split game file %s is incomplete (missing %s).' % (r, sp['missing']),
+                      'Copy or dump the game again, then try again.')
+                return c
+            c.splits.append({'rel': r, 'parts': sp['parts'], 'bytes': sp['bytes']})
+            c.notes.append('%s is split into %d parts (.66600-.666%02d); Setup will merge them when copying.'
+                           % (r, len(sp['parts']), len(sp['parts']) - 1))
+            continue
+        missing.append(r)
     if missing:
         c.bad('error', 'MISSING', 'Some game files are missing: %s.' % ', '.join(missing),
               'The copy is incomplete. Copy or dump the game again, then try again.')
@@ -399,7 +456,8 @@ def print_check(c):
 
 
 # ------------------------------------------------------------------ copying
-def copy_folder(src, dest):
+def copy_folder(src, dest, splits=()):
+    skip_files = {os.path.abspath(p) for sp in splits for p in sp['parts']}
     total = done = 0
     plan = []
     for d, dirs, files in os.walk(src):
@@ -407,7 +465,11 @@ def copy_folder(src, dest):
             dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
         for n in files:
             s = os.path.join(d, n)
+            if os.path.abspath(s) in skip_files:
+                continue
             plan.append(s); total += os.path.getsize(s)
+    for sp in splits:
+        total += sp['bytes']
     last = -1
     for s in plan:
         t = os.path.join(dest, os.path.relpath(s, src))
@@ -419,6 +481,30 @@ def copy_folder(src, dest):
         pct = int(100 * done / total) if total else 100
         if pct != last:
             print('\r   copying: %3d %%' % pct, end='', flush=True); last = pct
+    for sp in splits:
+        t = os.path.join(dest, *sp['rel'].split('/'))
+        os.makedirs(os.path.dirname(t), exist_ok=True)
+        if os.path.isfile(t) and os.path.getsize(t) == sp['bytes']:
+            done += sp['bytes']
+            continue
+        tmp = t + '.part'
+        written = 0
+        try:
+            with open(tmp, 'wb') as out:
+                for p in sp['parts']:
+                    with open(p, 'rb') as inp:
+                        for b in iter(lambda: inp.read(4 << 20), b''):
+                            out.write(b); written += len(b); done += len(b)
+                            pct = int(100 * done / total) if total else 100
+                            if pct != last:
+                                print('\r   copying: %3d %%' % min(pct, 100), end='', flush=True); last = pct
+            if written != sp['bytes']:
+                raise IOError('merged size mismatch for %s (got %d, expected %d)' % (sp['rel'], written, sp['bytes']))
+            os.replace(tmp, t)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
     print()
 
 
@@ -487,7 +573,12 @@ def cmd_copy_game(prof, src, dest):
         os.replace(root, dest)
         shutil.rmtree(tmp, ignore_errors=True)
     else:
-        copy_folder(c.root, dest)
+        if os.path.abspath(c.root) == os.path.abspath(dest):
+            if c.splits:
+                print('   ERROR: %s has split files (.66600) that cannot be merged in place.' % dest)
+                return 1
+        else:
+            copy_folder(c.root, dest, c.splits)
     missing = [r for r in prof['Required'] if not os.path.isfile(os.path.join(dest, *r.split('/')))]
     if missing:
         print('   ERROR: after copying, these files are still missing: %s' % ', '.join(missing))
@@ -584,12 +675,28 @@ def cmd_gen_restore(port, snapfile):
     return 0
 
 
+def cmd_disc_id(gf, fallback=''):
+    sfo_path = os.path.join(gf, 'PS3_GAME', 'PARAM.SFO')
+    try:
+        sfo = read_sfo(open(sfo_path, 'rb').read())
+        if sfo and sfo.get('TITLE_ID'):
+            print(str(sfo['TITLE_ID']))
+            return 0
+    except OSError:
+        pass
+    if fallback:
+        print(fallback)
+    return 0
+
+
 def main(a):
     if len(a) >= 3 and a[0] == 'check-game':
         c = check_source(load_profile(a[1]), a[2]); print_check(c)
         return {'ok': 0, 'warn': 2}.get(c.status, 1)
     if len(a) >= 4 and a[0] == 'copy-game':
         return cmd_copy_game(load_profile(a[1]), a[2], a[3])
+    if len(a) >= 2 and a[0] == 'disc-id':
+        return cmd_disc_id(a[1], a[2] if len(a) >= 3 else '')
     if len(a) >= 3 and a[0] == 'ffmpeg':
         return cmd_ffmpeg(a[1], a[2])
     if len(a) >= 3 and a[0] == 'hash':

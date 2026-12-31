@@ -15,7 +15,7 @@ A native Windows version of the PS3 game *Resistance: Fall of Man*. Nothing is e
 - Windows 10 or 11 (64-bit).
 - A CPU with AVX2 (Intel 4th generation or newer, or any AMD Ryzen). Older CPUs get a slower version automatically.
 - A DirectX 12 graphics card. DLSS needs a GeForce RTX card; every other card uses FSR 3.1 or XeSS.
-- Your own copy of **Resistance: Fall of Man, US disc (BCUS98107), version 1.00** (an ISO, or the folder with `PS3_GAME` in it, the same kind RPCS3 uses). Other regions and patched versions are not supported yet.
+- Your own copy of **Resistance: Fall of Man, US disc (BCUS98107) or EU disc (BCES00001), version 1.00** (an ISO, or the folder with `PS3_GAME` in it, the same kind RPCS3 uses; EU v1.00 carries the same program binaries and game assets as US). Other regions and patched versions are not supported yet.
 - About 25 GB of free disk space and an internet connection for setup.
 
 Full requirements and measured build times: [docs/INSTALL.md](docs/INSTALL.md).

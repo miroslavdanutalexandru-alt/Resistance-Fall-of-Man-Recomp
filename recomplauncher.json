@@ -5,7 +5,7 @@
   "repo": "miroslavdanutalexandru-alt/Resistance-Fall-of-Man-Recomp",
   "game": {
     "kind": "iso_or_folder",
-    "label": "Your own copy of Resistance: Fall of Man, US disc BCUS98107, version 1.00: its disc image (.iso), or its folder with PS3_GAME in it (as RPCS3 uses). Other regions and patched versions don't work yet.",
+    "label": "Your own copy of Resistance: Fall of Man, US disc (BCUS98107) or European disc (BCES00001), version 1.00: its disc image (.iso), or its folder with PS3_GAME in it (as RPCS3 uses). Other regions and patched versions don't work yet.",
     "check": {
       "iso9660": "PS3_DISC.SFB",
       "file": "PS3_DISC.SFB"

@@ -270,7 +270,7 @@ static std::string path_of(const char* name) { return std::string(g_dir) + "\\" 
 static std::string g_gamefiles;
 static const char* const k_gf_required[] = { "PS3_GAME/PARAM.SFO", "PS3_GAME/USRDIR/EBOOT.BIN", "PS3_GAME/USRDIR/game.self",
                                              "PS3_GAME/USRDIR/game.psarc", nullptr };
-static const char* const k_gf_title_ids[] = { "BCUS98107", nullptr };
+static const char* const k_gf_title_ids[] = { "BCUS98107", "BCES00001", nullptr };
 static std::string gf_dir(int* source = nullptr) { return port_gamefiles_effective(g_dir, g_gamefiles, source); }
 static std::string gf_path(const char* rel) { return gf_dir() + "\\" + rel; }
 

@@ -178,10 +178,16 @@ static wstring KnownFolder(REFKNOWNFOLDERID id) {
 
 // ---------------------------------------------------------------- game profile (tools\installer\game_profile.psd1)
 struct Profile {
-    wstring name, titleId, region, sizeLabel, saveFolder;
+    wstring name, titleId, region, altLabel, sizeLabel, saveFolder;
     double minBytes = 0, buildBytes = 0;
     Lines required;
 } g_prof;
+
+static wstring ProfileDiscs() {
+    wstring s = g_prof.region + L" disc, " + g_prof.titleId;
+    if (!g_prof.altLabel.empty()) s += L" " + g_prof.altLabel;
+    return s;
+}
 
 static bool LoadProfile() {
     Lines ls = ReadLines(P(L"tools\\installer\\game_profile.psd1"));
@@ -200,6 +206,7 @@ static bool LoadProfile() {
         if (key == L"GameName") g_prof.name = quoted(v);
         else if (key == L"TitleId") g_prof.titleId = quoted(v);
         else if (key == L"RegionLabel") g_prof.region = quoted(v);
+        else if (key == L"AltLabel") g_prof.altLabel = quoted(v);
         else if (key == L"SizeLabel") g_prof.sizeLabel = quoted(v);
         else if (key == L"SaveFolder") g_prof.saveFolder = quoted(v);
         else if (key == L"MinBytes") g_prof.minBytes = _wtof(v.c_str());
@@ -1037,7 +1044,7 @@ static wstring Hint(const wstring& msg) {
                L"with logs\\build.log attached. A port folder path without spaces avoids a known build bug.";
     }
     if (Contains(l, L"not the expected version") || Contains(l, L"game copy"))
-        return L"Pick the supported game version (" + g_prof.titleId + L"), then click Resume.";
+        return L"Pick the supported game version (" + ProfileDiscs() + L"), then click Resume.";
     return L"Fix the problem above and click Resume: finished steps are skipped.";
 }
 
@@ -1426,7 +1433,7 @@ out:
 
 // ---------------------------------------------------------------- dry run (console)
 static int DryRun() {
-    ConsoleWrite(L"Setup.exe --dry-run: " + g_prof.name + L" (" + g_prof.titleId + L", " + g_prof.region + L"), folder " + g_port + L"\r\n");
+    ConsoleWrite(L"Setup.exe --dry-run: " + g_prof.name + L" (" + ProfileDiscs() + L"), folder " + g_port + L"\r\n");
     ConsoleWrite(L"Nothing is installed, copied, built or deleted.\r\n\r\n");
 
     if (!g_opt.parseLog.empty()) {  // progress and out-of-memory parser on an existing log
@@ -1560,7 +1567,7 @@ static void UpdateGoButton() {
 static void ShowGameState() {
     if (HaveGameFiles()) SetWindowTextW(h_gameSt, (L"\x2713 Your game is already copied into " + GameDir() + L". You don't need to pick it again.").c_str());
     else if (Exists(GameDir() + L".copying")) SetWindowTextW(h_gameSt, L"The last copy of the game was interrupted. Pick the same ISO or folder again (it is filled in if Setup remembers it) and click Resume.");
-    else SetWindowTextW(h_gameSt, (L"Pick your own copy of " + g_prof.name + L" (" + g_prof.region + L" disc, " + g_prof.titleId + L", " + g_prof.sizeLabel +
+    else SetWindowTextW(h_gameSt, (L"Pick your own copy of " + g_prof.name + L" (" + ProfileDiscs() + L", " + g_prof.sizeLabel +
                                    L"): a decrypted .iso, or the folder that contains PS3_GAME.").c_str());
 }
 static void CheckPickedGame(const wstring& path) {

@@ -4,6 +4,8 @@
     GameName    = 'Resistance: Fall of Man'
     TitleId     = 'BCUS98107'
     RegionLabel = 'US'
+    AltTitleIds = @{ 'BCES00001' = 'Europe' }
+    AltLabel    = 'or European disc (BCES00001)'
     AppVer      = '01.00'
     TitleMatch  = 'Fall of Man'                  # other regions of the same game (for a clearer message)
     Required    = @('PS3_GAME/PARAM.SFO', 'PS3_GAME/USRDIR/EBOOT.BIN', 'PS3_GAME/USRDIR/game.self', 'PS3_GAME/USRDIR/game.psarc')
